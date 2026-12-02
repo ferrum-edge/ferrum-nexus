@@ -21,7 +21,7 @@
   "dependencies": {
     "@fastify/cookie": "^11.1.5",
     "@fastify/helmet": "^13.2.0",
-    "@fastify/rate-limit": "^11.2.2",
+    "@fastify/rate-limit": "^11.3.0",
     "@fastify/static": "^10.1.12",
     "@ferrum-nexus/shared": "*",
     "better-sqlite3": "^13.2.0",
@@ -29,15 +29,15 @@
     "jose": "^6.2.18",
     "mongodb": "^7.9.1",
     "mysql2": "^3.24.6",
-    "nodemailer": "^10.6.0",
+    "nodemailer": "^10.6.1",
     "pg": "^8.13.1",
-    "undici": "^8.13.0",
+    "undici": "^8.14.0",
     "yaml": "^2.9.1",
     "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/better-sqlite3": "^9.6.0",
-    "@types/node": "^22.20.4",
+    "@types/node": "^22.20.7",
     "@types/nodemailer": "^8.0.2",
     "@types/pg": "^8.11.11",
     "tsx": "^4.23.15",
