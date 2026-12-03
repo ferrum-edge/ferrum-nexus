@@ -1298,83 +1298,6 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
   }
 
   /**
-   * Whether a journaled plugin config carries what the portal wrote for this
-   * role under `api`. For `auth`, the whole config must equal
-   * `authPluginConfig(api.auth_plugin)` (`{}`), so an operator-tuned auth
-   * config is never claimed; for other roles, every portal-owned key must
-   * match.
-   */
-  function legacyJournalConfigMatches(
-    api: ApiRecord,
-    role: ApiGatewayPluginRole,
-    plugin: EdgePluginConfig,
-  ): boolean {
-    if (role === 'auth') return isDeepStrictEqual(plugin.config, authPluginConfig(api.auth_plugin));
-    const settings = plugin.config ?? {};
-    const expected: EdgePluginSettings | undefined =
-      role === 'access_control'
-        ? api.requestable
-          ? accessControlConfig(api.id)
-          : undefined
-        : role === 'rate_limit'
-          ? api.rate_limit
-            ? rateLimitConfig(api.rate_limit, config.edge.rateLimit)
-            : undefined
-          : api.cors
-            ? corsPluginConfig(api.cors, api.auth_plugin, api.allowed_methods)
-            : undefined;
-    if (expected === undefined) return false;
-    return Object.entries(expected).every(([field, value]) =>
-      isDeepStrictEqual((settings as Record<string, unknown>)[field], value),
-    );
-  }
-
-  /**
-   * For conversion-journal recovery only: return the journal's recorded
-   * `ownership` ids, or for a legacy journal written before `ownership` was
-   * stored, derive missing first-class role ids strictly from the journal's
-   * own original snapshot (`snapshot.proxy` + `snapshot.plugins`) when a
-   * single enabled, associated, non-spec-generated config matches the original
-   * catalog settings. Never inspects live configs outside the journal, so
-   * restore can never adopt a newly attached operator plugin.
-   */
-  async function conversionRecoveryOwnership(
-    api: ApiRecord,
-    snapshot: ConversionRecovery,
-  ): Promise<ApiGatewayPluginIds | undefined> {
-    if (snapshot.ownership) return snapshot.ownership;
-    const stored = new Set(
-      (await store.apiGatewayPlugins.listByApi(api.id)).map((row) => row.role),
-    );
-    const missing = API_GATEWAY_PLUGIN_ROLES.filter((role) => !stored.has(role));
-    if (missing.length === 0) return undefined;
-    const paletteIds = new Set(
-      (await store.apiPlugins.listByApi(api.id)).map((row) => row.ferrum_plugin_config_id),
-    );
-    const baseline: ApiRecord = { ...api, ...snapshot.shape };
-    const snapshotRunning = new Set(associatedIds(snapshot.proxy));
-    const snapshotPlugins = handOwnedPlugins(snapshot.plugins);
-    const recovered: ApiGatewayPluginIds = {};
-    for (const role of missing) {
-      const name = firstClassPluginName(baseline, role);
-      const candidates = snapshotPlugins.filter(
-        (plugin) =>
-          !paletteIds.has(plugin.id) &&
-          plugin.plugin_name === name &&
-          plugin.enabled &&
-          plugin.trigger == null &&
-          snapshotRunning.has(plugin.id) &&
-          plugin.proxy_id === snapshot.proxy.id &&
-          legacyJournalConfigMatches(baseline, role, plugin),
-      );
-      if (candidates.length === 1) {
-        recovered[role] = candidates[0]!.id;
-      }
-    }
-    return Object.keys(recovered).length > 0 ? recovered : undefined;
-  }
-
-  /**
    * Refuse changes touching unrecorded `auth`, `access_control`, or `cors`
    * roles when existing configs of those plugins are present on the proxy.
    */
@@ -2617,7 +2540,6 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
     const completedSpec = corrected?.spec ?? verifyAgainst;
     if (completedSpec) {
       const live = await edge.proxies.get(recovery.proxy.id);
-      const recoveryOwnership = await conversionRecoveryOwnership(completedApi, recovery);
       if (
         !live ||
         !(await deploymentMatches(
@@ -2625,7 +2547,7 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
           completedSpec,
           live,
           staged.listen_path,
-          recoveryOwnership,
+          recovery.ownership,
         ))
       ) {
         throw conflict('The staged recovery does not match the API deployment');
@@ -3852,22 +3774,39 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
         // a touch — and a replay only ever repairs the association of a config
         // the portal has a recorded id for.
         const owned = await firstClassOwnership(api, plugins);
+        let conversionProxy: EdgeProxy | undefined;
+        let conversionGatingHealthy = true;
+        if (enforcementMoved && proxyId) {
+          const liveProxy = await edge.proxies.get(proxyId);
+          if (!liveProxy) throw notFound('Proxy', proxyId);
+          conversionProxy = liveProxy;
+          conversionGatingHealthy = requiredGatingMatches(api, liveProxy, owned);
+        }
         const touched = new Set<ApiGatewayPluginRole>();
         if (proxyId) {
           if (enforcementMoved) {
             touched.add('auth');
             if (api.requestable) touched.add('access_control');
+            if (conversionGatingHealthy) {
+              touched.add('cors');
+              if (!api.requestable) touched.add('access_control');
+            }
           }
           if (patch.auth_plugin !== undefined && patch.auth_plugin !== api.auth_plugin) {
             touched.add('auth');
           }
-          if (patch.requestable !== undefined && patch.requestable !== api.requestable) {
+          if (
+            (!enforcementMoved || conversionGatingHealthy) &&
+            patch.requestable !== undefined &&
+            patch.requestable !== api.requestable
+          ) {
             touched.add('access_control');
           }
           const nextCors = patch.cors === undefined ? api.cors : patch.cors;
           const nextMethods =
             patch.allowed_methods === undefined ? api.allowed_methods : patch.allowed_methods;
           if (
+            (!enforcementMoved || conversionGatingHealthy) &&
             (patch.cors !== undefined ||
               patch.auth_plugin !== undefined ||
               patch.allowed_methods !== undefined) &&
@@ -3886,30 +3825,14 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
           touched,
           patch.auth_plugin !== undefined && patch.auth_plugin !== api.auth_plugin,
           proxyId,
+          conversionProxy,
         );
-        // Optional-role conversion preflight (unrecorded `cors` / non-required
-        // `access_control`, plus live active `rate_limit` / `cors`) runs only
-        // when required gating (`auth` and `access_control`) matches on Edge;
-        // otherwise `convertEnforcementLocked` detects the gating drift and
-        // transitions the API to `repair_required` with an operator alert.
-        if (enforcementMoved && proxyId) {
-          const liveProxy = await edge.proxies.get(proxyId);
-          if (!liveProxy) throw notFound('Proxy', proxyId);
-          if (requiredGatingMatches(api, liveProxy, owned)) {
-            await assertNoUnrecordedFirstClassConflicts(
-              api,
-              plugins,
-              owned,
-              new Set<ApiGatewayPluginRole>([
-                'cors',
-                ...(!api.requestable ? (['access_control'] as const) : []),
-              ]),
-              false,
-              proxyId,
-              liveProxy,
-            );
-            assertActiveOptionalFirstClassConfigsLive(api, liveProxy, plugins, owned);
-          }
+        // Optional-role conversion preflight runs only when required gating
+        // (`auth` and `access_control`) matches on Edge; otherwise
+        // `convertEnforcementLocked` detects the gating drift and transitions
+        // the API to `repair_required` with an operator alert.
+        if (conversionProxy && conversionGatingHealthy) {
+          assertActiveOptionalFirstClassConfigsLive(api, conversionProxy, plugins, owned);
         }
         // What `api_gateway_plugins` says once this PATCH lands. Starts from
         // what it says now plus every unrecorded role this reading could
@@ -5012,10 +4935,9 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
             try {
               assertRecoveryAcknowledged(snapshot);
               const live = await edge.proxies.get(snapshot.proxy.id);
-              const recoveryOwnership = await conversionRecoveryOwnership(latest, snapshot);
               if (
                 !live ||
-                !(await deploymentMatches(latest, current, live, undefined, recoveryOwnership))
+                !(await deploymentMatches(latest, current, live, undefined, snapshot.ownership))
               ) {
                 const parsed = parseOpenApiSpec(current.raw_spec);
                 validateAgents(
@@ -5082,14 +5004,20 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
               const completed = await edge.proxies.get(snapshot.proxy.id);
               if (
                 !completed ||
-                !(await deploymentMatches(latest, current, completed, undefined, recoveryOwnership))
+                !(await deploymentMatches(
+                  latest,
+                  current,
+                  completed,
+                  undefined,
+                  snapshot.ownership,
+                ))
               ) {
                 throw conflict('Gateway recovery did not restore the matching API deployment');
               }
               const completedOwnership = await firstClassOwnership(
                 latest,
                 await binder.listByProxy(snapshot.proxy.id),
-                recoveryOwnership,
+                snapshot.ownership,
               );
               // These are current observations under the Nexus lease, not an atomic
               // Edge snapshot or a fence against external Admin writers. A rebuild,

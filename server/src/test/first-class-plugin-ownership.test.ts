@@ -448,8 +448,9 @@ describe('first-class plugin ownership', () => {
       assert.ok(effectiveIds(proxyId).includes(replacement));
     });
 
-    it('recovers a retained conversion journal via restore-gateway even when the auth ownership row is missing', async () => {
-      // 1. Journal recorded by 1.0 (carrying ownership ids) with auth row removed afterward.
+    it('recovers a retained conversion journal via restore-gateway using recorded ownership without guessing', async () => {
+      // 1. Journal recorded by 1.0 (carrying ownership ids) recovers cleanly
+      // even when api_gateway_plugins rows were removed afterward.
       const first = await publish();
       const firstAuthId = (await recordOf(first.id)).auth;
       assert.ok(firstAuthId);
@@ -476,8 +477,8 @@ describe('first-class plugin ownership', () => {
       assert.equal(await harness.store.settings.get(`gateway_recovery:nexus:${first.id}`), null);
       assert.equal((await recordOf(first.id)).auth, firstAuthId);
 
-      // 2. Legacy journal without `ownership` field (e.g. upgraded MongoDB DB)
-      // recovers cleanly when a single unambiguous matching auth config is live.
+      // 2. Journal without `ownership` recovers cleanly when api_gateway_plugins
+      // still holds the recorded ownership rows.
       const second = await publish();
       const secondAuthId = (await recordOf(second.id)).auth;
       assert.ok(secondAuthId);
@@ -489,27 +490,98 @@ describe('first-class plugin ownership', () => {
       );
       const failedSecond = await patch(second.id, { spec_enforcement: 'routes' });
       assert.equal(failedSecond.statusCode, 502, failedSecond.body);
-      const journalKey = `gateway_recovery:nexus:${second.id}`;
-      const parsed = await readRecoveryJournal<Record<string, unknown>>(
+      const secondJournalKey = `gateway_recovery:nexus:${second.id}`;
+      const secondJournal = await readRecoveryJournal<Record<string, unknown>>(
         harness.store,
         harness.app.nexus.crypto,
-        journalKey,
+        secondJournalKey,
       );
-      assert.ok(parsed);
-      delete parsed.ownership;
-      await writeRecoveryJournal(harness.store, harness.app.nexus.crypto, journalKey, parsed);
+      assert.ok(secondJournal);
+      delete secondJournal.ownership;
+      await writeRecoveryJournal(
+        harness.store,
+        harness.app.nexus.crypto,
+        secondJournalKey,
+        secondJournal,
+      );
 
-      await forgetRecord(second.id);
-      assert.equal('auth' in (await recordOf(second.id)), false);
-
-      const restoredLegacy = await harness.authed(provider, {
+      const restoredWithStored = await harness.authed(provider, {
         method: 'POST',
         url: `/api/apis/${second.id}/restore-gateway`,
       });
-      assert.equal(restoredLegacy.statusCode, 200, restoredLegacy.body);
+      assert.equal(restoredWithStored.statusCode, 200, restoredWithStored.body);
       assert.equal((await harness.store.apis.findById(second.id))?.gateway_state, 'deployed');
-      assert.equal(await harness.store.settings.get(journalKey), null);
+      assert.equal(await harness.store.settings.get(secondJournalKey), null);
       assert.equal((await recordOf(second.id)).auth, secondAuthId);
+
+      // 3. When BOTH api_gateway_plugins and journal `ownership` are absent,
+      // restore-gateway never infers ownership from plugin settings.
+      const third = await publish();
+      const thirdAuthId = (await recordOf(third.id)).auth;
+      assert.ok(thirdAuthId);
+      const thirdAuthSnapshot = structuredClone(stored(thirdAuthId));
+      assert.ok(thirdAuthSnapshot);
+      harness.edge.queueFailure(
+        503,
+        { error: 'snapshot_unavailable' },
+        '/deployment-snapshot',
+        'GET',
+      );
+      const failedThird = await patch(third.id, { spec_enforcement: 'routes' });
+      assert.equal(failedThird.statusCode, 502, failedThird.body);
+      const thirdJournalKey = `gateway_recovery:nexus:${third.id}`;
+      const thirdJournal = await readRecoveryJournal<Record<string, unknown>>(
+        harness.store,
+        harness.app.nexus.crypto,
+        thirdJournalKey,
+      );
+      assert.ok(thirdJournal);
+      delete thirdJournal.ownership;
+      await writeRecoveryJournal(
+        harness.store,
+        harness.app.nexus.crypto,
+        thirdJournalKey,
+        thirdJournal,
+      );
+
+      await forgetRecord(third.id);
+      const refusedUnrecorded = await harness.authed(provider, {
+        method: 'POST',
+        url: `/api/apis/${third.id}/restore-gateway`,
+      });
+      assert.equal(refusedUnrecorded.statusCode, 409, refusedUnrecorded.body);
+      assert.equal((await harness.store.apis.findById(third.id))?.gateway_state, 'repair_required');
+      assert.ok(await harness.store.settings.get(thirdJournalKey));
+      assert.equal('auth' in (await recordOf(third.id)), false);
+      assertUntouched(third.proxyId, thirdAuthSnapshot);
+
+      // 4. Even with recorded ownership, a conditional auth config carrying an
+      // execution trigger is never accepted as a matching deployment.
+      const fourth = await publish();
+      const fourthAuthId = (await recordOf(fourth.id)).auth;
+      assert.ok(fourthAuthId);
+      harness.edge.queueFailure(
+        503,
+        { error: 'snapshot_unavailable' },
+        '/deployment-snapshot',
+        'GET',
+      );
+      const failedFourth = await patch(fourth.id, { spec_enforcement: 'routes' });
+      assert.equal(failedFourth.statusCode, 502, failedFourth.body);
+      const liveTriggered = stored(fourthAuthId);
+      assert.ok(liveTriggered);
+      liveTriggered.trigger = { when: { match: { method: ['POST'] } } };
+
+      const refusedTriggered = await harness.authed(provider, {
+        method: 'POST',
+        url: `/api/apis/${fourth.id}/restore-gateway`,
+      });
+      assert.equal(refusedTriggered.statusCode, 409, refusedTriggered.body);
+      assert.equal(
+        (await harness.store.apis.findById(fourth.id))?.gateway_state,
+        'repair_required',
+      );
+      assert.ok(await harness.store.settings.get(`gateway_recovery:nexus:${fourth.id}`));
     });
 
     it('recovers a deleted proxy via staged rebuild when ownership rows are missing', async () => {
@@ -544,184 +616,6 @@ describe('first-class plugin ownership', () => {
       assert.equal(await harness.store.settings.get(`gateway_recovery:nexus:${id}`), null);
       assert.equal(harness.edge.proxies.has(`nexus/${proxyId}`), true);
       assert.equal((await recordOf(id)).auth, authId);
-    });
-
-    it('never claims a newly attached or operator-tuned auth config during legacy journal recovery', async () => {
-      // 1. Original auth removed and replaced by a post-journal operator auth config.
-      const first = await publish();
-      const origAuthId = (await recordOf(first.id)).auth;
-      assert.ok(origAuthId);
-      harness.edge.queueFailure(
-        503,
-        { error: 'snapshot_unavailable' },
-        '/deployment-snapshot',
-        'GET',
-      );
-      const failedFirst = await patch(first.id, { spec_enforcement: 'routes' });
-      assert.equal(failedFirst.statusCode, 502, failedFirst.body);
-      const firstJournalKey = `gateway_recovery:nexus:${first.id}`;
-      const firstJournal = await readRecoveryJournal<Record<string, unknown>>(
-        harness.store,
-        harness.app.nexus.crypto,
-        firstJournalKey,
-      );
-      assert.ok(firstJournal);
-      delete firstJournal.ownership;
-      await writeRecoveryJournal(
-        harness.store,
-        harness.app.nexus.crypto,
-        firstJournalKey,
-        firstJournal,
-      );
-
-      await forgetRecord(first.id);
-      removeByHand(first.proxyId, origAuthId);
-      const postJournalOp = seedOperatorConfig(first.proxyId, 'key_auth', 'op-post-journal', {});
-
-      const refusedPostJournal = await harness.authed(provider, {
-        method: 'POST',
-        url: `/api/apis/${first.id}/restore-gateway`,
-      });
-      assert.equal(refusedPostJournal.statusCode, 409, refusedPostJournal.body);
-      assert.equal((await harness.store.apis.findById(first.id))?.gateway_state, 'repair_required');
-      assert.ok(await harness.store.settings.get(firstJournalKey));
-      assert.equal('auth' in (await recordOf(first.id)), false);
-      assertUntouched(first.proxyId, postJournalOp);
-
-      // 2. An operator-tuned auth config (non-empty settings) inside a legacy
-      // journal is also never claimed as Nexus-owned.
-      const second = await publish();
-      const secondAuthId = (await recordOf(second.id)).auth;
-      assert.ok(secondAuthId);
-      const liveAuth = stored(secondAuthId);
-      assert.ok(liveAuth);
-      liveAuth.config = { key_names: ['X-Operator-Key'] };
-      harness.edge.queueFailure(
-        503,
-        { error: 'snapshot_unavailable' },
-        '/deployment-snapshot',
-        'GET',
-      );
-      const failedSecond = await patch(second.id, { spec_enforcement: 'routes' });
-      assert.equal(failedSecond.statusCode, 502, failedSecond.body);
-      const secondJournalKey = `gateway_recovery:nexus:${second.id}`;
-      const secondJournal = await readRecoveryJournal<Record<string, unknown>>(
-        harness.store,
-        harness.app.nexus.crypto,
-        secondJournalKey,
-      );
-      assert.ok(secondJournal);
-      delete secondJournal.ownership;
-      await writeRecoveryJournal(
-        harness.store,
-        harness.app.nexus.crypto,
-        secondJournalKey,
-        secondJournal,
-      );
-
-      await forgetRecord(second.id);
-      const tunedSnapshot = structuredClone(liveAuth);
-      const refusedTuned = await harness.authed(provider, {
-        method: 'POST',
-        url: `/api/apis/${second.id}/restore-gateway`,
-      });
-      assert.equal(refusedTuned.statusCode, 409, refusedTuned.body);
-      assert.equal(
-        (await harness.store.apis.findById(second.id))?.gateway_state,
-        'repair_required',
-      );
-      assert.ok(await harness.store.settings.get(secondJournalKey));
-      assert.equal('auth' in (await recordOf(second.id)), false);
-      assertUntouched(second.proxyId, tunedSnapshot);
-
-      // 3. A `basic_auth` config with `config: null` in a legacy journal is not
-      // treated as `{}` and is never claimed as Nexus-owned.
-      const third = await publish({ auth_plugin: 'basic_auth' });
-      const thirdAuthId = (await recordOf(third.id)).auth;
-      assert.ok(thirdAuthId);
-      const liveBasic = stored(thirdAuthId);
-      assert.ok(liveBasic);
-      liveBasic.config = null;
-      harness.edge.queueFailure(
-        503,
-        { error: 'snapshot_unavailable' },
-        '/deployment-snapshot',
-        'GET',
-      );
-      const failedThird = await patch(third.id, { spec_enforcement: 'routes' });
-      assert.equal(failedThird.statusCode, 502, failedThird.body);
-      const thirdJournalKey = `gateway_recovery:nexus:${third.id}`;
-      const thirdJournal = await readRecoveryJournal<Record<string, unknown>>(
-        harness.store,
-        harness.app.nexus.crypto,
-        thirdJournalKey,
-      );
-      assert.ok(thirdJournal);
-      delete thirdJournal.ownership;
-      await writeRecoveryJournal(
-        harness.store,
-        harness.app.nexus.crypto,
-        thirdJournalKey,
-        thirdJournal,
-      );
-
-      await forgetRecord(third.id);
-      const nullAuthSnapshot = structuredClone(liveBasic);
-      const refusedNullAuth = await harness.authed(provider, {
-        method: 'POST',
-        url: `/api/apis/${third.id}/restore-gateway`,
-      });
-      assert.equal(refusedNullAuth.statusCode, 409, refusedNullAuth.body);
-      assert.equal((await harness.store.apis.findById(third.id))?.gateway_state, 'repair_required');
-      assert.ok(await harness.store.settings.get(thirdJournalKey));
-      assert.equal('auth' in (await recordOf(third.id)), false);
-      assertUntouched(third.proxyId, nullAuthSnapshot);
-
-      // 4. A conditional auth config carrying an execution trigger in a legacy
-      // journal is never claimed as Nexus-owned or marked deployed.
-      const fourth = await publish();
-      const fourthAuthId = (await recordOf(fourth.id)).auth;
-      assert.ok(fourthAuthId);
-      const liveTriggered = stored(fourthAuthId);
-      assert.ok(liveTriggered);
-      liveTriggered.trigger = { when: { match: { method: ['POST'] } } };
-      harness.edge.queueFailure(
-        503,
-        { error: 'snapshot_unavailable' },
-        '/deployment-snapshot',
-        'GET',
-      );
-      const failedFourth = await patch(fourth.id, { spec_enforcement: 'routes' });
-      assert.equal(failedFourth.statusCode, 502, failedFourth.body);
-      const fourthJournalKey = `gateway_recovery:nexus:${fourth.id}`;
-      const fourthJournal = await readRecoveryJournal<Record<string, unknown>>(
-        harness.store,
-        harness.app.nexus.crypto,
-        fourthJournalKey,
-      );
-      assert.ok(fourthJournal);
-      delete fourthJournal.ownership;
-      await writeRecoveryJournal(
-        harness.store,
-        harness.app.nexus.crypto,
-        fourthJournalKey,
-        fourthJournal,
-      );
-
-      await forgetRecord(fourth.id);
-      const triggeredSnapshot = structuredClone(liveTriggered);
-      const refusedTriggered = await harness.authed(provider, {
-        method: 'POST',
-        url: `/api/apis/${fourth.id}/restore-gateway`,
-      });
-      assert.equal(refusedTriggered.statusCode, 409, refusedTriggered.body);
-      assert.equal(
-        (await harness.store.apis.findById(fourth.id))?.gateway_state,
-        'repair_required',
-      );
-      assert.ok(await harness.store.settings.get(fourthJournalKey));
-      assert.equal('auth' in (await recordOf(fourth.id)), false);
-      assertUntouched(fourth.proxyId, triggeredSnapshot);
     });
 
     it('reports recorded auth and required ACL drift during conversion via repair_required and audit alert', async () => {
@@ -832,6 +726,29 @@ describe('first-class plugin ownership', () => {
         await patch(fifth.id, { spec_enforcement: 'routes' }),
         'disabled auth + unrecorded CORS',
       );
+
+      // 6. A combined conversion + CORS edit with disabled recorded auth and
+      // unrecorded CORS must also report the gating drift via repair_required.
+      const sixth = await publish();
+      const sixthRecord = await recordOf(sixth.id);
+      assert.ok(sixthRecord.auth);
+      const sixthAuth = stored(sixthRecord.auth);
+      assert.ok(sixthAuth);
+      sixthAuth.enabled = false;
+      const { cors: _droppedSixthCors, ...withoutSixthCors } = sixthRecord;
+      await harness.store.apiGatewayPlugins.replace(sixth.id, withoutSixthCors);
+      seedOperatorConfig(sixth.proxyId, 'cors', 'op-unrecorded-combined-cors', {
+        allowed_origins: ['https://example.test'],
+        allow_credentials: false,
+      });
+      await assertPlainRepairConflict(
+        sixth.id,
+        await patch(sixth.id, {
+          spec_enforcement: 'routes',
+          cors: { allowed_origins: ['https://app.example.test'], allow_credentials: false },
+        }),
+        'combined conversion + CORS edit with disabled auth + unrecorded CORS',
+      );
     });
 
     it('keeps a retained conversion recoverable after a catalog-only PATCH with missing ownership rows', async () => {
@@ -889,49 +806,6 @@ describe('first-class plugin ownership', () => {
       assert.equal((await harness.store.apis.findById(second.id))?.gateway_state, 'deployed');
       assert.equal(await harness.store.settings.get(`gateway_recovery:nexus:${second.id}`), null);
       assert.equal((await recordOf(second.id)).auth, secondAuthId);
-    });
-
-    it('recovers a legacy journal with missing rate_limit ownership beside a differently configured operator limiter', async () => {
-      const { id, proxyId } = await publish({ rate_limit: { limit: 100, window_seconds: 60 } });
-      const existingRecord = await recordOf(id);
-      const nexusLimiterId = existingRecord.rate_limit;
-      assert.ok(nexusLimiterId);
-      const operatorLimiter = seedOperatorConfig(proxyId, 'rate_limiting', 'op-extra-limiter', {
-        limit_by: 'ip',
-        limits: [{ scope: 'default', window_seconds: 60, max_requests: 500 }],
-      });
-
-      harness.edge.queueFailure(
-        503,
-        { error: 'snapshot_unavailable' },
-        '/deployment-snapshot',
-        'GET',
-      );
-      const failed = await patch(id, { spec_enforcement: 'routes' });
-      assert.equal(failed.statusCode, 502, failed.body);
-      const journalKey = `gateway_recovery:nexus:${id}`;
-      const journal = await readRecoveryJournal<Record<string, unknown>>(
-        harness.store,
-        harness.app.nexus.crypto,
-        journalKey,
-      );
-      assert.ok(journal);
-      delete journal.ownership;
-      await writeRecoveryJournal(harness.store, harness.app.nexus.crypto, journalKey, journal);
-
-      const { rate_limit: _dropped, ...withoutRateLimit } = existingRecord;
-      await harness.store.apiGatewayPlugins.replace(id, withoutRateLimit);
-      assert.equal('rate_limit' in (await recordOf(id)), false);
-
-      const restored = await harness.authed(provider, {
-        method: 'POST',
-        url: `/api/apis/${id}/restore-gateway`,
-      });
-      assert.equal(restored.statusCode, 200, restored.body);
-      assert.equal((await harness.store.apis.findById(id))?.gateway_state, 'deployed');
-      assert.equal(await harness.store.settings.get(journalKey), null);
-      assert.equal((await recordOf(id)).rate_limit, nexusLimiterId);
-      assertUntouched(proxyId, operatorLimiter);
     });
 
     it('keeps auth unrecorded and refuses switching into an unrecorded incoming auth config', async () => {
