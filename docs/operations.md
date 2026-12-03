@@ -829,24 +829,28 @@ acknowledgement shape. What changes for Nexus:
 - **Credentialed wildcard CORS origins.** Edge refuses a `cors` config with
   `allow_credentials: true` and a `"*.suffix"` origin whose suffix is a single
   label, a public suffix, or has a Public Suffix List rule beneath it. v0.9.21's
-  refreshed list (`psl` 2.1.255) adds `amba.host` to that set, so
-  `"*.amba.host"` with credentials, which v0.9.20 accepted, is now refused.
-  Nexus stores an API's CORS policy as the provider entered it and writes it
-  to Edge unchanged, so a stored policy with that pair fails Edge's validation
-  on v0.9.21: an Edge restore that carries it is refused, and Nexus's own
-  rebuilds (a gateway restore, a conversion, a CORS edit) are refused when they
-  write it. A new policy with that pair is refused by the gateway when it
-  is saved. List every API with a stored wildcard CORS policy —
+  refreshed list (`psl` 2.1.255) adds suffixes such as `amba.host` and
+  `grok.bot` to that set, so credentialed wildcards against them (which v0.9.20
+  accepted) are now refused. Nexus stores an API's CORS policy as the provider
+  entered it and writes it to Edge unchanged, so any stored policy violating
+  v0.9.21's rule fails Edge's validation: an Edge restore that carries it is
+  refused, and Nexus's own rebuilds (a gateway restore, a conversion, a CORS
+  edit) are refused when they write it. A new policy violating the rule is
+  refused by the gateway when it is saved. List every API with a stored
+  wildcard CORS policy —
   `SELECT id, slug, cors_json FROM apis WHERE cors_json LIKE '%*%'` on SQL
   backends, or
   `db.apis.find({ 'cors.allow_credentials': true, 'cors.allowed_origins': /\*/ }, { slug: 1, cors: 1 })`
-  on MongoDB — and inspect each `allow_credentials: true` entry using Edge's
-  hostname normalization (case folding, IDNA/Punycode, and Unicode dot
-  separators such as `。`/`．`/`｡`, so variants like `*.AMBA.HOST` and
-  `*.amba。host` are caught alongside `*.amba.host`). On the old pairing, change
-  each affected API through Nexus to exact origins or `allow_credentials: false`
-  (see [`CorsConfig`](api.md)); the scratch Edge v0.9.21 restore in step 3 then
-  confirms none remain.
+  on MongoDB — and check **every** `allow_credentials: true` candidate against
+  Edge v0.9.21's full credentialed-wildcard rule using Edge's hostname
+  normalization (case folding, IDNA/Punycode, and Unicode dot separators such
+  as `。`/`．`/`｡`, so variants like `*.AMBA.HOST`, `*.amba。host`, and
+  `*.grok.bot` are caught). On the old pairing, change each affected API
+  through Nexus to exact origins or `allow_credentials: false` (see
+  [`CorsConfig`](api.md)). The scratch Edge v0.9.21 restore in step 3 validates
+  every policy carried in that Edge export; any policy stored only in Nexus
+  (for example after its Edge proxy was removed) is not in the Edge export and
+  still has to be fixed through Nexus before a later gateway rebuild.
 - **Clients.** Every JWT verifier (`jwt_auth` included) refuses a token whose
   header declares a `crit` extension other than `b64`, and a request that sends
   `Content-Type` twice or lists two media types is refused with `400`.
@@ -879,10 +883,10 @@ Do steps 1 to 3 on Edge v0.9.20 with Nexus `v0.6.0` still running:
    [the runbook above](#resolving-an-unconfirmed-gateway-deployment-mutation).
    An Edge database rebuild issues new deployment tokens, so no journal may
    span the gateway upgrade.
-2. **Fix what v0.9.21 refuses**: the credentialed `*.amba.host` CORS policies
-   above, through Nexus, the removed palette keys in any config written by
-   hand, and everything the Edge guide section lists for your gateway
-   configuration.
+2. **Fix what v0.9.21 refuses**: every credentialed wildcard CORS policy above
+   that violates v0.9.21's rule, through Nexus, the removed palette keys in any
+   config written by hand, and everything the Edge guide section lists for your
+   gateway configuration.
 3. **Prove the Edge backup restores.** Take a namespace-complete Edge
    `GET /backup` and check its API specs. v0.9.21 restores only an `api_specs`
    section of version `"2"` whose every item has a `resource_hash` of 64
@@ -1311,11 +1315,14 @@ collection on MongoDB) in two places:
 | a migration id this release does not know                       | refuses: a newer release upgraded the database                            | the same                               |
 | a migration whose recorded checksum differs from this release's | refuses: the release or the ledger was modified                           | the same                               |
 
-Every refusal exits non-zero **before any schema or data change is written**,
-so tables, indexes, ledger rows and application data are left exactly as they
-were (on SQLite, opening a file-backed database still sets `journal_mode = WAL`
-before the schema check runs, which updates the SQLite file header if the file
-was in `DELETE` mode). Both also refuse to run when this release's migrations
+Every refusal against an existing ledger exits non-zero **before any schema or
+data change is written**, so tables, indexes, ledger rows and application data
+are left exactly as they were (on SQLite, opening a file-backed database still
+sets `journal_mode = WAL` before the schema check runs, which updates the
+SQLite file header if the file was in `DELETE` mode; if a non-empty database
+had no `schema_migrations` table yet, the check creates an empty
+`schema_migrations` table before refusing without modifying existing tables or
+data). Both also refuse to run when this release's migrations
 are missing or altered: the server compiles in the list of migrations it ships,
 with their checksums (`server/src/db/migration-manifest.ts`), and checks the
 packaged SQL files and the MongoDB steps against it, so an incomplete image
@@ -1509,10 +1516,10 @@ supported.
    Use the same bind mount instead if the portal runs with one.
 
    It prints `Schema ready (driver: …).` and exits `0`, or prints a refusal or
-   a failure and exits non-zero. Re-running it is safe. This step is
-   required: the new release's server refuses to start until it has run. On
-   PostgreSQL, point it at the database directly or through a session-mode
-   pooler.
+   a failure and exits non-zero. Re-running it is safe. Always run this step
+   when upgrading: the new release's server refuses to start while migrations
+   are pending. On PostgreSQL, point it at the database directly or through a
+   session-mode pooler.
 
 6. Start the new release on every instance.
 7. Verify: `GET /api/health` is `ok`, `schema_migrations` lists `000_base_v0_6`

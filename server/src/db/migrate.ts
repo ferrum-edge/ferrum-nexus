@@ -457,8 +457,9 @@ export function notEmptyError(tables: readonly string[]): NexusError {
   return new NexusError(
     'INTERNAL',
     `This database's schema ledger is empty, but it already holds tables the Nexus schema ` +
-      `would create (${quote(tables)}), so it is not a new, empty database; nothing was ` +
-      `changed. Give Nexus a dedicated, empty database. See ${SCHEMA_POLICY_DOC}.`,
+      `would create (${quote(tables)}), so it is not a new, empty database; existing tables ` +
+      `and data were not changed (an empty ${SCHEMA_LEDGER_TABLE} table may have been created ` +
+      `if absent). Give Nexus a dedicated, empty database. See ${SCHEMA_POLICY_DOC}.`,
     { tables: [...tables].sort() },
   );
 }
