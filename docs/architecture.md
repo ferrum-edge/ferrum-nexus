@@ -292,25 +292,23 @@ See [`operations.md`](operations.md#mongodb).
 ### 4.5 The frozen baseline and forward migrations
 
 Each backend has one base schema (`db/schema/base.sql`, `base.pg.sql`,
-`base.mysql.sql`, and `BASE_INDEXES` in the MongoDB adapter). It is the 1.0
-baseline, unchanged since `v0.6.0`, and it is frozen: `db/frozen-baseline.test.ts`
-pins each artifact's SHA-256. From 1.0.0 onward every schema change is a
-numbered forward migration: `db/migrations/NNN_description.sql`, `.pg.sql` and
-`.mysql.sql`, plus a `MONGO_MIGRATIONS` step of the same id. The baseline ships
-none.
+`base.mysql.sql`, and `BASE_INDEXES` in the MongoDB adapter). It is the frozen
+1.0 baseline: `db/frozen-baseline.test.ts` pins each artifact's SHA-256. From
+1.0.0 onward every schema change is a numbered forward migration:
+`db/migrations/NNN_description.sql`, `.pg.sql` and `.mysql.sql`, plus a
+`MONGO_MIGRATIONS` step of the same id. The baseline ships none.
 
-`db/migrate.ts` owns the rules every adapter applies at `migrate()`, in the
-shape of the pre-0.6 runner: adapters supply `ensureLedger`, `listRecorded`,
-`createBaseSchema`, `prepareLedger` and `applyMigration`, and optionally
-`createFresh`, `acquireLock`, `lockHeld` and `beginMigration`. The `schema_migrations`
-ledger records the baseline's id, `BASE_SCHEMA_ID` (`000_base_v0_6`, kept from
-`v0.6.0` so 1.0 opens a `v0.6.0` database), then one row per applied migration
-with its checksum and time.
+`db/migrate.ts` owns the rules every adapter applies at `migrate()`: adapters
+supply `ensureLedger`, `listRecorded`, `createBaseSchema` and `applyMigration`,
+and optionally `createFresh`, `acquireLock`, `lockHeld` and `beginMigration`.
+The `schema_migrations` ledger records the baseline's id, `BASE_SCHEMA_ID`
+(`000_base_v0_6`), then one row per applied migration with its checksum and
+time.
 
 - An empty ledger means a new database: the adapter creates the baseline and
   records its id, then applies every migration.
-- A ledger without the baseline id (a pre-0.6 migration chain, or another
-  schema) is refused: there is no upgrade path from before `v0.6.0`.
+- A ledger without the baseline id (an incompatible schema, or another
+  application's database) is refused without changing anything.
 - A recorded id the build does not know (a newer release migrated the
   database), a recorded checksum that differs from the build's, or a gap in
   the order is refused. Downgrades are not supported.

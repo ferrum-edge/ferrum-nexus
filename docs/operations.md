@@ -850,6 +850,14 @@ acknowledgement shape. What changes for Nexus:
 
 Procedure:
 
+> **Breaking SQL database change from `v0.6.0`:** this build drops pre-1.0
+> database compatibility, including `v0.6.0`'s two-column `schema_migrations`
+> ledger on SQLite, PostgreSQL and MySQL. It cannot open a `v0.6.0` SQL
+> database in place (reading the ledger fails because `checksum` and `state`
+> are absent). Plan to take the paired backup below and start Nexus against a
+> fresh, empty database; forward in-place schema upgrades begin from the 1.0
+> baseline.
+
 Do steps 1 to 3 on Edge v0.9.20 with Nexus `v0.6.0` still running:
 
 1. **Stop new conversions and settle journals**: list any `app_settings` rows
@@ -893,8 +901,9 @@ Do steps 1 to 3 on Edge v0.9.20 with Nexus `v0.6.0` still running:
 5. **Upgrade Edge to v0.9.21**, the control plane and every data plane
    together, rebuilding a SQL Edge database through that backup as the Edge
    guide's build-out procedure says.
-6. **Move Nexus** to the release that pins Edge v0.9.21, following its release
-   notes, and check `GET /api/health/edge` as an admin.
+6. **Start Nexus against a fresh, empty database** with the release that pins
+   Edge v0.9.21 (see [Schema and upgrades](#schema-and-upgrades)), and check
+   `GET /api/health/edge` as an admin.
 
 Nexus `v0.6.0` is qualified against Edge v0.9.20 only. **Rolling back** Edge to
 v0.9.20 is not supported by this code: restore the paired backup into Nexus
@@ -910,11 +919,10 @@ database-mode gateway refuse to start.
 
 Nexus never writes them: the palette does not offer them, a save that carries
 one is `400 VALIDATION_FAILED`, and Nexus does not offer `response_caching` at
-all. Every database Nexus can open was created by `v0.6.0` or later, which
-never wrote them either, so its palette configs carry none. A config an
-operator wrote by hand, or one an earlier Nexus release left in a namespace the
-current portal does not use, is not the portal's to change: remove those keys
-from it yourself before upgrading, as the Edge upgrade guide says.
+all. A config an operator wrote by hand, or one an earlier Nexus release left
+in a namespace the current portal does not use, is not the portal's to change:
+remove those keys from it yourself before upgrading, as the Edge upgrade guide
+says.
 
 ### Email
 
@@ -3137,10 +3145,7 @@ gateway") and marks the row revoked.
 Edge v0.9.21 (ferrum-edge#7393, the release pinned in
 [`release/compatibility.env`](../release/compatibility.env)) refuses a consumer that
 changed after the read with `412`, which reaches the caller as `409 CONFLICT`
-with nothing deleted and is never resent. Edge v0.9.20 and earlier refuse
-`If-Match` on these routes with a `400` (`If-Match is only supported on …`)
-before acting; Nexus answers `502 EDGE_ERROR` naming the Edge release it
-requires, deletes nothing, and never sends the delete without the header.
+with nothing deleted and is never resent.
 
 `basicauth` is the exception: Edge keeps only its hash, so no read can identify
 an entry. It keeps the positional rules in

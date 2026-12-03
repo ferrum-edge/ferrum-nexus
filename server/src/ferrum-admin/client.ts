@@ -657,9 +657,8 @@ export function consumerPreconditionFailed(error: unknown): boolean {
 /**
  * Whether a conditional credential write certainly wrote nothing: a refused
  * precondition ({@link consumerPreconditionFailed}), or a failure before the
- * write was sent — an unusable tag — or refused by an Edge older than v0.9.21,
- * whose router turns `If-Match` on credential routes away before acting. Any
- * other failure may still have applied and is an unknown outcome.
+ * write was sent (an unusable tag). Any other failure may still have applied
+ * and is an unknown outcome.
  *
  * It proves only that this write did not run. A `412` means another writer
  * changed the consumer, possibly by removing the very entry the write was

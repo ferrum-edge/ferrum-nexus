@@ -83,6 +83,7 @@ const LEDGER_DDL: Readonly<Record<SchemaDialect, string>> = {
 const SECRET = 'schema-upgrade-secret-0123456789abcdef';
 const HYPHENS = /-/g;
 const NEWER = /a newer release upgraded it\. Downgrades are not supported/;
+const MISSING_BASELINE = /does not record the expected baseline/;
 const INTERRUPTED = /That upgrade was interrupted part-way/;
 const FAILED = /^Schema migration \S+ failed: /;
 const BUSY = /holds the \w+ schema migration lock/;
@@ -321,6 +322,8 @@ interface BaselineDatabase {
   probeIndexed: () => Promise<boolean>;
   /** Every table or collection, column and index: what a no-op must leave alone. */
   schemaObjects: () => Promise<string[]>;
+  /** Replace ledger rows with ids lacking `BASE_SCHEMA_ID`, for missing-baseline refusal tests. */
+  replaceLedgerWithForeign: (ids: readonly string[]) => Promise<void>;
   /** Hold the migration lock as another migrator would; returns its release. */
   holdLock?: () => Promise<() => Promise<void>>;
   /**
@@ -468,6 +471,18 @@ async function baselineSqlite(): Promise<BaselineDatabase> {
         writer.close();
       }
     },
+    replaceLedgerWithForeign: async (ids) => {
+      const writer = openSqliteDatabase(path);
+      try {
+        writer.exec('DELETE FROM schema_migrations');
+        const insert = writer.prepare(
+          'INSERT INTO schema_migrations (id, applied_at) VALUES (?, ?)',
+        );
+        for (const id of ids) insert.run(id, THEN);
+      } finally {
+        writer.close();
+      }
+    },
     drop: async () => rmSync(dir, { recursive: true, force: true }),
   };
 }
@@ -563,6 +578,12 @@ async function baselinePostgres(adminUrl: string): Promise<BaselineDatabase> {
       await query('CREATE SCHEMA public');
       await query(LEDGER_DDL.pg);
     },
+    replaceLedgerWithForeign: async (ids) => {
+      await query('DELETE FROM schema_migrations');
+      for (const id of ids) {
+        await query('INSERT INTO schema_migrations (id, applied_at) VALUES ($1, $2)', [id, THEN]);
+      }
+    },
     drop: async () => {
       const cleaner = new pg.Client({ connectionString: adminUrl });
       await cleaner.connect();
@@ -645,6 +666,12 @@ async function baselineMysql(adminUrl: string): Promise<BaselineDatabase> {
         await holder.query('SELECT RELEASE_LOCK(?)', [mysqlSchemaLockName(database)]);
         await holder.end();
       };
+    },
+    replaceLedgerWithForeign: async (ids) => {
+      await query('DELETE FROM schema_migrations');
+      for (const id of ids) {
+        await query('INSERT INTO schema_migrations (id, applied_at) VALUES (?, ?)', [id, THEN]);
+      }
     },
     drop: async () => {
       const cleaner = await mysql.createConnection(adminUrl);
@@ -734,6 +761,14 @@ async function baselineMongo(baseUrl: string): Promise<BaselineDatabase> {
             .deleteOne({ _id: SCHEMA_LOCK_ID } as Document)
             .then(() => undefined),
         );
+    },
+    replaceLedgerWithForeign: async (ids) => {
+      await withDb(async (db) => {
+        await db.collection('schema_migrations').deleteMany({});
+        await db
+          .collection('schema_migrations')
+          .insertMany(ids.map((id) => ({ _id: id, applied_at: THEN }) as Document));
+      });
     },
     drop: () => withDb((db) => db.dropDatabase().then(() => undefined)),
   };
@@ -922,6 +957,32 @@ function registerUpgrade(
         }
         await withStore(target, target.overrides, (store) => store.migrate());
         assert.equal((await target.ledger()).at(-1)?.id, PROBE_ID);
+      } finally {
+        await target.drop();
+      }
+    });
+
+    it('refuses a ledger that lacks the expected baseline, changing nothing', async () => {
+      const target = await open();
+      try {
+        const foreign = ['foreign_001', 'foreign_002'];
+        await target.replaceLedgerWithForeign(foreign);
+        const beforeLedger = await target.ledger();
+        const beforeObjects = await target.schemaObjects();
+        for (const mode of ['migrate', 'startup'] as const) {
+          await withStore(target, target.overrides, async (store) => {
+            await assert.rejects(store.migrate({ mode }), (error: unknown) => {
+              assert.ok(isNexusError(error), String(error));
+              assert.equal(error.code, 'INTERNAL');
+              assert.match(error.message, MISSING_BASELINE);
+              assert.ok(error.message.includes(BASE_SCHEMA_ID), error.message);
+              assert.ok(error.message.includes('foreign_001'), error.message);
+              return true;
+            });
+          });
+        }
+        assert.deepEqual(await target.ledger(), beforeLedger);
+        assert.deepEqual(await target.schemaObjects(), beforeObjects);
       } finally {
         await target.drop();
       }
