@@ -16,25 +16,24 @@ server (`server/`), which enforces RBAC and writes the audit log before forwardi
 
 ## Release status
 
-`v0.6.0` is the current release, paired with Ferrum Edge `v0.9.20`; `main` pins Edge `v0.9.21`
-and `contracts-edge-0.9.21` for the next release (`release/compatibility.env`).
+`main` pins Edge `v0.9.21` and `contracts-edge-0.9.21` (`release/compatibility.env`).
 
 **The base schema is frozen; every schema change is a numbered forward migration.** From 1.0.0
 onward a release opens the database the previous release left, and schema migrations only move
 forward:
 
-- Each backend has one base schema, the 1.0 baseline, unchanged since `v0.6.0`:
+- Each backend has one base schema, the frozen 1.0 baseline:
   `server/src/db/schema/base.sql` (SQLite), `base.pg.sql`, `base.mysql.sql`, and `BASE_INDEXES` in
   `server/src/db/adapters/mongodb/index.ts`. **Never edit them**, nor `BASE_SCHEMA_ID`
   (`000_base_v0_6`, the baseline's ledger id): `server/src/db/frozen-baseline.test.ts` pins their
   checksums and fails on any change.
-- A schema change is a new migration with the next id (numbered from `016`; `001` to `015` belong
-  to the pre-0.6 chain): `server/src/db/migrations/NNN_description.sql`, `.pg.sql` and
-  `.mysql.sql`, a step of the same id in `MONGO_MIGRATIONS` (MongoDB adapter: indexes and
-  declarative `updateMany` changes, no code), and its checksums in
-  `server/src/db/migration-manifest.ts` (`frozen-baseline.test.ts` prints them). Once a release
-  ships it, a migration is never edited, renamed, reordered or deleted; until then it may change,
-  and a development database that applied the earlier text is refused and must be recreated.
+- A schema change is a new migration with the next id (numbered from `016`):
+  `server/src/db/migrations/NNN_description.sql`, `.pg.sql` and `.mysql.sql`, a step of the same
+  id in `MONGO_MIGRATIONS` (MongoDB adapter: indexes and declarative `updateMany` changes, no
+  code), and its checksums in `server/src/db/migration-manifest.ts` (`frozen-baseline.test.ts`
+  prints them). Once a release ships it, a migration is never edited, renamed, reordered or
+  deleted; until then it may change, and a development database that applied the earlier text is
+  refused and must be recreated.
 - **The migrate command creates or upgrades the schema; the server refuses to start while
   migrations are pending.** `store.migrate()` (`server/src/db/migrate.ts`, called by
   `migrate-cli.ts`) creates the baseline and every migration in an empty database, or applies the
@@ -42,15 +41,15 @@ forward:
   and time, under an exclusive lock a second migrator is refused (`--force-unlock` clears a crashed
   MongoDB migrator's lock). Server startup calls `store.migrate({ mode: 'startup' })`: it creates a
   completely empty database the same way but never changes an existing one. Both refuse, changing
-  nothing, a database created before `v0.6.0`, one a newer release migrated (no downgrades), and a
-  recorded migration whose checksum differs. See
+  nothing, a database missing the expected baseline, one a newer release migrated (no downgrades),
+  and a recorded migration whose checksum differs. See
   [docs/operations.md, "Schema and upgrades"](docs/operations.md#schema-and-upgrades).
 - MySQL DDL commits on its own, so the MySQL base schema is only `CREATE TABLE IF NOT EXISTS`, and a
   MySQL migration may use only the replay-verifiable statements `adapters/mysql/schema.ts` accepts,
   each on a different object (no data changes). MySQL and MongoDB record a migration in progress
   before its first change, so an interrupted upgrade resumes; MongoDB steps must be idempotent.
-  `server/src/test/schema-upgrade.test.ts` proves a migration applies on top of a `v0.6.0`
-  database on all four backends.
+  `server/src/test/schema-upgrade.test.ts` proves forward migrations apply on top of the frozen
+  baseline on all four backends.
 
 ## Workspace layout
 

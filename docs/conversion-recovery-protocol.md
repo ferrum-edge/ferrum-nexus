@@ -1,19 +1,10 @@
 # Conversion recovery: released protocol and replay limits
 
-The internal owner API dependency was first published in Edge v0.9.12. Nexus
-`v0.4.0` paired with
-[Edge v0.9.13](https://github.com/ferrum-edge/ferrum-edge/releases/tag/v0.9.13),
-source `9b83115de7ec23ab51ec4feae6bed65e596db425`, and canonical
-[contracts-edge-0.9.13](https://github.com/ferrum-edge/ferrum-contracts/releases/tag/contracts-edge-0.9.13),
-commit `9626821eb089c71f5d4d71268c7b8276a8a5ab50`. Nexus `v0.5.0` and `v0.5.1` pair with
-[Edge v0.9.14](https://github.com/ferrum-edge/ferrum-edge/releases/tag/v0.9.14) and
-`contracts-edge-0.9.14`, which keep this protocol and report a store failure before
-commit as `durable` `not_started` or `not_committed` instead of `unknown`. Nexus `v0.5.2`
-pairs with [Edge v0.9.15](https://github.com/ferrum-edge/ferrum-edge/releases/tag/v0.9.15) and
-`contracts-edge-0.9.15`, whose deployment mutation sources and schemas are unchanged, and
-Nexus `v0.6.0` pairs with Edge v0.9.20 and `contracts-edge-0.9.20`, also unchanged. See the
-[artifact identities](history/edge-0.9.11-adoption.md). To resolve an
-unconfirmed mutation, follow the
+Nexus uses Ferrum Edge's `admin-deployment-snapshot` v2 contract, vendored in
+[`contracts/ferrum-contracts/PIN`](../contracts/ferrum-contracts/PIN) and paired with the
+Edge release pinned in [`release/compatibility.env`](../release/compatibility.env). Store
+failures before commit report `durable` `not_started` or `not_committed` instead of
+`unknown`. To resolve an unconfirmed mutation, follow the
 [operator runbook](operations.md#resolving-an-unconfirmed-gateway-deployment-mutation).
 
 ## Released authority

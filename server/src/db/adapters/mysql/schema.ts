@@ -24,9 +24,7 @@
  * When there is work, one database advisory lock (`GET_LOCK`, never waited
  * for) covers the ledger re-read, every statement and the ledger writes: a
  * second migrator is refused rather than interleaved. The lock belongs to the
- * session, so a crashed migrator cannot leave it held. The pre-0.6 migration
- * runner used the same lock name; the replay checks are its, minus the steps
- * only its released migrations needed.
+ * session, so a crashed migrator cannot leave it held.
  */
 import { createHash } from 'node:crypto';
 import type mysql from 'mysql2/promise';
@@ -518,16 +516,6 @@ async function applyMigration(
   }
 }
 
-/** The ledger's columns (a v0.6.0 ledger has only `id` and `applied_at`). */
-async function ledgerColumns(connection: mysql.PoolConnection): Promise<Set<string>> {
-  const [rows] = await connection.execute<mysql.RowDataPacket[]>(
-    `SELECT COLUMN_NAME AS name FROM information_schema.COLUMNS
-      WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?`,
-    [SCHEMA_LEDGER_TABLE],
-  );
-  return new Set(rows.map((row) => String(row.name)));
-}
-
 /** Options for {@link ensureMysqlSchema}. */
 export interface MysqlSchemaOptions extends SchemaOptions {
   /** Tests may shorten the metadata-lock wait (1 to 30 s); nothing may lengthen it. */
@@ -536,7 +524,7 @@ export interface MysqlSchemaOptions extends SchemaOptions {
   migrations?: readonly SqlMigration[];
 }
 
-/** The advisory lock name for a database: the pre-0.6 runner's, so old and new serialize. */
+/** The advisory lock name for a database. */
 export function mysqlSchemaLockName(database: string): string {
   return `nexus:migrations:${digest(database).slice(0, 32)}`;
 }
@@ -615,10 +603,8 @@ export async function ensureMysqlSchema(
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin`);
         },
         async listRecorded(): Promise<LedgerEntry[]> {
-          const present = await ledgerColumns(connection);
-          const columns = ['id', 'checksum', 'state'].filter((column) => present.has(column));
           const [recorded] = await connection.query<mysql.RowDataPacket[]>(
-            `SELECT ${columns.join(', ')} FROM ${SCHEMA_LEDGER_TABLE}`,
+            `SELECT id, checksum, state FROM ${SCHEMA_LEDGER_TABLE}`,
           );
           return recorded.map((row) => ({
             id: String(row.id),
@@ -627,20 +613,6 @@ export async function ensureMysqlSchema(
           }));
         },
         createBaseSchema: (base) => createBaseSchema(connection, base),
-        async prepareLedger() {
-          // Under the advisory lock, so no other instance alters it meanwhile.
-          const present = await ledgerColumns(connection);
-          if (!present.has('checksum')) {
-            await connection.query(
-              `ALTER TABLE ${SCHEMA_LEDGER_TABLE} ADD COLUMN checksum VARCHAR(64) NULL`,
-            );
-          }
-          if (!present.has('state')) {
-            await connection.query(
-              `ALTER TABLE ${SCHEMA_LEDGER_TABLE} ADD COLUMN state VARCHAR(16) NULL`,
-            );
-          }
-        },
         beginMigration: (migration) => beginMigration(connection, migration),
         applyMigration: (migration) => applyMigration(connection, migration),
       },

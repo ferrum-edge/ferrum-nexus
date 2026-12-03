@@ -27,36 +27,29 @@ row before calling Edge.
 
 ## Development status
 
-As of 2026-11-22 the latest published release is `v0.6.0`, paired with Ferrum Edge
-`v0.9.20`; `v0.1.0` was the first supported release. The
-[releases page](https://github.com/ferrum-edge/ferrum-nexus/releases) lists every release, and the
-[release notes](docs/release-notes.md) give each one's supported Ferrum Edge release,
-upgrade steps and known limitations.
+The [releases page](https://github.com/ferrum-edge/ferrum-nexus/releases) lists every release,
+and the [release notes](docs/release-notes.md) give each one's supported Ferrum Edge release,
+upgrade steps and known limitations. `main` currently pins Ferrum Edge `v0.9.21` in
+[`release/compatibility.env`](release/compatibility.env).
 
-**Versioning.** Nexus follows [semantic versioning](https://semver.org/). Before
-`1.0.0`, a minor release may change behaviour incompatibly, and its release notes say
-what changed and what to do. From `1.0.0` onward, an incompatible change to the documented
-`/api` surface or to configuration ships only in a new major release, after a deprecation
-named in the release notes; surfaces documented as preview are excluded. Each release
-supports exactly one Ferrum Edge release, recorded in its
+**Versioning.** Nexus follows [semantic versioning](https://semver.org/). From `1.0.0` onward,
+an incompatible change to the documented `/api` surface or to configuration ships only in a new
+major release, after a deprecation named in the release notes; surfaces documented as preview are
+excluded. Each release supports exactly one Ferrum Edge release, recorded in its
 [compatibility record](release/compatibility.env). Security support is in
 [SECURITY.md](SECURITY.md), and the standing limits are in
 [known limitations](docs/known-limitations.md).
 
-Since `v0.4.0` the supported Node range is `^22.22.2 || ^24.15.0 || >=26.0.0`.
+The supported Node range is `^22.22.2 || ^24.15.0 || >=26.0.0`.
 Node 22 remains supported; older Node 22/24 patches and Node 23/25 are excluded.
-Releases before `v0.4.0` supported Node 22.14 or later.
 
 - **Upgrades.** A release upgrades the database the previous release left, in place, with
   forward-only schema migrations; downgrades are not supported. A new, empty database is
   created at first start. An existing database is never changed by startup: the migrate
-  command upgrades it, and the server refuses to start while migrations are pending. A
-  database created by `v0.6.0` can be upgraded. One created by `v0.5.2` or earlier
-  cannot, and is refused unchanged; move such a portal to a new, empty database.
+  command upgrades it, and the server refuses to start while migrations are pending.
   Stop Nexus and back up Nexus and Ferrum Edge together before every upgrade: that
   backup is the way back. See
-  [schema and upgrades](docs/operations.md#schema-and-upgrades-before-10),
-  [moving from a release before v0.6.0](docs/operations.md#moving-to-a-new-release) and
+  [schema and upgrades](docs/operations.md#schema-and-upgrades) and
   [backup and restore](docs/operations.md#5-backup-and-restore).
 
 ## Features
@@ -282,8 +275,7 @@ The bootstrap token is printed to the container log (`docker logs`). Pass
 
 The Compose example runs Nexus, PostgreSQL and Ferrum Edge. The
 [compatibility record](release/compatibility.env) selects the Edge image by
-digest, the same image CI tests for that checkout (for example `v0.9.20` at the
-`v0.6.0` tag and `v0.9.15` at the `v0.5.2` tag). The Nexus image is built from
+digest, the same image CI tests for that checkout. The Nexus image is built from
 your checkout, so check out the release you install first. In a fresh clone,
 `git checkout --detach "$(git describe --tags --abbrev=0 --match 'v[0-9]*')"` checks
 out the latest release tag on `main`; name another tag from the

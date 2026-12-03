@@ -3097,8 +3097,7 @@ build. Every grant puts its REST group, and either the MCP-all group or one grou
 approved tool, on the identity's one consumer, so any change that would take a consumer
 past 500 groups (an approval, a tool request approval, a re-enable or a repair) is
 refused with `409 CONFLICT` and `details.reason: "acl_group_limit"` before the write. Ordinary spec revisions, rollbacks, agents
-edits, restores and conversions read no grantee consumer from the gateway. See the
-[migration notes](history/mcp-subsets-migration-draft.md).
+edits, restores and conversions read no grantee consumer from the gateway.
 
 ---
 

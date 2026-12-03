@@ -821,13 +821,6 @@ export function openSqliteDatabase(path: string): Database {
   return db;
 }
 
-/** The ledger's columns (a v0.6.0 ledger has only `id` and `applied_at`). */
-function ledgerColumns(db: Database): Set<string> {
-  return new Set(
-    queryAll(db, `PRAGMA table_info(${SCHEMA_LEDGER_TABLE})`).map((row) => String(row.name)),
-  );
-}
-
 /** A ledger id as recorded; a non-text id never matches anything this build knows. */
 function ledgerId(value: unknown): string {
   // A non-text id (a BLOB from an out-of-band import) is reported by its type,
@@ -842,16 +835,6 @@ function ledgerEntry(row: Row): LedgerEntry {
     checksum: typeof row.checksum === 'string' ? row.checksum : null,
     inProgress: row.state === 'in_progress',
   };
-}
-
-/** The ledger columns v0.6.0's ledger lacks, added before a migration is recorded. */
-function addLedgerColumns(db: Database): void {
-  const present = ledgerColumns(db);
-  for (const column of ['checksum', 'state']) {
-    if (!present.has(column)) {
-      db.exec(`ALTER TABLE ${SCHEMA_LEDGER_TABLE} ADD COLUMN ${column} TEXT`);
-    }
-  }
 }
 
 /**
@@ -926,9 +909,7 @@ export function createSqliteSchemaDriver(db: Database): SchemaDriver<SqlMigratio
       );
     },
     async listRecorded(): Promise<LedgerEntry[]> {
-      const present = ledgerColumns(db);
-      const columns = ['id', 'checksum', 'state'].filter((column) => present.has(column));
-      return queryAll(db, `SELECT ${columns.join(', ')} FROM ${SCHEMA_LEDGER_TABLE}`).map(
+      return queryAll(db, `SELECT id, checksum, state FROM ${SCHEMA_LEDGER_TABLE}`).map(
         ledgerEntry,
       );
     },
@@ -948,17 +929,10 @@ export function createSqliteSchemaDriver(db: Database): SchemaDriver<SqlMigratio
       immediateSchemaTransaction(db, () => {
         if (ledgerHasRows(db)) return;
         createBase(db, schema);
-        // An empty ledger v0.6.0 left behind lacks the columns migrations record.
-        if (migrations.length > 0) addLedgerColumns(db);
         for (const step of migrations) runMigration(db, step);
         created = true;
       });
       return created;
-    },
-    async prepareLedger(): Promise<void> {
-      // Under the write lock, so a second process cannot add the same column
-      // between this check and the ALTER.
-      immediateSchemaTransaction(db, () => addLedgerColumns(db));
     },
     async applyMigration(migration: SqlMigration): Promise<void> {
       // BEGIN IMMEDIATE takes the write lock first; the ledger is re-read under

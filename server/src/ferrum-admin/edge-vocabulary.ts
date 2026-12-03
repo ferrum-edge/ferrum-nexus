@@ -26,15 +26,6 @@ export const PLUGIN_CONFIG_NOT_FOUND = 'Plugin config not found';
 export const API_SPEC_NOT_FOUND = 'API spec not found';
 
 /**
- * The start of the `400` Edge's router answers to `If-Match` on a mutating
- * route that does not evaluate it (`IF_MATCH_UNSUPPORTED_MESSAGE`,
- * `src/admin/mod.rs`), before dispatch, so nothing was written. Releases
- * before ferrum-edge#7393 (v0.9.20 and earlier) answer it on the consumer
- * credential routes, which Edge v0.9.21 evaluates.
- */
-export const IF_MATCH_UNSUPPORTED = 'If-Match is only supported on';
-
-/**
  * The `error` of an API-spec write Edge refuses for the document itself
  * (`ApiSpecError::Extract` and `ApiSpecError::ValidationFailures`,
  * `src/admin/api_specs/handlers.rs`).

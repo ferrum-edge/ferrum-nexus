@@ -25,8 +25,8 @@
  *
  * - an empty ledger means a new database: create the base schema and record
  *   `BASE_SCHEMA_ID`, then apply every migration;
- * - a ledger without the baseline id was not created by Nexus v0.6.0 or later
- *   (a pre-0.6 migration chain, or another schema): refuse it;
+ * - a ledger without the baseline id was not created by this schema baseline
+ *   (an incompatible schema, or another application's database): refuse it;
  * - a ledger entry this build does not know means a newer release upgraded the
  *   database: refuse it, because downgrades are not supported;
  * - a recorded migration whose checksum differs from this build's means the
@@ -42,10 +42,9 @@
  * steps), the driver records the migration **in progress** before its first
  * change, and marks it applied only after its last. An interrupted upgrade
  * therefore leaves its id in the ledger: a build that does not know the id
- * refuses the database as one a newer release changed (and v0.6.0 refuses any
- * ledger but its baseline), while a build that knows it, with the same
- * checksum, resumes it. Each step of such a migration checks the live schema
- * before it changes anything, so resuming is safe.
+ * refuses the database as one a newer release changed, while a build that
+ * knows it, with the same checksum, resumes it. Each step of such a migration
+ * checks the live schema before it changes anything, so resuming is safe.
  *
  * The shipped migrations are listed, with their checksums, in
  * `migration-manifest.ts`. {@link loadShippedMigrations} refuses to run when a
@@ -151,13 +150,6 @@ export interface SchemaDriver<M extends Migration = Migration> {
   /** Whether another migrator holds the lock right now; for refusal messages. */
   lockHeld?(): Promise<boolean>;
   /**
-   * Give the ledger its `checksum` and `state` columns if it lacks them (a
-   * ledger v0.6.0 created has only `id` and `applied_at`). Called only once
-   * every check passed and at least one migration is about to be applied.
-   * Idempotent, and safe when two instances call it at once.
-   */
-  prepareLedger(): Promise<void>;
-  /**
    * For a backend that cannot commit a migration with its ledger row: record
    * the migration as in progress, with its checksum, before its first change.
    * Not called when the ledger already holds it in progress (a resume).
@@ -260,7 +252,6 @@ async function applySchema<M extends Migration>(
       { inProgress: [...resuming].sort() },
     );
   }
-  await driver.prepareLedger();
   for (const migration of pending) {
     try {
       if (driver.beginMigration !== undefined && !resuming.has(migration.id)) {
@@ -290,7 +281,7 @@ export function pendingMigrations<M extends Migration>(
   migrations: readonly M[],
 ): M[] {
   if (!recorded.some((entry) => entry.id === base.id)) {
-    throw olderSchemaError(
+    throw missingBaselineError(
       recorded.map((entry) => entry.id),
       base,
     );
@@ -359,17 +350,15 @@ function quote(ids: readonly string[]): string {
 }
 
 /**
- * The refusal for a database whose ledger lacks the baseline: one created by
- * v0.5.2 or earlier (its ledger holds that release's migration ids), or by
- * something other than Nexus.
+ * The refusal for a database whose ledger lacks the expected baseline: one
+ * created by an incompatible schema or by something other than Ferrum Nexus.
  */
-export function olderSchemaError(recorded: readonly string[], schema: BaseSchema): NexusError {
+export function missingBaselineError(recorded: readonly string[], schema: BaseSchema): NexusError {
   const sorted = [...recorded].sort();
   return new NexusError(
     'INTERNAL',
-    `This database was not created by Ferrum Nexus v0.6.0 or later (its schema ledger records ` +
-      `${quote(sorted)}; v0.6.0 and later record the baseline ${schema.id}). There is no ` +
-      `upgrade path from releases before v0.6.0, and its schema and data were not changed. ` +
+    `This database's schema ledger does not record the expected baseline ${schema.id} ` +
+      `(found: ${quote(sorted)}). Its schema and data were not changed. ` +
       `Back up anything you need, then start this version against a new, empty database ` +
       `(or drop and recreate this one). See ${SCHEMA_POLICY_DOC}.`,
     { recorded: sorted, expected: schema.id },

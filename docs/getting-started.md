@@ -5,10 +5,9 @@ published API through the gateway, with a credential the portal issued.
 
 It targets the Nexus release you check out below and the Ferrum Edge release its
 compatibility record pins, the supported pair in the
-[release notes](release-notes.md) (as of 2026-11-22 the latest release is
-`v0.6.0`, paired with Edge `v0.9.20`). Start this walkthrough with a new, empty
+[release notes](release-notes.md). Start this walkthrough with a new, empty
 database. To upgrade an existing portal instead, follow
-[schema and upgrades](operations.md#schema-and-upgrades-before-10).
+[schema and upgrades](operations.md#schema-and-upgrades).
 
 You play three roles in turn: the operator who runs the stack, a **provider**
 who publishes an API, and a **client** who requests access and calls it. Allow

@@ -113,16 +113,6 @@ async function inSchemaTransaction(client: PgClient, work: () => Promise<void>):
   }
 }
 
-/** The ledger's columns (a v0.6.0 ledger has only `id` and `applied_at`). */
-async function ledgerColumns(client: PgClient): Promise<Set<string>> {
-  const result = await client.query(
-    `SELECT column_name FROM information_schema.columns
-      WHERE table_schema = current_schema() AND table_name = $1`,
-    [SCHEMA_LEDGER_TABLE],
-  );
-  return new Set((result.rows as { column_name: unknown }[]).map((row) => String(row.column_name)));
-}
-
 /** Whether the ledger holds any row; read inside a schema transaction. */
 async function ledgerEmpty(client: PgClient): Promise<boolean> {
   const result = await client.query(`SELECT 1 FROM ${SCHEMA_LEDGER_TABLE} LIMIT 1`);
@@ -138,14 +128,6 @@ async function refuseNonEmpty(client: PgClient, schema: BaseSchema): Promise<voi
   );
   const existing = (result.rows as { table_name: unknown }[]).map((row) => String(row.table_name));
   if (existing.length > 0) throw notEmptyError(existing);
-}
-
-/** The ledger columns v0.6.0's ledger lacks, added before a migration is recorded. */
-async function addLedgerColumns(client: PgClient): Promise<void> {
-  await client.query(
-    `ALTER TABLE ${SCHEMA_LEDGER_TABLE} ADD COLUMN IF NOT EXISTS checksum TEXT, ` +
-      'ADD COLUMN IF NOT EXISTS state TEXT',
-  );
 }
 
 /** Create the base schema and record it, inside the caller's transaction. */
@@ -192,9 +174,7 @@ export function createPostgresSchemaDriver(client: PgClient): SchemaDriver<SqlMi
       );
     },
     async listRecorded(): Promise<LedgerEntry[]> {
-      const present = await ledgerColumns(client);
-      const columns = ['id', 'checksum', 'state'].filter((column) => present.has(column));
-      const result = await client.query(`SELECT ${columns.join(', ')} FROM ${SCHEMA_LEDGER_TABLE}`);
+      const result = await client.query(`SELECT id, checksum, state FROM ${SCHEMA_LEDGER_TABLE}`);
       return (result.rows as { id: unknown; checksum?: unknown; state?: unknown }[]).map((row) => ({
         id: String(row.id),
         checksum: typeof row.checksum === 'string' ? row.checksum : null,
@@ -216,15 +196,10 @@ export function createPostgresSchemaDriver(client: PgClient): SchemaDriver<SqlMi
       await inSchemaTransaction(client, async () => {
         if (!(await ledgerEmpty(client))) return;
         await createBase(client, schema);
-        // An empty ledger v0.6.0 left behind lacks the columns migrations record.
-        if (migrations.length > 0) await addLedgerColumns(client);
         for (const migration of migrations) await runMigration(client, migration);
         created = true;
       });
       return created;
-    },
-    async prepareLedger(): Promise<void> {
-      await inSchemaTransaction(client, () => addLedgerColumns(client));
     },
     async applyMigration(migration: SqlMigration): Promise<void> {
       await inSchemaTransaction(client, async () => {
