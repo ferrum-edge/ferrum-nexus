@@ -2670,6 +2670,18 @@ describe('packaged Nexus against a real Ferrum Edge', { concurrency: false }, ()
       assert.equal(body.error, message, path);
     }
 
+    // Edge refuses `If-Match` on mutating routes that do not evaluate it before
+    // dispatch; the empty body would be refused anyway, so nothing is written.
+    const IF_MATCH_UNSUPPORTED = 'If-Match is only supported on';
+    const ifMatch = { 'if-match': '"nexus-parity"' };
+    const conditional = await gatewayAdmin('POST', '/proxies', {}, ifMatch);
+    assert.equal(conditional.status, 400);
+    const refusal = (await adminBody(conditional)) as { error?: unknown };
+    assert.ok(
+      typeof refusal.error === 'string' && refusal.error.startsWith(IF_MATCH_UNSUPPORTED),
+      `unexpected If-Match refusal: ${JSON.stringify(refusal)}`,
+    );
+
     // A document without `x-ferrum-proxy` cannot be extracted.
     const unparsed = await gatewayAdmin('POST', '/api-specs', {
       openapi: '3.1.0',

@@ -578,14 +578,14 @@ is not the portal's to rewrite:
 - a recorded id no longer on the proxy means an operator removed it; the next
   change creates a fresh config rather than adopting another of that name.
 
-**An API with no ownership rows** (one published before
-`002_api_gateway_plugins`; `v0.6.0` refuses databases that old, so a database
-created at the base schema has none for that reason) has its configs
-recognised role by role, conservatively. A config counts as the
-portal's only if the API uses that role and the config still holds what the
-portal wrote (the empty auth config, its ACL group, its quota, its CORS
-origins). An auth config with settings of its own is never adopted or deleted.
-The outcomes:
+**Defensive recovery when ownership rows are absent.** Normal publishing
+records all four roles, so every API on the 1.0 baseline carries ownership
+rows; if an API ever lacks a row (for example after partial recovery or manual
+database repair), its configs are recognised role by role, conservatively. A
+config counts as the portal's only if the API uses that role and the config
+still holds what the portal wrote (the empty auth config, its ACL group, its
+quota, its CORS origins). An auth config with settings of its own is never
+adopted or deleted. The outcomes:
 
 | Situation                                                    | Result                                                                                         |
 | ------------------------------------------------------------ | ---------------------------------------------------------------------------------------------- |

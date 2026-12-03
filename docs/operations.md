@@ -851,11 +851,13 @@ acknowledgement shape. What changes for Nexus:
 Procedure:
 
 > **Breaking SQL database change from `v0.6.0`:** this build drops pre-1.0
-> database compatibility, including `v0.6.0`'s two-column `schema_migrations`
-> ledger on SQLite, PostgreSQL and MySQL. It cannot open a `v0.6.0` SQL
-> database in place (reading the ledger fails because `checksum` and `state`
-> are absent). Plan to take the paired backup below and start Nexus against a
-> fresh, empty database; forward in-place schema upgrades begin from the 1.0
+> SQL database compatibility, including `v0.6.0`'s two-column
+> `schema_migrations` ledger on SQLite, PostgreSQL and MySQL. It cannot open a
+> `v0.6.0` SQL database in place (reading the ledger fails because `checksum`
+> and `state` are absent). On SQL backends, take the paired backup in step 4
+> before changing Edge and plan to start Nexus against a fresh, empty database
+> (step 6); a `v0.6.0` MongoDB database remains readable in place. Forward
+> in-place schema upgrades across all four backends begin from the 1.0
 > baseline.
 
 Do steps 1 to 3 on Edge v0.9.20 with Nexus `v0.6.0` still running:
@@ -901,9 +903,25 @@ Do steps 1 to 3 on Edge v0.9.20 with Nexus `v0.6.0` still running:
 5. **Upgrade Edge to v0.9.21**, the control plane and every data plane
    together, rebuilding a SQL Edge database through that backup as the Edge
    guide's build-out procedure says.
-6. **Start Nexus against a fresh, empty database** with the release that pins
-   Edge v0.9.21 (see [Schema and upgrades](#schema-and-upgrades)), and check
-   `GET /api/health/edge` as an admin.
+6. **Move Nexus** to the release that pins Edge v0.9.21:
+   - **MongoDB:** a `v0.6.0` MongoDB database remains readable in place. Run the
+     migrate command (`node server/dist/db/migrate-cli.js`), start Nexus, and
+     check `GET /api/health/edge` as an admin.
+   - **SQLite, PostgreSQL and MySQL:** a `v0.6.0` SQL database cannot be
+     opened in place. Create a fresh, empty Nexus database (for SQLite, delete
+     or move aside the database file and its `-wal` and `-shm` files; for
+     PostgreSQL or MySQL, drop and recreate the dedicated Nexus database or
+     point `NEXUS_DB_URL` at a new one). Deal with what the old portal created
+     in Edge — proxies, consumers, credentials and plugin configs in
+     `FERRUM_NAMESPACE` stay in Edge, keep serving their callers, and are
+     unknown to the new database — by either **removing them** from that
+     namespace (stopping the old APIs and credentials) or **leaving them** and
+     giving the new portal its own namespace (with matching gateway routing;
+     see [Namespace routability](#namespace-routability)). Then start Nexus
+     against the empty database, register the founding `super_admin` with the
+     bootstrap token ([first run and the bootstrap token](#first-run-and-the-bootstrap-token)),
+     re-create organizations, APIs and access, and check `GET /api/health/edge`
+     as an admin.
 
 Nexus `v0.6.0` is qualified against Edge v0.9.20 only. **Rolling back** Edge to
 v0.9.20 is not supported by this code: restore the paired backup into Nexus
@@ -1241,9 +1259,13 @@ without CAPTCHA, turn it off in settings, where the change is audited.
 ### Schema and upgrades
 
 From 1.0.0 onward a database created by one Nexus release is upgraded in place
-for the next with forward-only migrations; downgrades are not supported. **The
-migrate command creates or upgrades the schema; the server refuses to start
-while migrations are pending.**
+for the next with forward-only migrations; downgrades are not supported.
+Pre-1.0 SQL databases (including `v0.6.0`'s two-column `schema_migrations`
+ledger on SQLite, PostgreSQL and MySQL) cannot be opened or upgraded in place:
+moving from `v0.6.0` on SQL requires starting against a fresh, empty database
+(see [Upgrading to Edge v0.9.21](#upgrading-to-edge-v0921)); a `v0.6.0` MongoDB
+database remains readable. **The migrate command creates or upgrades the
+schema; the server refuses to start while migrations are pending.**
 
 **The frozen baseline.** Each backend has one base schema:
 `server/src/db/schema/base.sql` (SQLite), `base.pg.sql` (PostgreSQL),
@@ -1419,6 +1441,11 @@ one that already holds unrelated tables or indexes with the same names is not
 supported.
 
 #### Upgrading Nexus
+
+> **Pre-1.0 SQL deployments:** in-place upgrades start from the 1.0 baseline.
+> A `v0.6.0` (or earlier) SQLite, PostgreSQL or MySQL database cannot be opened
+> by the migrate command below; follow
+> [Upgrading to Edge v0.9.21](#upgrading-to-edge-v0921) before changing Edge.
 
 1. Read the release notes: the migrations the release adds, and the Ferrum
    Edge release it is validated against. While the old portal still runs, do

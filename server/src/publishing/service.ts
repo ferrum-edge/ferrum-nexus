@@ -1313,7 +1313,7 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
         if (found && found.plugin_name === name) live[role] = found;
         continue;
       }
-      // Unrecorded: an API published before the record existed.
+      // Unrecorded: defensive recovery if an API's ownership row is absent.
       const sameName = plugins.filter((plugin) => plugin.plugin_name === name);
       if (!firstClassRoleInUse(api, role)) {
         ids[role] = null;

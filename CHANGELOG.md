@@ -30,8 +30,8 @@ interrupted approvals, credential deletes are checked against the Edge read they
 were decided from (atomically only on an Edge with ferrum-edge#7393; on the
 pinned v0.9.20 Nexus re-reads the consumer's tag just before an unconditional
 delete), and several Nexus security fixes. See
-[`docs/release-notes.md`](docs/release-notes.md) for the supported combination and
-how to move from `v0.5.2`.
+[`docs/release-notes.md`](https://github.com/ferrum-edge/ferrum-nexus/blob/v0.6.0/docs/release-notes.md)
+for the supported combination and how to move from `v0.5.2`.
 
 ### Breaking
 
@@ -304,7 +304,7 @@ how to move from `v0.5.2`.
   `409 CONFLICT` while one of the API's palette configs still carries such a
   key. Let that happen against
   Edge v0.9.20 before upgrading Edge past it; see
-  [Palette keys the next Edge release removes](docs/operations.md#palette-keys-the-next-edge-release-removes).
+  [Palette keys the next Edge release removes](https://github.com/ferrum-edge/ferrum-nexus/blob/v0.6.0/docs/operations.md#palette-keys-the-next-edge-release-removes).
 
 - **One contracts `PIN`, checked against the vendored tree** (#728).
   `contracts/ferrum-contracts/SERVICE-MANIFEST-PIN` is merged into `PIN`, which
@@ -1045,8 +1045,8 @@ Nexus proxies Edge `v0.9.15` reserves `X-Authenticated-Identity`, and refuses na
 WebSocket requests with `403` and native gRPC requests with a trailers-only
 `PERMISSION_DENIED` (gRPC status 7) at the `routes` enforcement level, on APIs
 available to AI agents and with required idempotency keys. See
-[`docs/release-notes.md`](docs/release-notes.md) for the supported combination and
-the upgrade steps.
+[`docs/release-notes.md`](https://github.com/ferrum-edge/ferrum-nexus/blob/v0.5.2/docs/release-notes.md)
+for the supported combination and the upgrade steps.
 
 ### Security
 
@@ -1093,8 +1093,8 @@ Edge's own "not found", and the data-plane attestation counts a restarted data p
 once. Upgrades a `v0.5.0` database in place with the forward migration
 `013_account_recovery_jobs`; the gateway and its database are unchanged. Stop and
 drain every older Nexus writer before starting `v0.5.1`. See
-[`docs/release-notes.md`](docs/release-notes.md) for the supported combination and
-the upgrade steps.
+[`docs/release-notes.md`](https://github.com/ferrum-edge/ferrum-nexus/blob/v0.5.1/docs/release-notes.md)
+for the supported combination and the upgrade steps.
 
 ### Fixed
 
@@ -1189,8 +1189,8 @@ commit now reports `details.kind` `deployment_not_committed` instead of
 `deployment_acknowledgement_uncertain`. Upgrades a `v0.4.0` database in place with the
 forward migration `012_access_request_grant`; the gateway database carries over
 unchanged. Stop and drain every older Nexus writer and upgrade Nexus and Edge in one
-window. See [`docs/release-notes.md`](docs/release-notes.md) for the supported
-combination and the upgrade steps.
+window. See [`docs/release-notes.md`](https://github.com/ferrum-edge/ferrum-nexus/blob/v0.5.0/docs/release-notes.md)
+for the supported combination and the upgrade steps.
 
 ### Added
 
@@ -1331,7 +1331,7 @@ GHSA-mr69-2744-f78w, GHSA-fgq6-8q7j-qmww and GHSA-rqrj-7g3f-c6ww. Upgrades a
 to `011_mcp_tool_subsets`; the gateway database carries over unchanged. Node
 `^22.22.2 || ^24.15.0 || >=26.0.0` is now required. Stop and drain every older
 Nexus writer, settle recovery journals before moving Edge to `v0.9.13`, and
-upgrade both sides in one window. See [`docs/release-notes.md`](docs/release-notes.md)
+upgrade both sides in one window. See [`docs/release-notes.md`](https://github.com/ferrum-edge/ferrum-nexus/blob/v0.4.0/docs/release-notes.md)
 for the supported combination and the upgrade steps.
 
 ### Added
@@ -1868,7 +1868,7 @@ Paired with Ferrum Edge `v0.9.9`. Upgrades a `v0.2.0` database in place with
 the forward migrations `004_api_spec_changes`, `005_notification_preferences`
 and `006_user_identities`. Edge `v0.9.9` does not open a SQL gateway database
 an earlier Edge created, so the upgrade exports the gateway's configuration and
-imports it into a new one. See [`docs/release-notes.md`](docs/release-notes.md)
+imports it into a new one. See [`docs/release-notes.md`](https://github.com/ferrum-edge/ferrum-nexus/blob/v0.3.0/docs/release-notes.md)
 for the supported combination and the upgrade steps.
 
 ### Added
@@ -2196,7 +2196,7 @@ for the supported combination and the upgrade steps.
 
 Paired with Ferrum Edge `v0.9.8`. Upgrades a `v0.1.0` database in place with
 the forward migrations `002_api_gateway_plugins` and
-`003_messages_thread_latest`. See [`docs/release-notes.md`](docs/release-notes.md)
+`003_messages_thread_latest`. See [`docs/release-notes.md`](https://github.com/ferrum-edge/ferrum-nexus/blob/v0.2.0/docs/release-notes.md)
 for the supported combination and the upgrade steps.
 
 ### Added
@@ -2665,8 +2665,8 @@ for the supported combination and the upgrade steps.
 ## [0.1.0] - 2026-09-25
 
 The first supported release, paired with Ferrum Edge `v0.9.7`. See
-[`docs/release-notes.md`](docs/release-notes.md) for the supported combination,
-installation and known limitations.
+[`docs/release-notes.md`](https://github.com/ferrum-edge/ferrum-nexus/blob/v0.1.0/docs/release-notes.md)
+for the supported combination, installation and known limitations.
 
 ### Added
 

@@ -43,10 +43,13 @@ excluded. Each release supports exactly one Ferrum Edge release, recorded in its
 The supported Node range is `^22.22.2 || ^24.15.0 || >=26.0.0`.
 Node 22 remains supported; older Node 22/24 patches and Node 23/25 are excluded.
 
-- **Upgrades.** A release upgrades the database the previous release left, in place, with
-  forward-only schema migrations; downgrades are not supported. A new, empty database is
-  created at first start. An existing database is never changed by startup: the migrate
-  command upgrades it, and the server refuses to start while migrations are pending.
+- **Upgrades.** From `1.0.0` onward, a release upgrades the database the previous release
+  left in place with forward-only schema migrations; downgrades are not supported. Pre-1.0
+  SQL databases (including `v0.6.0`'s two-column `schema_migrations` ledger on SQLite,
+  PostgreSQL and MySQL) cannot be opened or upgraded in place — start Nexus against a fresh,
+  empty database instead (a `v0.6.0` MongoDB database remains readable). A new, empty
+  database is created at first start. An existing database is never changed by startup: the
+  migrate command upgrades it, and the server refuses to start while migrations are pending.
   Stop Nexus and back up Nexus and Ferrum Edge together before every upgrade: that
   backup is the way back. See
   [schema and upgrades](docs/operations.md#schema-and-upgrades) and
