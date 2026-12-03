@@ -1646,6 +1646,45 @@ NEXUS_DB_URL=mysql://nexus:secret@db.internal:3306/nexus
   `dateStrings: true`. Use a `utf8mb4` database.
 - Timestamps are ISO-8601 strings in `VARCHAR` columns, so server time-zone
   settings cannot change them.
+- TLS and other mysql2 connection options go in the URL query, one option per
+  parameter. A value that parses as JSON is used as JSON, and Nexus sets none
+  of the options below, so the URL decides them.
+
+#### Authenticating over a connection without TLS
+
+MySQL 8's default account plugin, `caching_sha2_password`, needs the server's
+RSA public key to send the password when its login cache is cold (the first
+login after a server restart or a password change) and the connection has no
+TLS; `sha256_password` needs it on every such login. mysql2, the driver Nexus uses, no longer fetches that key from the server
+over a connection without TLS unless told to, because anyone on the network
+path could substitute their own key and recover the password. Such a login
+fails with `PUBLIC_KEY_RETRIEVAL_NOT_ALLOWED`. Choose one, in order of
+preference:
+
+- **TLS:** `?ssl={"verifyIdentity":true}` verifies the server certificate
+  against Node's default CAs and checks it names the URL's host (mysql2 checks
+  only the chain without `verifyIdentity`). Use a DNS name the certificate
+  names: with an IP address in the URL, mysql2 sends no server name and the
+  check runs against `localhost`. Add a private CA with
+  `NODE_EXTRA_CA_CERTS=/path/to/ca.pem` in the environment the server and the
+  migrate command start with (for example the container's `environment`):
+  Node reads it only at launch, so setting it in the Nexus `.env` file has no
+  effect.
+- **Pin the server's key:** `?serverPublicKey=<URL-encoded PEM>`, the contents
+  of the server's `public_key.pem` in its data directory.
+- **Opt in to fetching the key:** `?allowPublicKeyRetrieval=true` accepts the
+  risk above. Use it only where nothing untrusted is on the path, such as a
+  database on the same host reached over loopback.
+
+```bash
+NEXUS_DB_URL='mysql://nexus:secret@db.internal:3306/nexus?ssl={"verifyIdentity":true}'
+```
+
+Accounts on `mysql_native_password`, and connections that already use TLS, are
+not affected by the key change. mysql2 3.26 also refuses two URL values it used
+to accept, whatever the transport: `enableCleartextPlugin` must be `true` or
+`false` (not `1` or `0`), and `maxPreparedStatements` must be a positive
+integer.
 
 ### Retrying interrupted MySQL schema changes
 

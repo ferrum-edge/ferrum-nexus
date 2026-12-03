@@ -16,6 +16,7 @@ import {
 } from '../db/adapters/mysql/schema.js';
 import { sqlMigration } from '../db/migrate.js';
 import { loadBaseSchema, splitSqlStatements } from '../db/schema.js';
+import { MYSQL_TEST_URL } from './mysql-test-url.js';
 
 const WHITESPACE_RUN = /\s+/g;
 const HYPHENS = /-/g;
@@ -46,7 +47,7 @@ const PROBE = sqlMigration(
   `,
 );
 
-const adminUrl = process.env.NEXUS_TEST_MYSQL_URL;
+const adminUrl = MYSQL_TEST_URL;
 const base = loadBaseSchema('mysql');
 const normalize = (sql: string) => sql.replace(WHITESPACE_RUN, ' ').trim();
 const interruption = 'fixture interruption at a committed schema boundary';
