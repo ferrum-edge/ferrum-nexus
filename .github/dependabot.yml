@@ -25,6 +25,13 @@ updates:
     labels:
       - dependencies
     groups:
+      # @vitest/coverage-v8 pins vitest as an exact peer, so either bump alone
+      # breaks the lockfile. Listed first: a dependency joins the first group
+      # it matches, and this one takes every update type, majors included.
+      vitest:
+        patterns:
+          - vitest
+          - '@vitest/*'
       npm-minor-and-patch:
         patterns:
           - '*'
