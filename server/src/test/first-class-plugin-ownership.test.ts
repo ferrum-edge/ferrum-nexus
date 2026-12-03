@@ -877,6 +877,50 @@ describe('first-class plugin ownership', () => {
       } finally {
         harness.edgeClient.pluginConfigs.listByProxy = listByProxy;
       }
+
+      // Confirmed auth-only swap under the same concurrent proxy deletion must
+      // fail fast with 404 NOT_FOUND before any plugin create or repair alert.
+      const third = await publish({ requestable: true });
+      const thirdReq = await harness.authed(consumer, {
+        method: 'POST',
+        url: '/api/access-requests',
+        payload: { api_id: third.id, justification: 'Need access before confirmed delete' },
+      });
+      assert.equal(thirdReq.statusCode, 201, thirdReq.body);
+      const thirdReqId = thirdReq.json<{ access_request: { id: string } }>().access_request.id;
+      const thirdApproved = await harness.authed(provider, {
+        method: 'POST',
+        url: `/api/access-requests/${thirdReqId}/approve`,
+      });
+      assert.equal(thirdApproved.statusCode, 200, thirdApproved.body);
+      seedOperatorConfig(third.proxyId, 'key_auth', 'op-confirmed-delete-auth', {});
+
+      const createsBefore = harness.edge.callsTo('POST', '/plugins/config').length;
+      let deletedThirdOnRead = false;
+      harness.edgeClient.pluginConfigs.listByProxy = async (targetProxyId) => {
+        const result = await listByProxy(targetProxyId);
+        if (targetProxyId === third.proxyId && !deletedThirdOnRead) {
+          deletedThirdOnRead = true;
+          harness.edge.proxies.delete(`nexus/${third.proxyId}`);
+        }
+        return result;
+      };
+      try {
+        const confirmedMissing = await patch(third.id, {
+          auth_plugin: 'jwt_auth',
+          confirm_access_disruption: true,
+        });
+        assert.equal(confirmedMissing.statusCode, 404, confirmedMissing.body);
+        assert.equal(confirmedMissing.json<ApiErrorBody>().error.code, 'NOT_FOUND');
+        assert.equal(harness.edge.callsTo('POST', '/plugins/config').length, createsBefore);
+        const repairAudits = await harness.store.auditLogs.list({
+          action: 'api.gateway_repair_required',
+          target_id: third.id,
+        });
+        assert.equal(repairAudits.total, 0);
+      } finally {
+        harness.edgeClient.pluginConfigs.listByProxy = listByProxy;
+      }
     });
 
     it('keeps a retained conversion recoverable after a catalog-only PATCH with missing ownership rows', async () => {

@@ -1479,16 +1479,19 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
     outgoing: AuthPluginType,
     plugins: EdgePluginConfig[],
     portalOwned: EdgePluginConfig | undefined,
-  ): Promise<string[]> {
+  ): Promise<{ remaining: string[]; proxyMissing: boolean }> {
     const candidates = plugins.filter(
       (plugin) =>
         plugin.plugin_name === outgoing && plugin.enabled && plugin.id !== portalOwned?.id,
     );
-    if (candidates.length === 0) return [];
+    if (candidates.length === 0) return { remaining: [], proxyMissing: false };
     const proxy = await edge.proxies.get(proxyId);
-    if (!proxy) return [];
+    if (!proxy) return { remaining: [], proxyMissing: true };
     const running = new Set(associatedIds(proxy));
-    return candidates.filter((plugin) => running.has(plugin.id)).map((plugin) => plugin.id);
+    return {
+      remaining: candidates.filter((plugin) => running.has(plugin.id)).map((plugin) => plugin.id),
+      proxyMissing: false,
+    };
   }
 
   /**
@@ -3874,10 +3877,11 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
         // Configs of the outgoing auth flavour outside the portal's ownership
         // record that the swap leaves running. Read here, before the refusal,
         // so the refusal and the swap report the same list.
-        const outgoingAuthRemaining =
+        const outgoingAuth =
           swappedAuthPlugin && proxyId
             ? await outgoingAuthConfigsRemaining(proxyId, api.auth_plugin, plugins, owned.live.auth)
-            : [];
+            : { remaining: [], proxyMissing: false };
+        const outgoingAuthRemaining = outgoingAuth.remaining;
         if (
           swappedAuthPlugin &&
           impact.grantees.length > 0 &&
@@ -3922,6 +3926,9 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
               'to issue one of the new kind for this API.',
             refusal,
           );
+        }
+        if (outgoingAuth.proxyMissing && proxyId) {
+          throw notFound('Proxy', proxyId);
         }
 
         // Validate every proposed backend before a conversion can tear down the
