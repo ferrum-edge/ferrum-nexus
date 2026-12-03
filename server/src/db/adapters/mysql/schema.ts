@@ -31,6 +31,7 @@ import type mysql from 'mysql2/promise';
 import { nowIso } from '../../../lib/ids.js';
 import {
   ensureSchema,
+  incompatibleLedgerError,
   loadShippedMigrations,
   schemaBusyError,
   type LedgerEntry,
@@ -603,14 +604,22 @@ export async function ensureMysqlSchema(
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin`);
         },
         async listRecorded(): Promise<LedgerEntry[]> {
-          const [recorded] = await connection.query<mysql.RowDataPacket[]>(
-            `SELECT id, checksum, state FROM ${SCHEMA_LEDGER_TABLE}`,
-          );
-          return recorded.map((row) => ({
-            id: String(row.id),
-            checksum: typeof row.checksum === 'string' ? row.checksum : null,
-            inProgress: row.state === 'in_progress',
-          }));
+          try {
+            const [recorded] = await connection.query<mysql.RowDataPacket[]>(
+              `SELECT id, checksum, state FROM ${SCHEMA_LEDGER_TABLE}`,
+            );
+            return recorded.map((row) => ({
+              id: String(row.id),
+              checksum: typeof row.checksum === 'string' ? row.checksum : null,
+              inProgress: row.state === 'in_progress',
+            }));
+          } catch (error) {
+            const driverError = error as { code?: unknown; errno?: unknown };
+            if (driverError.code === 'ER_BAD_FIELD_ERROR' || driverError.errno === 1054) {
+              throw incompatibleLedgerError('MySQL');
+            }
+            throw error;
+          }
         },
         createBaseSchema: (base) => createBaseSchema(connection, base),
         beginMigration: (migration) => beginMigration(connection, migration),

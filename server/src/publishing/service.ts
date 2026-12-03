@@ -1166,7 +1166,8 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
    * operator removed it, and the next change creates a fresh one beside
    * whatever else is there.
    *
-   * A role with **no** row predates the record (`002_api_gateway_plugins`).
+   * A role with **no** row has no recorded ownership (for example after
+   * partial recovery or manual database repair).
    * Its configs are recognised conservatively: a config counts as the portal's
    * only when the API currently uses that role *and* the config carries what
    * the portal wrote for it — the empty auth config, its ACL group, its quota,
@@ -3689,7 +3690,7 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
         if (ambiguousTouched.length > 0) {
           const names = ambiguousTouched.map((role) => firstClassPluginName(api, role));
           throw conflict(
-            'This API predates gateway plugin ownership records and its proxy carries more ' +
+            'This API has no recorded gateway plugin ownership and its proxy carries more ' +
               `than one configuration the portal could have created for ${names.join(', ')}; ` +
               'ask the gateway operator to remove the duplicate, then retry',
             { api_id: api.id, plugin_names: names },
@@ -3703,7 +3704,7 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
         if (unrecognisedAuth !== undefined) {
           const credentialType = CREDENTIAL_TYPE_FOR_PLUGIN[api.auth_plugin];
           throw conflict(
-            'This API predates gateway plugin ownership records and its proxy carries a ' +
+            'This API has no recorded gateway plugin ownership and its proxy carries a ' +
               `${api.auth_plugin} configuration with settings the portal never writes, so the ` +
               'portal cannot tell whether it is its own. Changing the authentication plugin ' +
               `would leave it attached, still accepting ${credentialType} credentials for this ` +
@@ -3728,7 +3729,7 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
           const names = unrecognisedTouched.map((role) => firstClassPluginName(api, role));
           const configIds = unrecognisedTouched.flatMap((role) => owned.unrecognised[role] ?? []);
           throw conflict(
-            'This API predates gateway plugin ownership records and its proxy carries a ' +
+            'This API has no recorded gateway plugin ownership and its proxy carries a ' +
               `${names.join(', ')} configuration that does not match the settings the portal ` +
               'shows, so the portal cannot tell whether it is its own; ask the gateway operator ' +
               "to remove it or bring it back in line with the API's settings, then retry",

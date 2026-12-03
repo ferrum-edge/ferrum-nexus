@@ -34,6 +34,7 @@ import { nowIso } from '../../../lib/ids.js';
 import {
   checksumMismatchError,
   ensureSchema,
+  incompatibleLedgerError,
   notEmptyError,
   loadShippedMigrations,
   refuseTransactionControl,
@@ -174,12 +175,21 @@ export function createPostgresSchemaDriver(client: PgClient): SchemaDriver<SqlMi
       );
     },
     async listRecorded(): Promise<LedgerEntry[]> {
-      const result = await client.query(`SELECT id, checksum, state FROM ${SCHEMA_LEDGER_TABLE}`);
-      return (result.rows as { id: unknown; checksum?: unknown; state?: unknown }[]).map((row) => ({
-        id: String(row.id),
-        checksum: typeof row.checksum === 'string' ? row.checksum : null,
-        inProgress: row.state === 'in_progress',
-      }));
+      try {
+        const result = await client.query(`SELECT id, checksum, state FROM ${SCHEMA_LEDGER_TABLE}`);
+        return (result.rows as { id: unknown; checksum?: unknown; state?: unknown }[]).map(
+          (row) => ({
+            id: String(row.id),
+            checksum: typeof row.checksum === 'string' ? row.checksum : null,
+            inProgress: row.state === 'in_progress',
+          }),
+        );
+      } catch (error) {
+        if ((error as { code?: unknown }).code === '42703') {
+          throw incompatibleLedgerError('PostgreSQL');
+        }
+        throw error;
+      }
     },
     async createBaseSchema(schema: BaseSchema): Promise<boolean> {
       let created = false;

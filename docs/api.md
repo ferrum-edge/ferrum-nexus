@@ -2452,10 +2452,10 @@ Errors:
 - `409 CONFLICT` —
   - a gateway field on an API with no deployment (`details.fields`);
   - a change to `auth_plugin`, `requestable`, `rate_limit` or `cors` on an API
-    published before plugin ownership was recorded, whose proxy has two configs
-    the portal could have created, or (for `auth_plugin`, `requestable`,
-    `cors`) one that no longer matches the API's settings (`details.plugin_names`,
-    and `details.plugin_config_ids` in the second case);
+    with no recorded plugin ownership, whose proxy has two configs the portal
+    could have created, or (for `auth_plugin`, `requestable`, `cors`) one that
+    no longer matches the API's settings (`details.plugin_names`, and
+    `details.plugin_config_ids` in the second case);
   - the proxy changed while the request waited for the lease (reload and
     retry).
 - `502 EDGE_ERROR`.

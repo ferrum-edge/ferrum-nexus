@@ -101,6 +101,7 @@ import { fenceTransactionBody } from '../../../lib/lease-fence.js';
 import {
   checksumMismatchError,
   ensureSchema,
+  incompatibleLedgerError,
   loadShippedMigrations,
   notEmptyError,
   refuseTransactionControl,
@@ -909,9 +910,20 @@ export function createSqliteSchemaDriver(db: Database): SchemaDriver<SqlMigratio
       );
     },
     async listRecorded(): Promise<LedgerEntry[]> {
-      return queryAll(db, `SELECT id, checksum, state FROM ${SCHEMA_LEDGER_TABLE}`).map(
-        ledgerEntry,
-      );
+      try {
+        return queryAll(db, `SELECT id, checksum, state FROM ${SCHEMA_LEDGER_TABLE}`).map(
+          ledgerEntry,
+        );
+      } catch (error) {
+        if (
+          error instanceof Error &&
+          (error as { code?: unknown }).code === 'SQLITE_ERROR' &&
+          error.message.includes('no such column')
+        ) {
+          throw incompatibleLedgerError('SQLite');
+        }
+        throw error;
+      }
     },
     async createBaseSchema(schema: BaseSchema): Promise<boolean> {
       let created = false;

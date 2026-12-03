@@ -33,6 +33,7 @@ import {
 import { BASE_SCHEMA_ID, loadBaseSchema, SCHEMA_LEDGER_TABLE, type BaseSchema } from './schema.js';
 
 const MISSING_BASELINE = /does not record the expected baseline/;
+const INCOMPATIBLE_LEDGER = /lacks the required 1\.0 ledger columns/;
 const RECREATE = /new, empty database/;
 const NEWER = /a newer release upgraded it\. Downgrades are not supported/;
 const MISMATCH = /A released migration never changes/;
@@ -219,6 +220,45 @@ describe('ensureSchema', () => {
         },
       );
       assert.deepEqual(tables(db), [SCHEMA_LEDGER_TABLE, 'users']);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('refuses a legacy two-column SQL ledger unchanged in both migrate and startup modes', async () => {
+    const db = openSqliteDatabase(':memory:');
+    try {
+      db.exec(`
+        CREATE TABLE ${SCHEMA_LEDGER_TABLE} (id TEXT PRIMARY KEY, applied_at TEXT NOT NULL);
+        CREATE TABLE users (id TEXT PRIMARY KEY);
+      `);
+      db.prepare(`INSERT INTO ${SCHEMA_LEDGER_TABLE} (id, applied_at) VALUES (?, 'then')`).run(
+        BASE_SCHEMA_ID,
+      );
+
+      const schema = loadBaseSchema('sqlite');
+      for (const mode of ['migrate', 'startup'] as const) {
+        await assert.rejects(
+          ensureSchema(createSqliteSchemaDriver(db), schema, [WIDGETS], { mode }),
+          (error: unknown) => {
+            assert.ok(isNexusError(error));
+            assert.equal(error.code, 'INTERNAL');
+            assert.match(error.message, INCOMPATIBLE_LEDGER);
+            assert.match(error.message, RECREATE);
+            assert.deepEqual(error.details, {
+              backend: 'SQLite',
+              table: SCHEMA_LEDGER_TABLE,
+              missingColumns: ['checksum', 'state'],
+            });
+            return true;
+          },
+        );
+      }
+      assert.deepEqual(tables(db), [SCHEMA_LEDGER_TABLE, 'users']);
+      assert.deepEqual(ledgerColumns(db), ['id', 'applied_at']);
+      assert.deepEqual(db.prepare(`SELECT id, applied_at FROM ${SCHEMA_LEDGER_TABLE}`).all(), [
+        { id: BASE_SCHEMA_ID, applied_at: 'then' },
+      ]);
     } finally {
       db.close();
     }

@@ -84,6 +84,7 @@ const SECRET = 'schema-upgrade-secret-0123456789abcdef';
 const HYPHENS = /-/g;
 const NEWER = /a newer release upgraded it\. Downgrades are not supported/;
 const MISSING_BASELINE = /does not record the expected baseline/;
+const INCOMPATIBLE_LEDGER = /lacks the required 1\.0 ledger columns/;
 const INTERRUPTED = /That upgrade was interrupted part-way/;
 const FAILED = /^Schema migration \S+ failed: /;
 const BUSY = /holds the \w+ schema migration lock/;
@@ -324,6 +325,8 @@ interface BaselineDatabase {
   schemaObjects: () => Promise<string[]>;
   /** Replace ledger rows with ids lacking `BASE_SCHEMA_ID`, for missing-baseline refusal tests. */
   replaceLedgerWithForeign: (ids: readonly string[]) => Promise<void>;
+  /** SQL backends: replace `schema_migrations` with a legacy two-column `(id, applied_at)` ledger. */
+  replaceLedgerWithTwoColumn?: () => Promise<void>;
   /** Hold the migration lock as another migrator would; returns its release. */
   holdLock?: () => Promise<() => Promise<void>>;
   /**
@@ -483,6 +486,20 @@ async function baselineSqlite(): Promise<BaselineDatabase> {
         writer.close();
       }
     },
+    replaceLedgerWithTwoColumn: async () => {
+      const writer = openSqliteDatabase(path);
+      try {
+        writer.exec('DROP TABLE schema_migrations');
+        writer.exec(
+          'CREATE TABLE schema_migrations (id TEXT PRIMARY KEY, applied_at TEXT NOT NULL)',
+        );
+        writer
+          .prepare('INSERT INTO schema_migrations (id, applied_at) VALUES (?, ?)')
+          .run(BASE_SCHEMA_ID, THEN);
+      } finally {
+        writer.close();
+      }
+    },
     drop: async () => rmSync(dir, { recursive: true, force: true }),
   };
 }
@@ -584,6 +601,14 @@ async function baselinePostgres(adminUrl: string): Promise<BaselineDatabase> {
         await query('INSERT INTO schema_migrations (id, applied_at) VALUES ($1, $2)', [id, THEN]);
       }
     },
+    replaceLedgerWithTwoColumn: async () => {
+      await query('DROP TABLE schema_migrations');
+      await query('CREATE TABLE schema_migrations (id TEXT PRIMARY KEY, applied_at TEXT NOT NULL)');
+      await query('INSERT INTO schema_migrations (id, applied_at) VALUES ($1, $2)', [
+        BASE_SCHEMA_ID,
+        THEN,
+      ]);
+    },
     drop: async () => {
       const cleaner = new pg.Client({ connectionString: adminUrl });
       await cleaner.connect();
@@ -672,6 +697,18 @@ async function baselineMysql(adminUrl: string): Promise<BaselineDatabase> {
       for (const id of ids) {
         await query('INSERT INTO schema_migrations (id, applied_at) VALUES (?, ?)', [id, THEN]);
       }
+    },
+    replaceLedgerWithTwoColumn: async () => {
+      await query('DROP TABLE schema_migrations');
+      await query(
+        'CREATE TABLE schema_migrations (' +
+          'id VARCHAR(191) NOT NULL, applied_at VARCHAR(32) NOT NULL, PRIMARY KEY (id)' +
+          ') ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin',
+      );
+      await query('INSERT INTO schema_migrations (id, applied_at) VALUES (?, ?)', [
+        BASE_SCHEMA_ID,
+        THEN,
+      ]);
     },
     drop: async () => {
       const cleaner = await mysql.createConnection(adminUrl);
@@ -987,6 +1024,34 @@ function registerUpgrade(
         await target.drop();
       }
     });
+
+    if (label !== 'mongodb') {
+      it('refuses a legacy two-column SQL ledger unchanged in both migrate and startup modes', async () => {
+        const target = await open();
+        try {
+          await target.replaceLedgerWithTwoColumn!();
+          const beforeLedger = await target.ledger();
+          const beforeColumns = await target.ledgerColumns();
+          const beforeObjects = await target.schemaObjects();
+          assert.deepEqual(beforeColumns, ['id', 'applied_at']);
+          for (const mode of ['migrate', 'startup'] as const) {
+            await withStore(target, target.overrides, async (store) => {
+              await assert.rejects(store.migrate({ mode }), (error: unknown) => {
+                assert.ok(isNexusError(error), String(error));
+                assert.equal(error.code, 'INTERNAL');
+                assert.match(error.message, INCOMPATIBLE_LEDGER);
+                return true;
+              });
+            });
+          }
+          assert.deepEqual(await target.ledger(), beforeLedger);
+          assert.deepEqual(await target.ledgerColumns(), beforeColumns);
+          assert.deepEqual(await target.schemaObjects(), beforeObjects);
+        } finally {
+          await target.drop();
+        }
+      });
+    }
 
     if (label === 'sqlite' || label === 'postgres') {
       it('initialises from an empty ledger, but not beside existing tables', async () => {

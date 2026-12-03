@@ -72,6 +72,7 @@ import {
 } from './migration-manifest.js';
 import {
   artifactChecksum,
+  SCHEMA_LEDGER_TABLE,
   SCHEMA_POLICY_DOC,
   type BaseSchema,
   type SchemaDialect,
@@ -347,6 +348,22 @@ function quote(ids: readonly string[]): string {
   const sorted = [...ids].sort();
   const quoted = sorted.slice(0, QUOTED_IDS).join(', ');
   return sorted.length > QUOTED_IDS ? `${quoted} and ${sorted.length - QUOTED_IDS} more` : quoted;
+}
+
+/**
+ * The refusal for a SQL database whose `schema_migrations` table lacks the
+ * required 1.0 ledger columns (`checksum` and `state`), such as a pre-1.0 SQL
+ * database. Nothing is written before this check runs.
+ */
+export function incompatibleLedgerError(backend: string): NexusError {
+  return new NexusError(
+    'INTERNAL',
+    `This ${backend} database's ${SCHEMA_LEDGER_TABLE} table lacks the required 1.0 ledger ` +
+      `columns (checksum, state), so it cannot be opened or upgraded in place. Its schema and ` +
+      `data were not changed. Back up anything you need, then start this version against a new, ` +
+      `empty database (or drop and recreate this one). See ${SCHEMA_POLICY_DOC}.`,
+    { backend, table: SCHEMA_LEDGER_TABLE, missingColumns: ['checksum', 'state'] },
+  );
 }
 
 /**
