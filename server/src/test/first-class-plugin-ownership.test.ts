@@ -512,6 +512,172 @@ describe('first-class plugin ownership', () => {
       assert.equal((await recordOf(second.id)).auth, secondAuthId);
     });
 
+    it('recovers a deleted proxy via staged rebuild when ownership rows are missing', async () => {
+      const { id, proxyId } = await publish();
+      const authId = (await recordOf(id)).auth;
+      assert.ok(authId);
+
+      // Fail forward routes creation after the original proxy is removed, and
+      // fail the automatic rollback recreate so restore-gateway must run a
+      // staged rebuild against the retained 1.0 journal.
+      harness.edge.queueFailure(503, { error: 'spec_create_failed' }, '/api-specs', 'POST');
+      harness.edge.queueFailure(503, { error: 'proxy_recreate_failed' }, '/proxies', 'POST');
+      const failed = await patch(id, { spec_enforcement: 'routes' });
+      assert.equal(failed.statusCode, 502, failed.body);
+      assert.equal((await harness.store.apis.findById(id))?.gateway_state, 'repair_required');
+      assert.equal(harness.edge.proxies.has(`nexus/${proxyId}`), false);
+      assert.ok(await harness.store.settings.get(`gateway_recovery:nexus:${id}`));
+
+      await forgetRecord(id);
+      assert.equal('auth' in (await recordOf(id)), false);
+      const createsBefore = harness.edge.callsTo('POST', '/proxies').length;
+
+      const restored = await harness.authed(provider, {
+        method: 'POST',
+        url: `/api/apis/${id}/restore-gateway`,
+      });
+      assert.equal(restored.statusCode, 200, restored.body);
+      const body = restored.json<{ proxy_id: string }>();
+      assert.equal(body.proxy_id, proxyId);
+      assert.equal(harness.edge.callsTo('POST', '/proxies').length, createsBefore + 1);
+      assert.equal((await harness.store.apis.findById(id))?.gateway_state, 'deployed');
+      assert.equal(await harness.store.settings.get(`gateway_recovery:nexus:${id}`), null);
+      assert.equal(harness.edge.proxies.has(`nexus/${proxyId}`), true);
+      assert.equal((await recordOf(id)).auth, authId);
+    });
+
+    it('never claims a newly attached or operator-tuned auth config during legacy journal recovery', async () => {
+      // 1. Original auth removed and replaced by a post-journal operator auth config.
+      const first = await publish();
+      const origAuthId = (await recordOf(first.id)).auth;
+      assert.ok(origAuthId);
+      harness.edge.queueFailure(
+        503,
+        { error: 'snapshot_unavailable' },
+        '/deployment-snapshot',
+        'GET',
+      );
+      const failedFirst = await patch(first.id, { spec_enforcement: 'routes' });
+      assert.equal(failedFirst.statusCode, 502, failedFirst.body);
+      const firstJournalKey = `gateway_recovery:nexus:${first.id}`;
+      const firstJournal = await readRecoveryJournal<Record<string, unknown>>(
+        harness.store,
+        harness.app.nexus.crypto,
+        firstJournalKey,
+      );
+      assert.ok(firstJournal);
+      delete firstJournal.ownership;
+      await writeRecoveryJournal(
+        harness.store,
+        harness.app.nexus.crypto,
+        firstJournalKey,
+        firstJournal,
+      );
+
+      await forgetRecord(first.id);
+      removeByHand(first.proxyId, origAuthId);
+      const postJournalOp = seedOperatorConfig(first.proxyId, 'key_auth', 'op-post-journal', {});
+
+      const refusedPostJournal = await harness.authed(provider, {
+        method: 'POST',
+        url: `/api/apis/${first.id}/restore-gateway`,
+      });
+      assert.equal(refusedPostJournal.statusCode, 409, refusedPostJournal.body);
+      assert.equal((await harness.store.apis.findById(first.id))?.gateway_state, 'repair_required');
+      assert.ok(await harness.store.settings.get(firstJournalKey));
+      assert.equal('auth' in (await recordOf(first.id)), false);
+      assertUntouched(first.proxyId, postJournalOp);
+
+      // 2. An operator-tuned auth config (non-empty settings) inside a legacy
+      // journal is also never claimed as Nexus-owned.
+      const second = await publish();
+      const secondAuthId = (await recordOf(second.id)).auth;
+      assert.ok(secondAuthId);
+      const liveAuth = stored(secondAuthId);
+      assert.ok(liveAuth);
+      liveAuth.config = { key_names: ['X-Operator-Key'] };
+      harness.edge.queueFailure(
+        503,
+        { error: 'snapshot_unavailable' },
+        '/deployment-snapshot',
+        'GET',
+      );
+      const failedSecond = await patch(second.id, { spec_enforcement: 'routes' });
+      assert.equal(failedSecond.statusCode, 502, failedSecond.body);
+      const secondJournalKey = `gateway_recovery:nexus:${second.id}`;
+      const secondJournal = await readRecoveryJournal<Record<string, unknown>>(
+        harness.store,
+        harness.app.nexus.crypto,
+        secondJournalKey,
+      );
+      assert.ok(secondJournal);
+      delete secondJournal.ownership;
+      await writeRecoveryJournal(
+        harness.store,
+        harness.app.nexus.crypto,
+        secondJournalKey,
+        secondJournal,
+      );
+
+      await forgetRecord(second.id);
+      const tunedSnapshot = structuredClone(liveAuth);
+      const refusedTuned = await harness.authed(provider, {
+        method: 'POST',
+        url: `/api/apis/${second.id}/restore-gateway`,
+      });
+      assert.equal(refusedTuned.statusCode, 409, refusedTuned.body);
+      assert.equal(
+        (await harness.store.apis.findById(second.id))?.gateway_state,
+        'repair_required',
+      );
+      assert.ok(await harness.store.settings.get(secondJournalKey));
+      assert.equal('auth' in (await recordOf(second.id)), false);
+      assertUntouched(second.proxyId, tunedSnapshot);
+    });
+
+    it('recovers a legacy journal with missing rate_limit ownership beside a differently configured operator limiter', async () => {
+      const { id, proxyId } = await publish({ rate_limit: { limit: 100, window_seconds: 60 } });
+      const existingRecord = await recordOf(id);
+      const nexusLimiterId = existingRecord.rate_limit;
+      assert.ok(nexusLimiterId);
+      const operatorLimiter = seedOperatorConfig(proxyId, 'rate_limiting', 'op-extra-limiter', {
+        limit_by: 'ip',
+        limits: [{ scope: 'default', window_seconds: 60, max_requests: 500 }],
+      });
+
+      harness.edge.queueFailure(
+        503,
+        { error: 'snapshot_unavailable' },
+        '/deployment-snapshot',
+        'GET',
+      );
+      const failed = await patch(id, { spec_enforcement: 'routes' });
+      assert.equal(failed.statusCode, 502, failed.body);
+      const journalKey = `gateway_recovery:nexus:${id}`;
+      const journal = await readRecoveryJournal<Record<string, unknown>>(
+        harness.store,
+        harness.app.nexus.crypto,
+        journalKey,
+      );
+      assert.ok(journal);
+      delete journal.ownership;
+      await writeRecoveryJournal(harness.store, harness.app.nexus.crypto, journalKey, journal);
+
+      const { rate_limit: _dropped, ...withoutRateLimit } = existingRecord;
+      await harness.store.apiGatewayPlugins.replace(id, withoutRateLimit);
+      assert.equal('rate_limit' in (await recordOf(id)), false);
+
+      const restored = await harness.authed(provider, {
+        method: 'POST',
+        url: `/api/apis/${id}/restore-gateway`,
+      });
+      assert.equal(restored.statusCode, 200, restored.body);
+      assert.equal((await harness.store.apis.findById(id))?.gateway_state, 'deployed');
+      assert.equal(await harness.store.settings.get(journalKey), null);
+      assert.equal((await recordOf(id)).rate_limit, nexusLimiterId);
+      assertUntouched(proxyId, operatorLimiter);
+    });
+
     it('keeps auth unrecorded and refuses switching into an unrecorded incoming auth config', async () => {
       const { id, proxyId } = await publish();
       const portal = String(configsNamed(proxyId, 'key_auth')[0]?.id);

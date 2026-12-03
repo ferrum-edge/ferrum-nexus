@@ -1298,50 +1298,77 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
   }
 
   /**
-   * For conversion-journal recovery only: if `api_gateway_plugins` is missing
-   * a row and a legacy journal lacks `snapshot.ownership`, recover an
-   * unambiguous single enabled, associated config matching the catalog settings
-   * so `restore-gateway` can clear the journal and re-record ownership.
+   * Whether a journaled plugin config carries what the portal wrote for this
+   * role under `api`. For `auth`, the whole config must equal
+   * `authPluginConfig(api.auth_plugin)` (`{}`), so an operator-tuned auth
+   * config is never claimed; for other roles, every portal-owned key must
+   * match.
+   */
+  function legacyJournalConfigMatches(
+    api: ApiRecord,
+    role: ApiGatewayPluginRole,
+    plugin: EdgePluginConfig,
+  ): boolean {
+    const settings = plugin.config ?? {};
+    if (role === 'auth') return isDeepStrictEqual(settings, authPluginConfig(api.auth_plugin));
+    const expected: EdgePluginSettings | undefined =
+      role === 'access_control'
+        ? api.requestable
+          ? accessControlConfig(api.id)
+          : undefined
+        : role === 'rate_limit'
+          ? api.rate_limit
+            ? rateLimitConfig(api.rate_limit, config.edge.rateLimit)
+            : undefined
+          : api.cors
+            ? corsPluginConfig(api.cors, api.auth_plugin, api.allowed_methods)
+            : undefined;
+    if (expected === undefined) return false;
+    return Object.entries(expected).every(([field, value]) =>
+      isDeepStrictEqual((settings as Record<string, unknown>)[field], value),
+    );
+  }
+
+  /**
+   * For conversion-journal recovery only: return the journal's recorded
+   * `ownership` ids, or for a legacy journal written before `ownership` was
+   * stored, derive missing first-class role ids strictly from the journal's
+   * own original snapshot (`snapshot.proxy` + `snapshot.plugins`) when a
+   * single enabled, associated, non-spec-generated config matches the original
+   * catalog settings. Never inspects live configs outside the journal, so
+   * restore can never adopt a newly attached operator plugin.
    */
   async function conversionRecoveryOwnership(
     api: ApiRecord,
-    live: EdgeProxy | null,
     snapshot: ConversionRecovery,
   ): Promise<ApiGatewayPluginIds | undefined> {
     if (snapshot.ownership) return snapshot.ownership;
-    if (!live) return undefined;
     const stored = new Set(
       (await store.apiGatewayPlugins.listByApi(api.id)).map((row) => row.role),
     );
     const missing = API_GATEWAY_PLUGIN_ROLES.filter((role) => !stored.has(role));
     if (missing.length === 0) return undefined;
-    const plugins = await binder.listByProxy(live.id);
-    const running = new Set(associatedIds(live));
-    const expected: Partial<Record<ApiGatewayPluginRole, EdgePluginSettings>> = {
-      auth: authPluginConfig(api.auth_plugin),
-      ...(api.requestable ? { access_control: accessControlConfig(api.id) } : {}),
-      ...(api.rate_limit
-        ? { rate_limit: rateLimitConfig(api.rate_limit, config.edge.rateLimit) }
-        : {}),
-      ...(api.cors
-        ? { cors: corsPluginConfig(api.cors, api.auth_plugin, api.allowed_methods) }
-        : {}),
-    };
+    const paletteIds = new Set(
+      (await store.apiPlugins.listByApi(api.id)).map((row) => row.ferrum_plugin_config_id),
+    );
+    const baseline: ApiRecord = { ...api, ...snapshot.shape };
+    const snapshotRunning = new Set(associatedIds(snapshot.proxy));
+    const snapshotPlugins = handOwnedPlugins(snapshot.plugins);
     const recovered: ApiGatewayPluginIds = {};
     for (const role of missing) {
-      const settings = expected[role];
-      if (settings === undefined) continue;
-      const name = firstClassPluginName(api, role);
-      const sameName = plugins.filter((plugin) => plugin.plugin_name === name);
-      if (sameName.length !== 1) continue;
-      const candidate = sameName[0]!;
-      if (!candidate.enabled || !running.has(candidate.id) || candidate.proxy_id !== live.id) {
-        continue;
-      }
-      const matches = Object.entries(settings).every(([field, value]) =>
-        isDeepStrictEqual((candidate.config as Record<string, unknown> | null)?.[field], value),
+      const name = firstClassPluginName(baseline, role);
+      const candidates = snapshotPlugins.filter(
+        (plugin) =>
+          !paletteIds.has(plugin.id) &&
+          plugin.plugin_name === name &&
+          plugin.enabled &&
+          snapshotRunning.has(plugin.id) &&
+          plugin.proxy_id === snapshot.proxy.id &&
+          legacyJournalConfigMatches(baseline, role, plugin),
       );
-      if (matches) recovered[role] = candidate.id;
+      if (candidates.length === 1) {
+        recovered[role] = candidates[0]!.id;
+      }
     }
     return Object.keys(recovered).length > 0 ? recovered : undefined;
   }
@@ -2539,9 +2566,16 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
     const completedSpec = corrected?.spec ?? verifyAgainst;
     if (completedSpec) {
       const live = await edge.proxies.get(recovery.proxy.id);
+      const recoveryOwnership = await conversionRecoveryOwnership(completedApi, recovery);
       if (
         !live ||
-        !(await deploymentMatches(completedApi, completedSpec, live, staged.listen_path))
+        !(await deploymentMatches(
+          completedApi,
+          completedSpec,
+          live,
+          staged.listen_path,
+          recoveryOwnership,
+        ))
       ) {
         throw conflict('The staged recovery does not match the API deployment');
       }
@@ -4908,7 +4942,7 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
             try {
               assertRecoveryAcknowledged(snapshot);
               const live = await edge.proxies.get(snapshot.proxy.id);
-              const recoveryOwnership = await conversionRecoveryOwnership(latest, live, snapshot);
+              const recoveryOwnership = await conversionRecoveryOwnership(latest, snapshot);
               if (
                 !live ||
                 !(await deploymentMatches(latest, current, live, undefined, recoveryOwnership))
@@ -4976,21 +5010,16 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
                 }
               }
               const completed = await edge.proxies.get(snapshot.proxy.id);
-              const completedFallback = await conversionRecoveryOwnership(
-                latest,
-                completed,
-                snapshot,
-              );
               if (
                 !completed ||
-                !(await deploymentMatches(latest, current, completed, undefined, completedFallback))
+                !(await deploymentMatches(latest, current, completed, undefined, recoveryOwnership))
               ) {
                 throw conflict('Gateway recovery did not restore the matching API deployment');
               }
               const completedOwnership = await firstClassOwnership(
                 latest,
                 await binder.listByProxy(snapshot.proxy.id),
-                completedFallback,
+                recoveryOwnership,
               );
               // These are current observations under the Nexus lease, not an atomic
               // Edge snapshot or a fence against external Admin writers. A rebuild,
