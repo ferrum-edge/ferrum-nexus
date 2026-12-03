@@ -346,6 +346,29 @@ function ledgerSeedSql(
   };
 }
 
+function plainRows(rows: readonly Record<string, unknown>[]): Record<string, unknown>[] {
+  return rows
+    .map((row) => ({ ...row }))
+    .sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)));
+}
+
+interface SeededSnapshot {
+  users: Record<string, unknown>[];
+  apis: Record<string, unknown>[];
+  grants: Record<string, unknown>[];
+  settings: Record<string, unknown>[];
+}
+
+function sqlSeededQueries(dialect: SchemaDialect): Record<keyof SeededSnapshot, string> {
+  const key = dialect === 'mysql' ? '`key`' : '"key"';
+  return {
+    users: 'SELECT id, email, display_name, role, email_verified FROM users ORDER BY id',
+    apis: 'SELECT id, name, slug, owner_user_id, version FROM apis ORDER BY id',
+    grants: 'SELECT id, api_id, user_id, acl_group FROM grants ORDER BY id',
+    settings: `SELECT ${key} AS setting_key, value_json FROM app_settings ORDER BY ${key}`,
+  };
+}
+
 interface BaselineDatabase {
   config: NexusConfig;
   /** The migration ids the shipped build of this backend applies. */
@@ -359,6 +382,10 @@ interface BaselineDatabase {
   /** MongoDB: run `work` against the database, for the MongoDB-only cases. */
   withMongo?: <T>(work: (db: Db) => Promise<T>) => Promise<T>;
   ledger: () => Promise<LedgerRow[]>;
+  /** Raw ledger rows without assuming any particular column (e.g. `id`) exists. */
+  rawLedger: () => Promise<Record<string, unknown>[]>;
+  /** Seeded application rows across users, apis, grants and app_settings. */
+  seededRows: () => Promise<SeededSnapshot>;
   /** The ledger's columns (SQL), or `null` for MongoDB's schemaless documents. */
   ledgerColumns: () => Promise<string[] | null>;
   /** Whether the probe's index exists. */
@@ -474,6 +501,22 @@ async function baselineSqlite(): Promise<BaselineDatabase> {
           .all()
           .map((row) => ledgerRow(row as Record<string, unknown>)),
       ),
+    rawLedger: async () =>
+      read((reader) =>
+        plainRows(
+          reader.prepare('SELECT * FROM schema_migrations').all() as Record<string, unknown>[],
+        ),
+      ),
+    seededRows: async () =>
+      read((reader) => {
+        const queries = sqlSeededQueries('sqlite');
+        return {
+          users: plainRows(reader.prepare(queries.users).all() as Record<string, unknown>[]),
+          apis: plainRows(reader.prepare(queries.apis).all() as Record<string, unknown>[]),
+          grants: plainRows(reader.prepare(queries.grants).all() as Record<string, unknown>[]),
+          settings: plainRows(reader.prepare(queries.settings).all() as Record<string, unknown>[]),
+        };
+      }),
     ledgerColumns: async () => columns(),
     probeIndexed: async () =>
       read(
@@ -610,6 +653,16 @@ async function baselinePostgres(adminUrl: string): Promise<BaselineDatabase> {
         )
       ).length === 1,
     ledger: async () => (await query('SELECT * FROM schema_migrations ORDER BY id')).map(ledgerRow),
+    rawLedger: async () => plainRows(await query('SELECT * FROM schema_migrations')),
+    seededRows: async () => {
+      const queries = sqlSeededQueries('pg');
+      return {
+        users: plainRows(await query(queries.users)),
+        apis: plainRows(await query(queries.apis)),
+        grants: plainRows(await query(queries.grants)),
+        settings: plainRows(await query(queries.settings)),
+      };
+    },
     ledgerColumns: async () =>
       (
         await query(
@@ -720,6 +773,16 @@ async function baselineMysql(adminUrl: string): Promise<BaselineDatabase> {
         ?.upgrade_probe_note,
     expectedProbeNote: null,
     ledger: async () => (await query('SELECT * FROM schema_migrations ORDER BY id')).map(ledgerRow),
+    rawLedger: async () => plainRows(await query('SELECT * FROM schema_migrations')),
+    seededRows: async () => {
+      const queries = sqlSeededQueries('mysql');
+      return {
+        users: plainRows(await query(queries.users)),
+        apis: plainRows(await query(queries.apis)),
+        grants: plainRows(await query(queries.grants)),
+        settings: plainRows(await query(queries.settings)),
+      };
+    },
     ledgerColumns: async () =>
       (
         await query(
@@ -841,6 +904,42 @@ async function baselineMongo(baseUrl: string): Promise<BaselineDatabase> {
           ledgerRow(doc as Record<string, unknown>),
         ),
       ),
+    rawLedger: () =>
+      withDb(async (db) =>
+        plainRows(
+          (await db.collection('schema_migrations').find({}).toArray()) as Record<
+            string,
+            unknown
+          >[],
+        ),
+      ),
+    seededRows: () =>
+      withDb(async (db) => ({
+        users: plainRows(
+          (await db.collection('users').find({}).sort({ _id: 1 }).toArray()) as Record<
+            string,
+            unknown
+          >[],
+        ),
+        apis: plainRows(
+          (await db.collection('apis').find({}).sort({ _id: 1 }).toArray()) as Record<
+            string,
+            unknown
+          >[],
+        ),
+        grants: plainRows(
+          (await db.collection('grants').find({}).sort({ _id: 1 }).toArray()) as Record<
+            string,
+            unknown
+          >[],
+        ),
+        settings: plainRows(
+          (await db.collection('app_settings').find({}).sort({ _id: 1 }).toArray()) as Record<
+            string,
+            unknown
+          >[],
+        ),
+      })),
     ledgerColumns: async () => null,
     probeIndexed: () =>
       withDb(async (db) =>
@@ -1080,8 +1179,10 @@ function registerUpgrade(
       try {
         const foreign = ['foreign_001', 'foreign_002'];
         await target.replaceLedgerWithForeign(foreign);
-        const beforeLedger = await target.ledger();
+        const beforeLedger = await target.rawLedger();
         const beforeObjects = await target.schemaObjects();
+        const beforeData = await target.seededRows();
+        assert.equal(beforeData.users.length, 3);
         for (const mode of ['migrate', 'startup'] as const) {
           await withStore(target, target.overrides, async (store) => {
             await assert.rejects(store.migrate({ mode }), (error: unknown) => {
@@ -1093,9 +1194,10 @@ function registerUpgrade(
               return true;
             });
           });
+          assert.deepEqual(await target.rawLedger(), beforeLedger, mode);
+          assert.deepEqual(await target.schemaObjects(), beforeObjects, mode);
+          assert.deepEqual(await target.seededRows(), beforeData, mode);
         }
-        assert.deepEqual(await target.ledger(), beforeLedger);
-        assert.deepEqual(await target.schemaObjects(), beforeObjects);
       } finally {
         await target.drop();
       }
@@ -1128,9 +1230,11 @@ function registerUpgrade(
               populate: testCase.populate,
               dropOtherTables: testCase.dropOtherTables,
             });
-            const beforeLedger = testCase.columns.includes('id') ? await target.ledger() : null;
+            const beforeLedger = await target.rawLedger();
             const beforeColumns = await target.ledgerColumns();
             const beforeObjects = await target.schemaObjects();
+            const beforeData = testCase.dropOtherTables ? null : await target.seededRows();
+            if (beforeData !== null) assert.equal(beforeData.users.length, 3, testCase.name);
             assert.deepEqual(beforeColumns, [...testCase.columns], testCase.name);
             for (const mode of ['migrate', 'startup'] as const) {
               await withStore(target, target.overrides, async (store) => {
@@ -1141,12 +1245,29 @@ function registerUpgrade(
                   return true;
                 });
               });
+              assert.deepEqual(
+                await target.rawLedger(),
+                beforeLedger,
+                `${testCase.name} (${mode})`,
+              );
+              assert.deepEqual(
+                await target.ledgerColumns(),
+                beforeColumns,
+                `${testCase.name} (${mode})`,
+              );
+              assert.deepEqual(
+                await target.schemaObjects(),
+                beforeObjects,
+                `${testCase.name} (${mode})`,
+              );
+              if (beforeData !== null) {
+                assert.deepEqual(
+                  await target.seededRows(),
+                  beforeData,
+                  `${testCase.name} (${mode})`,
+                );
+              }
             }
-            if (beforeLedger !== null) {
-              assert.deepEqual(await target.ledger(), beforeLedger, testCase.name);
-            }
-            assert.deepEqual(await target.ledgerColumns(), beforeColumns, testCase.name);
-            assert.deepEqual(await target.schemaObjects(), beforeObjects, testCase.name);
           }
         } finally {
           await target.drop();

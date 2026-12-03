@@ -1262,10 +1262,11 @@ From 1.0.0 onward a database created by one Nexus release is upgraded in place
 for the next with forward-only migrations; downgrades are not supported.
 Pre-1.0 SQL databases (including `v0.6.0`'s two-column `schema_migrations`
 ledger on SQLite, PostgreSQL and MySQL) cannot be opened or upgraded in place:
-moving from `v0.6.0` on SQL requires starting against a fresh, empty database
-(see [Upgrading to Edge v0.9.21](#upgrading-to-edge-v0921)); a `v0.6.0` MongoDB
-database remains readable. **The migrate command creates or upgrades the
-schema; the server refuses to start while migrations are pending.**
+moving from `v0.6.0` on SQL requires starting against a fresh, empty database,
+and `v0.5.2` or earlier must move to `v0.6.0` on Edge `v0.9.20` first (see
+[Upgrading Nexus](#upgrading-nexus)); a `v0.6.0` MongoDB database remains
+readable. **The migrate command creates or upgrades the schema; the server
+refuses to start while migrations are pending.**
 
 **The frozen baseline.** Each backend has one base schema:
 `server/src/db/schema/base.sql` (SQLite), `base.pg.sql` (PostgreSQL),
@@ -1394,8 +1395,9 @@ recreate this one).
 ```
 
 This happens when opening a pre-1.0 SQL database (such as a `v0.6.0` two-column
-ledger). Back up Nexus and Edge together and move forward against a fresh,
-empty database ([Upgrading to Edge v0.9.21](#upgrading-to-edge-v0921)).
+ledger). Follow [Upgrading Nexus](#upgrading-nexus) before changing Edge:
+deployments on `v0.5.2` or earlier must move to `v0.6.0` on Edge `v0.9.20`
+first, and `v0.6.0` SQL deployments cut over against a fresh, empty database.
 
 **Missing or incompatible baseline:**
 

@@ -54,10 +54,11 @@ API and an authenticated request through the gateway.
   forward migration in `server/src/db/migrations/` and `MONGO_MIGRATIONS`.
 - **Pre-1.0 SQL databases require a fresh database.** Pre-1.0 SQL databases (including
   `v0.6.0`'s two-column `schema_migrations` ledger on SQLite, PostgreSQL and MySQL)
-  cannot be opened or upgraded in place by this build; back up Nexus and Edge together
-  before changing Edge, start Nexus against a fresh, empty SQL database, and handle any
-  previous portal resources in the Edge namespace (see
-  [Upgrading to Edge v0.9.21](operations.md#upgrading-to-edge-v0921)). A `v0.6.0`
+  cannot be opened or upgraded in place by this build. Follow
+  [Upgrading Nexus](operations.md#upgrading-nexus) before changing Edge (deployments on
+  `v0.5.2` or earlier must move to `v0.6.0` on Edge `v0.9.20` first; `v0.6.0` SQL
+  deployments back up Nexus and Edge together, start Nexus against a fresh, empty SQL
+  database, and handle previous portal resources in the Edge namespace). A `v0.6.0`
   MongoDB database remains readable.
 - **Migrate command vs. server startup.** Server startup creates the schema in an empty
   database, and refuses to start against an existing database while migrations are
