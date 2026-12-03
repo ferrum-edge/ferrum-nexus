@@ -676,6 +676,90 @@ describe('first-class plugin ownership', () => {
       assert.ok(await harness.store.settings.get(thirdJournalKey));
       assert.equal('auth' in (await recordOf(third.id)), false);
       assertUntouched(third.proxyId, nullAuthSnapshot);
+
+      // 4. A conditional auth config carrying an execution trigger in a legacy
+      // journal is never claimed as Nexus-owned or marked deployed.
+      const fourth = await publish();
+      const fourthAuthId = (await recordOf(fourth.id)).auth;
+      assert.ok(fourthAuthId);
+      const liveTriggered = stored(fourthAuthId);
+      assert.ok(liveTriggered);
+      liveTriggered.trigger = { when: { match: { method: ['POST'] } } };
+      harness.edge.queueFailure(
+        503,
+        { error: 'snapshot_unavailable' },
+        '/deployment-snapshot',
+        'GET',
+      );
+      const failedFourth = await patch(fourth.id, { spec_enforcement: 'routes' });
+      assert.equal(failedFourth.statusCode, 502, failedFourth.body);
+      const fourthJournalKey = `gateway_recovery:nexus:${fourth.id}`;
+      const fourthJournal = await readRecoveryJournal<Record<string, unknown>>(
+        harness.store,
+        harness.app.nexus.crypto,
+        fourthJournalKey,
+      );
+      assert.ok(fourthJournal);
+      delete fourthJournal.ownership;
+      await writeRecoveryJournal(
+        harness.store,
+        harness.app.nexus.crypto,
+        fourthJournalKey,
+        fourthJournal,
+      );
+
+      await forgetRecord(fourth.id);
+      const triggeredSnapshot = structuredClone(liveTriggered);
+      const refusedTriggered = await harness.authed(provider, {
+        method: 'POST',
+        url: `/api/apis/${fourth.id}/restore-gateway`,
+      });
+      assert.equal(refusedTriggered.statusCode, 409, refusedTriggered.body);
+      assert.equal(
+        (await harness.store.apis.findById(fourth.id))?.gateway_state,
+        'repair_required',
+      );
+      assert.ok(await harness.store.settings.get(fourthJournalKey));
+      assert.equal('auth' in (await recordOf(fourth.id)), false);
+      assertUntouched(fourth.proxyId, triggeredSnapshot);
+    });
+
+    it('reports recorded auth and required ACL drift during conversion via repair_required and audit alert', async () => {
+      // 1. Disabled recorded auth config transitions to repair_required with alert.
+      const first = await publish();
+      const authId = (await recordOf(first.id)).auth;
+      assert.ok(authId);
+      const liveAuth = stored(authId);
+      assert.ok(liveAuth);
+      liveAuth.enabled = false;
+
+      const failedAuth = await patch(first.id, { spec_enforcement: 'routes' });
+      assert.equal(failedAuth.statusCode, 409, failedAuth.body);
+      assert.equal((await harness.store.apis.findById(first.id))?.gateway_state, 'repair_required');
+      const authAudits = await harness.store.auditLogs.list({
+        action: 'api.gateway_repair_required',
+        target_id: first.id,
+      });
+      assert.ok(authAudits.total >= 1, 'recorded auth drift emits api.gateway_repair_required');
+
+      // 2. Missing recorded access_control config on a requestable API transitions
+      // to repair_required with alert.
+      const second = await publish({ requestable: true });
+      const aclId = (await recordOf(second.id)).access_control;
+      assert.ok(aclId);
+      removeByHand(second.proxyId, aclId);
+
+      const failedAcl = await patch(second.id, { spec_enforcement: 'routes' });
+      assert.equal(failedAcl.statusCode, 409, failedAcl.body);
+      assert.equal(
+        (await harness.store.apis.findById(second.id))?.gateway_state,
+        'repair_required',
+      );
+      const aclAudits = await harness.store.auditLogs.list({
+        action: 'api.gateway_repair_required',
+        target_id: second.id,
+      });
+      assert.ok(aclAudits.total >= 1, 'recorded ACL drift emits api.gateway_repair_required');
     });
 
     it('keeps a retained conversion recoverable after a catalog-only PATCH with missing ownership rows', async () => {

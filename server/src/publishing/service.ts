@@ -1362,6 +1362,7 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
           !paletteIds.has(plugin.id) &&
           plugin.plugin_name === name &&
           plugin.enabled &&
+          plugin.trigger == null &&
           snapshotRunning.has(plugin.id) &&
           plugin.proxy_id === snapshot.proxy.id &&
           legacyJournalConfigMatches(baseline, role, plugin),
@@ -1434,10 +1435,15 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
   }
 
   /**
-   * Ensure every active first-class role has a live, enabled, associated
-   * recorded portal config on `proxy` before conversion records intent.
+   * Ensure active optional first-class roles (`rate_limit`, `cors`) have a
+   * live, enabled, associated recorded portal config on `proxy` before
+   * conversion records intent. Recorded `auth` and required `access_control`
+   * drift is intentionally left for `convertEnforcementLocked`'s
+   * `deploymentMatches` check so missing, disabled, or disassociated gating
+   * policies still transition the API to `repair_required` and emit the
+   * operator alert, matching `origin/main`.
    */
-  function assertActiveFirstClassConfigsLive(
+  function assertActiveOptionalFirstClassConfigsLive(
     api: ApiRecord,
     proxy: EdgeProxy,
     plugins: EdgePluginConfig[],
@@ -1445,8 +1451,6 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
   ): void {
     const running = new Set(associatedIds(proxy));
     const activeRoles: ApiGatewayPluginRole[] = [
-      'auth',
-      ...(api.requestable ? (['access_control'] as const) : []),
       ...(api.rate_limit !== null ? (['rate_limit'] as const) : []),
       ...(api.cors !== null ? (['cors'] as const) : []),
     ];
@@ -2112,7 +2116,13 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
         if (plugin && plugin.enabled && running.has(plugin.id)) return false;
         continue;
       }
-      if (!plugin || !plugin.enabled || !running.has(plugin.id) || plugin.proxy_id !== live.id) {
+      if (
+        !plugin ||
+        !plugin.enabled ||
+        !running.has(plugin.id) ||
+        plugin.proxy_id !== live.id ||
+        ((role === 'auth' || role === 'access_control') && plugin.trigger != null)
+      ) {
         return false;
       }
       for (const [field, value] of Object.entries(settings)) {
@@ -3836,13 +3846,15 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
           proxyId,
         );
         // A conversion requires a live, enabled, associated recorded portal
-        // config for every active first-class role (including `rate_limit`), so
-        // refuse here before `convertEnforcementLocked` journals or marks the
-        // API `repair_required`.
+        // config for active optional first-class roles (`rate_limit`, `cors`),
+        // so refuse here before `convertEnforcementLocked` journals. Recorded
+        // `auth` and `access_control` drift stays on `convertEnforcementLocked`
+        // so ungated deployments still transition to `repair_required` with an
+        // operator alert.
         if (enforcementMoved && proxyId) {
           const liveProxy = await edge.proxies.get(proxyId);
           if (!liveProxy) throw notFound('Proxy', proxyId);
-          assertActiveFirstClassConfigsLive(api, liveProxy, plugins, owned);
+          assertActiveOptionalFirstClassConfigsLive(api, liveProxy, plugins, owned);
         }
         // What `api_gateway_plugins` says once this PATCH lands. Starts from
         // what it says now plus every unrecorded role this reading could
@@ -6865,7 +6877,7 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
       proxyId,
       before,
     );
-    assertActiveFirstClassConfigsLive(api, before, beforePlugins, beforeOwned);
+    assertActiveOptionalFirstClassConfigsLive(api, before, beforePlugins, beforeOwned);
     const originalSpecDocument = await edge.apiSpecs.documentByProxy(proxyId);
     const recovery: ConversionRecovery = {
       apiId: api.id,
