@@ -304,6 +304,48 @@ interface LedgerRow {
   applied_at: string;
 }
 
+type LedgerColumn = 'id' | 'applied_at' | 'checksum' | 'state';
+
+function ledgerTableDdl(dialect: SchemaDialect, columns: readonly LedgerColumn[]): string {
+  const pk = columns.includes('id') ? 'id' : columns[0]!;
+  if (dialect === 'mysql') {
+    const defs: Record<LedgerColumn, string> = {
+      id: 'id VARCHAR(191) NOT NULL',
+      applied_at: 'applied_at VARCHAR(32) NOT NULL',
+      checksum: 'checksum VARCHAR(64) NULL',
+      state: 'state VARCHAR(16) NULL',
+    };
+    return (
+      `CREATE TABLE schema_migrations (${columns.map((c) => defs[c]).join(', ')}, PRIMARY KEY (${pk})) ` +
+      'ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin'
+    );
+  }
+  const defs: Record<LedgerColumn, string> = {
+    id: pk === 'id' ? 'id TEXT PRIMARY KEY' : 'id TEXT NOT NULL',
+    applied_at: pk === 'applied_at' ? 'applied_at TEXT PRIMARY KEY' : 'applied_at TEXT NOT NULL',
+    checksum: 'checksum TEXT',
+    state: 'state TEXT',
+  };
+  return `CREATE TABLE schema_migrations (${columns.map((c) => defs[c]).join(', ')})`;
+}
+
+function ledgerSeedSql(
+  dialect: SchemaDialect,
+  columns: readonly LedgerColumn[],
+): { sql: string; params: (string | null)[] } {
+  const values: Record<LedgerColumn, string | null> = {
+    id: BASE_SCHEMA_ID,
+    applied_at: THEN,
+    checksum: null,
+    state: null,
+  };
+  const placeholders = columns.map((_, index) => (dialect === 'pg' ? `$${index + 1}` : '?'));
+  return {
+    sql: `INSERT INTO schema_migrations (${columns.join(', ')}) VALUES (${placeholders.join(', ')})`,
+    params: columns.map((c) => values[c]),
+  };
+}
+
 interface BaselineDatabase {
   config: NexusConfig;
   /** The migration ids the shipped build of this backend applies. */
@@ -325,8 +367,14 @@ interface BaselineDatabase {
   schemaObjects: () => Promise<string[]>;
   /** Replace ledger rows with ids lacking `BASE_SCHEMA_ID`, for missing-baseline refusal tests. */
   replaceLedgerWithForeign: (ids: readonly string[]) => Promise<void>;
-  /** SQL backends: replace `schema_migrations` with a legacy two-column `(id, applied_at)` ledger. */
-  replaceLedgerWithTwoColumn?: () => Promise<void>;
+  /**
+   * SQL backends: replace `schema_migrations` with a ledger containing only `columns`
+   * (optionally seeding a baseline row or dropping all other tables first).
+   */
+  replaceLedgerWithColumns?: (
+    columns: readonly LedgerColumn[],
+    options?: { populate?: boolean; dropOtherTables?: boolean },
+  ) => Promise<void>;
   /** Hold the migration lock as another migrator would; returns its release. */
   holdLock?: () => Promise<() => Promise<void>>;
   /**
@@ -486,16 +534,26 @@ async function baselineSqlite(): Promise<BaselineDatabase> {
         writer.close();
       }
     },
-    replaceLedgerWithTwoColumn: async () => {
+    replaceLedgerWithColumns: async (columns, options = {}) => {
       const writer = openSqliteDatabase(path);
       try {
-        writer.exec('DROP TABLE schema_migrations');
-        writer.exec(
-          'CREATE TABLE schema_migrations (id TEXT PRIMARY KEY, applied_at TEXT NOT NULL)',
-        );
-        writer
-          .prepare('INSERT INTO schema_migrations (id, applied_at) VALUES (?, ?)')
-          .run(BASE_SCHEMA_ID, THEN);
+        if (options.dropOtherTables) {
+          writer.pragma('foreign_keys = OFF');
+          const names = writer
+            .prepare(
+              "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
+            )
+            .all()
+            .map((row) => String((row as { name: unknown }).name));
+          for (const name of names) writer.exec(`DROP TABLE "${name}"`);
+        } else {
+          writer.exec('DROP TABLE schema_migrations');
+        }
+        writer.exec(ledgerTableDdl('sqlite', columns));
+        if (options.populate !== false) {
+          const seed = ledgerSeedSql('sqlite', columns);
+          writer.prepare(seed.sql).run(...seed.params);
+        }
       } finally {
         writer.close();
       }
@@ -601,13 +659,18 @@ async function baselinePostgres(adminUrl: string): Promise<BaselineDatabase> {
         await query('INSERT INTO schema_migrations (id, applied_at) VALUES ($1, $2)', [id, THEN]);
       }
     },
-    replaceLedgerWithTwoColumn: async () => {
-      await query('DROP TABLE schema_migrations');
-      await query('CREATE TABLE schema_migrations (id TEXT PRIMARY KEY, applied_at TEXT NOT NULL)');
-      await query('INSERT INTO schema_migrations (id, applied_at) VALUES ($1, $2)', [
-        BASE_SCHEMA_ID,
-        THEN,
-      ]);
+    replaceLedgerWithColumns: async (columns, options = {}) => {
+      if (options.dropOtherTables) {
+        await query('DROP SCHEMA public CASCADE');
+        await query('CREATE SCHEMA public');
+      } else {
+        await query('DROP TABLE schema_migrations');
+      }
+      await query(ledgerTableDdl('pg', columns));
+      if (options.populate !== false) {
+        const seed = ledgerSeedSql('pg', columns);
+        await query(seed.sql, seed.params);
+      }
     },
     drop: async () => {
       const cleaner = new pg.Client({ connectionString: adminUrl });
@@ -698,17 +761,30 @@ async function baselineMysql(adminUrl: string): Promise<BaselineDatabase> {
         await query('INSERT INTO schema_migrations (id, applied_at) VALUES (?, ?)', [id, THEN]);
       }
     },
-    replaceLedgerWithTwoColumn: async () => {
-      await query('DROP TABLE schema_migrations');
-      await query(
-        'CREATE TABLE schema_migrations (' +
-          'id VARCHAR(191) NOT NULL, applied_at VARCHAR(32) NOT NULL, PRIMARY KEY (id)' +
-          ') ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin',
-      );
-      await query('INSERT INTO schema_migrations (id, applied_at) VALUES (?, ?)', [
-        BASE_SCHEMA_ID,
-        THEN,
-      ]);
+    replaceLedgerWithColumns: async (columns, options = {}) => {
+      const conn = await mysql.createConnection(url);
+      try {
+        if (options.dropOtherTables) {
+          await conn.query('SET FOREIGN_KEY_CHECKS = 0');
+          const [tables] = await conn.query<mysql.RowDataPacket[]>(
+            'SELECT TABLE_NAME AS name FROM information_schema.TABLES ' +
+              'WHERE TABLE_SCHEMA = DATABASE()',
+          );
+          for (const row of tables) {
+            await conn.query(`DROP TABLE \`${String(row.name)}\``);
+          }
+          await conn.query('SET FOREIGN_KEY_CHECKS = 1');
+        } else {
+          await conn.query('DROP TABLE schema_migrations');
+        }
+        await conn.query(ledgerTableDdl('mysql', columns));
+        if (options.populate !== false) {
+          const seed = ledgerSeedSql('mysql', columns);
+          await conn.execute(seed.sql, seed.params);
+        }
+      } finally {
+        await conn.end();
+      }
     },
     drop: async () => {
       const cleaner = await mysql.createConnection(adminUrl);
@@ -1026,27 +1102,52 @@ function registerUpgrade(
     });
 
     if (label !== 'mongodb') {
-      it('refuses a legacy two-column SQL ledger unchanged in both migrate and startup modes', async () => {
+      it('refuses SQL ledgers missing any required column unchanged in both migrate and startup modes', async () => {
+        const cases: {
+          name: string;
+          columns: readonly LedgerColumn[];
+          populate?: boolean;
+          dropOtherTables?: boolean;
+        }[] = [
+          { name: 'legacy two-column (id, applied_at)', columns: ['id', 'applied_at'] },
+          { name: 'missing applied_at (populated)', columns: ['id', 'checksum', 'state'] },
+          { name: 'missing checksum', columns: ['id', 'applied_at', 'state'] },
+          { name: 'missing state', columns: ['id', 'applied_at', 'checksum'] },
+          { name: 'missing id', columns: ['applied_at', 'checksum', 'state'] },
+          {
+            name: 'missing applied_at (empty database)',
+            columns: ['id', 'checksum', 'state'],
+            populate: false,
+            dropOtherTables: true,
+          },
+        ];
         const target = await open();
         try {
-          await target.replaceLedgerWithTwoColumn!();
-          const beforeLedger = await target.ledger();
-          const beforeColumns = await target.ledgerColumns();
-          const beforeObjects = await target.schemaObjects();
-          assert.deepEqual(beforeColumns, ['id', 'applied_at']);
-          for (const mode of ['migrate', 'startup'] as const) {
-            await withStore(target, target.overrides, async (store) => {
-              await assert.rejects(store.migrate({ mode }), (error: unknown) => {
-                assert.ok(isNexusError(error), String(error));
-                assert.equal(error.code, 'INTERNAL');
-                assert.match(error.message, INCOMPATIBLE_LEDGER);
-                return true;
-              });
+          for (const testCase of cases) {
+            await target.replaceLedgerWithColumns!(testCase.columns, {
+              populate: testCase.populate,
+              dropOtherTables: testCase.dropOtherTables,
             });
+            const beforeLedger = testCase.columns.includes('id') ? await target.ledger() : null;
+            const beforeColumns = await target.ledgerColumns();
+            const beforeObjects = await target.schemaObjects();
+            assert.deepEqual(beforeColumns, [...testCase.columns], testCase.name);
+            for (const mode of ['migrate', 'startup'] as const) {
+              await withStore(target, target.overrides, async (store) => {
+                await assert.rejects(store.migrate({ mode }), (error: unknown) => {
+                  assert.ok(isNexusError(error), `${testCase.name} (${mode}): ${String(error)}`);
+                  assert.equal(error.code, 'INTERNAL', `${testCase.name} (${mode})`);
+                  assert.match(error.message, INCOMPATIBLE_LEDGER, `${testCase.name} (${mode})`);
+                  return true;
+                });
+              });
+            }
+            if (beforeLedger !== null) {
+              assert.deepEqual(await target.ledger(), beforeLedger, testCase.name);
+            }
+            assert.deepEqual(await target.ledgerColumns(), beforeColumns, testCase.name);
+            assert.deepEqual(await target.schemaObjects(), beforeObjects, testCase.name);
           }
-          assert.deepEqual(await target.ledger(), beforeLedger);
-          assert.deepEqual(await target.ledgerColumns(), beforeColumns);
-          assert.deepEqual(await target.schemaObjects(), beforeObjects);
         } finally {
           await target.drop();
         }

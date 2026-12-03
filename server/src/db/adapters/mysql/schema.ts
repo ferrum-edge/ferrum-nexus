@@ -606,7 +606,7 @@ export async function ensureMysqlSchema(
         async listRecorded(): Promise<LedgerEntry[]> {
           try {
             const [recorded] = await connection.query<mysql.RowDataPacket[]>(
-              `SELECT id, checksum, state FROM ${SCHEMA_LEDGER_TABLE}`,
+              `SELECT id, applied_at, checksum, state FROM ${SCHEMA_LEDGER_TABLE}`,
             );
             return recorded.map((row) => ({
               id: String(row.id),

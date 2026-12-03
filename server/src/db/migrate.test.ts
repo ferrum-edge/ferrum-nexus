@@ -225,42 +225,94 @@ describe('ensureSchema', () => {
     }
   });
 
-  it('refuses a legacy two-column SQL ledger unchanged in both migrate and startup modes', async () => {
-    const db = openSqliteDatabase(':memory:');
-    try {
-      db.exec(`
-        CREATE TABLE ${SCHEMA_LEDGER_TABLE} (id TEXT PRIMARY KEY, applied_at TEXT NOT NULL);
-        CREATE TABLE users (id TEXT PRIMARY KEY);
-      `);
-      db.prepare(`INSERT INTO ${SCHEMA_LEDGER_TABLE} (id, applied_at) VALUES (?, 'then')`).run(
-        BASE_SCHEMA_ID,
-      );
+  it('refuses SQL ledgers missing any required column unchanged in both migrate and startup modes', async () => {
+    const cases: {
+      name: string;
+      ddl: string;
+      insert?: string;
+      expectedColumns: string[];
+      withUsersTable: boolean;
+    }[] = [
+      {
+        name: 'legacy two-column (id, applied_at)',
+        ddl: `CREATE TABLE ${SCHEMA_LEDGER_TABLE} (id TEXT PRIMARY KEY, applied_at TEXT NOT NULL)`,
+        insert: `INSERT INTO ${SCHEMA_LEDGER_TABLE} (id, applied_at) VALUES ('${BASE_SCHEMA_ID}', 'then')`,
+        expectedColumns: ['id', 'applied_at'],
+        withUsersTable: true,
+      },
+      {
+        name: 'missing applied_at (populated)',
+        ddl: `CREATE TABLE ${SCHEMA_LEDGER_TABLE} (id TEXT PRIMARY KEY, checksum TEXT, state TEXT)`,
+        insert: `INSERT INTO ${SCHEMA_LEDGER_TABLE} (id, checksum, state) VALUES ('${BASE_SCHEMA_ID}', NULL, NULL)`,
+        expectedColumns: ['id', 'checksum', 'state'],
+        withUsersTable: true,
+      },
+      {
+        name: 'missing applied_at (empty database)',
+        ddl: `CREATE TABLE ${SCHEMA_LEDGER_TABLE} (id TEXT PRIMARY KEY, checksum TEXT, state TEXT)`,
+        expectedColumns: ['id', 'checksum', 'state'],
+        withUsersTable: false,
+      },
+      {
+        name: 'missing checksum',
+        ddl: `CREATE TABLE ${SCHEMA_LEDGER_TABLE} (id TEXT PRIMARY KEY, applied_at TEXT NOT NULL, state TEXT)`,
+        insert: `INSERT INTO ${SCHEMA_LEDGER_TABLE} (id, applied_at, state) VALUES ('${BASE_SCHEMA_ID}', 'then', NULL)`,
+        expectedColumns: ['id', 'applied_at', 'state'],
+        withUsersTable: true,
+      },
+      {
+        name: 'missing state',
+        ddl: `CREATE TABLE ${SCHEMA_LEDGER_TABLE} (id TEXT PRIMARY KEY, applied_at TEXT NOT NULL, checksum TEXT)`,
+        insert: `INSERT INTO ${SCHEMA_LEDGER_TABLE} (id, applied_at, checksum) VALUES ('${BASE_SCHEMA_ID}', 'then', NULL)`,
+        expectedColumns: ['id', 'applied_at', 'checksum'],
+        withUsersTable: true,
+      },
+      {
+        name: 'missing id',
+        ddl: `CREATE TABLE ${SCHEMA_LEDGER_TABLE} (applied_at TEXT PRIMARY KEY, checksum TEXT, state TEXT)`,
+        insert: `INSERT INTO ${SCHEMA_LEDGER_TABLE} (applied_at, checksum, state) VALUES ('then', NULL, NULL)`,
+        expectedColumns: ['applied_at', 'checksum', 'state'],
+        withUsersTable: true,
+      },
+    ];
 
-      const schema = loadBaseSchema('sqlite');
-      for (const mode of ['migrate', 'startup'] as const) {
-        await assert.rejects(
-          ensureSchema(createSqliteSchemaDriver(db), schema, [WIDGETS], { mode }),
-          (error: unknown) => {
-            assert.ok(isNexusError(error));
-            assert.equal(error.code, 'INTERNAL');
-            assert.match(error.message, INCOMPATIBLE_LEDGER);
-            assert.match(error.message, RECREATE);
-            assert.deepEqual(error.details, {
-              backend: 'SQLite',
-              table: SCHEMA_LEDGER_TABLE,
-              requiredColumns: ['id', 'applied_at', 'checksum', 'state'],
-            });
-            return true;
-          },
+    const schema = loadBaseSchema('sqlite');
+    for (const testCase of cases) {
+      const db = openSqliteDatabase(':memory:');
+      try {
+        db.exec(testCase.ddl);
+        if (testCase.withUsersTable) db.exec('CREATE TABLE users (id TEXT PRIMARY KEY)');
+        if (testCase.insert) db.exec(testCase.insert);
+        const beforeRows = db.prepare(`SELECT * FROM ${SCHEMA_LEDGER_TABLE}`).all();
+        const beforeTables = tables(db);
+
+        for (const mode of ['migrate', 'startup'] as const) {
+          await assert.rejects(
+            ensureSchema(createSqliteSchemaDriver(db), schema, [WIDGETS], { mode }),
+            (error: unknown) => {
+              assert.ok(isNexusError(error), `${testCase.name} (${mode}): ${String(error)}`);
+              assert.equal(error.code, 'INTERNAL', `${testCase.name} (${mode})`);
+              assert.match(error.message, INCOMPATIBLE_LEDGER, `${testCase.name} (${mode})`);
+              assert.match(error.message, RECREATE, `${testCase.name} (${mode})`);
+              assert.deepEqual(error.details, {
+                backend: 'SQLite',
+                table: SCHEMA_LEDGER_TABLE,
+                requiredColumns: ['id', 'applied_at', 'checksum', 'state'],
+              });
+              return true;
+            },
+          );
+        }
+        assert.deepEqual(tables(db), beforeTables, testCase.name);
+        assert.deepEqual(ledgerColumns(db), testCase.expectedColumns, testCase.name);
+        assert.deepEqual(
+          db.prepare(`SELECT * FROM ${SCHEMA_LEDGER_TABLE}`).all(),
+          beforeRows,
+          testCase.name,
         );
+      } finally {
+        db.close();
       }
-      assert.deepEqual(tables(db), [SCHEMA_LEDGER_TABLE, 'users']);
-      assert.deepEqual(ledgerColumns(db), ['id', 'applied_at']);
-      assert.deepEqual(db.prepare(`SELECT id, applied_at FROM ${SCHEMA_LEDGER_TABLE}`).all(), [
-        { id: BASE_SCHEMA_ID, applied_at: 'then' },
-      ]);
-    } finally {
-      db.close();
     }
   });
 

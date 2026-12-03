@@ -176,7 +176,9 @@ export function createPostgresSchemaDriver(client: PgClient): SchemaDriver<SqlMi
     },
     async listRecorded(): Promise<LedgerEntry[]> {
       try {
-        const result = await client.query(`SELECT id, checksum, state FROM ${SCHEMA_LEDGER_TABLE}`);
+        const result = await client.query(
+          `SELECT id, applied_at, checksum, state FROM ${SCHEMA_LEDGER_TABLE}`,
+        );
         return (result.rows as { id: unknown; checksum?: unknown; state?: unknown }[]).map(
           (row) => ({
             id: String(row.id),

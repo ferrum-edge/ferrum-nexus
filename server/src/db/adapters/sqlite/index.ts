@@ -911,9 +911,10 @@ export function createSqliteSchemaDriver(db: Database): SchemaDriver<SqlMigratio
     },
     async listRecorded(): Promise<LedgerEntry[]> {
       try {
-        return queryAll(db, `SELECT id, checksum, state FROM ${SCHEMA_LEDGER_TABLE}`).map(
-          ledgerEntry,
-        );
+        return queryAll(
+          db,
+          `SELECT id, applied_at, checksum, state FROM ${SCHEMA_LEDGER_TABLE}`,
+        ).map(ledgerEntry);
       } catch (error) {
         if (
           error instanceof Error &&

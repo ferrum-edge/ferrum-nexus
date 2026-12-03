@@ -1456,14 +1456,15 @@ supported.
 
 #### Upgrading Nexus
 
-> **Pre-1.0 SQL deployments:** in-place upgrades start from the 1.0 baseline.
+> **Pre-1.0 deployments:** in-place SQL upgrades start from the 1.0 baseline.
 > A `v0.6.0` (or earlier) SQLite, PostgreSQL or MySQL database is refused
 > unchanged by the migrate command below. For a `v0.6.0` portal on Edge
 > `v0.9.20`, follow [Upgrading to Edge v0.9.21](#upgrading-to-edge-v0921)
-> before changing Edge; for `v0.5.2` or earlier, also complete the pre-`v0.6.0`
-> Edge preflight checks in the
+> before changing Edge. For `v0.5.2` or earlier (on any database driver), first
+> move the running portal to `v0.6.0` on Edge `v0.9.20` using the
 > [`v0.6.0` runbook](https://github.com/ferrum-edge/ferrum-nexus/blob/v0.6.0/docs/operations.md#moving-to-a-new-release)
-> before the `v0.9.21` procedure.
+> (including its Edge preflight checks), and only then follow
+> [Upgrading to Edge v0.9.21](#upgrading-to-edge-v0921).
 
 1. Read the release notes: the migrations the release adds, and the Ferrum
    Edge release it is validated against. While the old portal still runs, do
@@ -1554,8 +1555,8 @@ docker run --rm --env-file .env <image> node server/dist/db/migrate-cli.js
 The CLI loads the same environment. It creates the base schema in an empty
 database, applies the migrations the ledger lacks, prints
 `Schema ready (driver: postgres).` and exits `0`. Against a database it must
-refuse (created before `v0.6.0`, upgraded by a newer release, or with a
-checksum mismatch; see [schema and upgrades](#schema-and-upgrades)), when this
+refuse (incompatible pre-1.0 SQL ledger, missing baseline, upgraded by a newer
+release, or with a checksum mismatch; see [schema and upgrades](#schema-and-upgrades)), when this
 release's migration files are missing or altered, when another migrator holds
 the lock, or when a migration fails, it prints the error and exits non-zero.
 Run it with every Nexus instance stopped. `--force-unlock` (in the image:
