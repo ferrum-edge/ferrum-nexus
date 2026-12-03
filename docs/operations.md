@@ -626,8 +626,8 @@ enforce `FERRUM_BACKEND_ALLOW_IPS=public` without allow CIDRs on every data plan
 With Edge v0.9.14 a fully attested pairing publishes under the default public
 profile instead.
 
-**Compatibility.** Nexus reads egress policy schema 2 only, which Edge publishes from
-schema 2. Any other schema version is refused under the protocol reason
+**Compatibility.** Nexus reads egress policy schema 2 only, which the pinned
+Edge `v0.9.21` release publishes. Any other schema version is refused under the protocol reason
 `unsupported_egress_policy_schema` rather than reinterpreted, health reads
 `degraded`, and an admin's `edge.error` names the unsupported schema.
 Every backend write is then refused in every profile. Nexus also requires the

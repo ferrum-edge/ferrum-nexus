@@ -3661,9 +3661,27 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
         const unrecordedTouched = REFUSED_WHEN_UNRECORDED.filter(
           (role) => touched.has(role) && owned.unrecorded[role] !== undefined,
         );
-        if (unrecordedTouched.length > 0) {
-          const names = unrecordedTouched.map((role) => firstClassPluginName(api, role));
-          const configIds = unrecordedTouched.flatMap((role) => owned.unrecorded[role] ?? []);
+        // A conversion requires recorded ownership for every active first-class
+        // role (including `rate_limit`), so refuse an unrecorded active limiter
+        // here before conversion journals or marks the API `repair_required`.
+        const unrecordedRateLimit =
+          enforcementMoved &&
+          proxyId &&
+          api.rate_limit !== null &&
+          owned.stored.rate_limit === undefined &&
+          (owned.unowned.rate_limit?.length ?? 0) > 0
+            ? owned.unowned.rate_limit
+            : undefined;
+        if (unrecordedTouched.length > 0 || unrecordedRateLimit !== undefined) {
+          const roles: ApiGatewayPluginRole[] = [
+            ...unrecordedTouched,
+            ...(unrecordedRateLimit !== undefined ? (['rate_limit'] as const) : []),
+          ];
+          const names = roles.map((role) => firstClassPluginName(api, role));
+          const configIds = [
+            ...unrecordedTouched.flatMap((role) => owned.unrecorded[role] ?? []),
+            ...(unrecordedRateLimit ?? []),
+          ];
           throw conflict(
             `This API has no recorded gateway plugin ownership for ${names.join(', ')} and its ` +
               `proxy carries existing ${names.join(', ')} configuration, so the portal refuses ` +

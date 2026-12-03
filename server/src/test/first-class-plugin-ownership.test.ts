@@ -493,6 +493,41 @@ describe('first-class plugin ownership', () => {
       assert.deepEqual(stored(String(portalSnapshot.id)), portalSnapshot);
     });
 
+    it('refuses enforcement conversion when only the active rate_limit ownership row is missing', async () => {
+      const { id, proxyId } = await publish({ rate_limit: { limit: 100, window_seconds: 60 } });
+      const limiter = configsNamed(proxyId, 'rate_limiting')[0];
+      assert.ok(limiter);
+      const limiterSnapshot = structuredClone(limiter);
+      const existingRecord = await recordOf(id);
+      const { rate_limit: _dropped, ...withoutRateLimit } = existingRecord;
+      await harness.store.apiGatewayPlugins.replace(id, withoutRateLimit);
+      assert.equal('rate_limit' in (await recordOf(id)), false);
+      assert.ok((await recordOf(id)).auth, 'auth ownership row stays recorded');
+
+      const createsBefore = harness.edge.callsTo('POST', '/plugins/config').length;
+      const deletesBefore = harness.edge.callsTo('DELETE', '/plugins/config').length;
+
+      const refused = await patch(id, { spec_enforcement: 'routes' });
+      assert.equal(refused.statusCode, 409, refused.body);
+      assert.equal(refused.json<ApiErrorBody>().error.code, 'CONFLICT');
+      const details = refusalDetails(refused.body);
+      assert.deepEqual(details.plugin_names, ['rate_limiting']);
+      assert.deepEqual(details.plugin_config_ids, [String(limiterSnapshot.id)]);
+
+      const api = await harness.store.apis.findById(id);
+      assert.equal(api?.gateway_state, 'deployed', 'healthy deployment stays deployed');
+      assert.equal(api?.spec_enforcement, 'docs_only');
+      assert.equal(api?.ferrum_proxy_id, proxyId);
+      assert.equal(
+        await harness.store.settings.get(`gateway_recovery:nexus:${id}`),
+        null,
+        'no recovery journal is written',
+      );
+      assert.equal(harness.edge.callsTo('POST', '/plugins/config').length, createsBefore);
+      assert.equal(harness.edge.callsTo('DELETE', '/plugins/config').length, deletesBefore);
+      assert.deepEqual(stored(String(limiterSnapshot.id)), limiterSnapshot);
+    });
+
     it('refuses a CORS change beside any unrecorded CORS policy, even a matching one', async () => {
       const cors = { allowed_origins: ['https://app.example.com'], allow_credentials: false };
       const { id, proxyId } = await publish({ cors });
