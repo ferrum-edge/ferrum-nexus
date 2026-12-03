@@ -948,6 +948,66 @@ describe('first-class plugin ownership', () => {
       } finally {
         harness.edgeClient.pluginConfigs.listByProxy = listByProxy;
       }
+
+      // Even when the auth ownership row is missing, concurrent proxy deletion
+      // after listing the outgoing auth config must still yield
+      // ACCESS_DISRUPTION_CONFIRMATION_REQUIRED before confirmation and
+      // 404 NOT_FOUND after confirmation, with no plugin create or repair alert.
+      const fifth = await publish({ requestable: true });
+      const fifthReq = await harness.authed(consumer, {
+        method: 'POST',
+        url: '/api/access-requests',
+        payload: { api_id: fifth.id, justification: 'Need access before unrecorded delete' },
+      });
+      assert.equal(fifthReq.statusCode, 201, fifthReq.body);
+      const fifthReqId = fifthReq.json<{ access_request: { id: string } }>().access_request.id;
+      const fifthApproved = await harness.authed(provider, {
+        method: 'POST',
+        url: `/api/access-requests/${fifthReqId}/approve`,
+      });
+      assert.equal(fifthApproved.statusCode, 200, fifthApproved.body);
+      await forgetRecord(fifth.id);
+
+      const savedFifthProxy = structuredClone(harness.edge.proxies.get(`nexus/${fifth.proxyId}`));
+      assert.ok(savedFifthProxy);
+      const createsBeforeFifth = harness.edge.callsTo('POST', '/plugins/config').length;
+      const runWithConcurrentDelete = async (payload: Record<string, unknown>) => {
+        harness.edge.proxies.set(`nexus/${fifth.proxyId}`, structuredClone(savedFifthProxy));
+        let deleted = false;
+        harness.edgeClient.pluginConfigs.listByProxy = async (targetProxyId) => {
+          const result = await listByProxy(targetProxyId);
+          if (targetProxyId === fifth.proxyId && !deleted) {
+            deleted = true;
+            harness.edge.proxies.delete(`nexus/${fifth.proxyId}`);
+          }
+          return result;
+        };
+        try {
+          return await patch(fifth.id, payload);
+        } finally {
+          harness.edgeClient.pluginConfigs.listByProxy = listByProxy;
+        }
+      };
+
+      const unconfirmedUnrecorded = await runWithConcurrentDelete({ auth_plugin: 'jwt_auth' });
+      assert.equal(unconfirmedUnrecorded.statusCode, 409, unconfirmedUnrecorded.body);
+      assert.equal(
+        unconfirmedUnrecorded.json<ApiErrorBody>().error.code,
+        'ACCESS_DISRUPTION_CONFIRMATION_REQUIRED',
+      );
+
+      const confirmedUnrecorded = await runWithConcurrentDelete({
+        auth_plugin: 'jwt_auth',
+        confirm_access_disruption: true,
+      });
+      assert.equal(confirmedUnrecorded.statusCode, 404, confirmedUnrecorded.body);
+      assert.equal(confirmedUnrecorded.json<ApiErrorBody>().error.code, 'NOT_FOUND');
+      assert.equal(harness.edge.callsTo('POST', '/plugins/config').length, createsBeforeFifth);
+      const fifthAudits = await harness.store.auditLogs.list({
+        action: 'api.gateway_repair_required',
+        target_id: fifth.id,
+      });
+      assert.equal(fifthAudits.total, 0);
     });
 
     it('keeps a retained conversion recoverable after a catalog-only PATCH with missing ownership rows', async () => {

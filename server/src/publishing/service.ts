@@ -1311,15 +1311,26 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
     proxy?: EdgeProxy,
   ): Promise<void> {
     const unrecordedAuth = touched.has('auth') ? owned.unrecorded.auth : undefined;
+    const unrecordedTouched = REFUSED_WHEN_UNRECORDED.filter(
+      (role) => touched.has(role) && owned.unrecorded[role] !== undefined,
+    );
+    if (unrecordedAuth === undefined && unrecordedTouched.length === 0) return;
+    let liveProxy: EdgeProxy | null | undefined = proxy;
+    if (isAuthSwap && proxyId) {
+      liveProxy = proxy ?? (await edge.proxies.get(proxyId));
+      // If the proxy vanished concurrently after `listByProxy`, yield so the
+      // auth-swap precheck preserves `ACCESS_DISRUPTION_CONFIRMATION_REQUIRED`
+      // before reporting `404 NOT_FOUND`.
+      if (!liveProxy) return;
+    }
     if (unrecordedAuth !== undefined) {
       const unrecordedAuthConfigs = plugins.filter((plugin) => unrecordedAuth.includes(plugin.id));
       const authNames = [
         ...new Set(unrecordedAuthConfigs.map((plugin) => plugin.plugin_name)),
       ].sort();
       let outgoingActive = false;
-      if (isAuthSwap && proxyId) {
-        const liveProxy = proxy ?? (await edge.proxies.get(proxyId));
-        const running = new Set(liveProxy ? associatedIds(liveProxy) : []);
+      if (isAuthSwap && liveProxy) {
+        const running = new Set(associatedIds(liveProxy));
         outgoingActive = unrecordedAuthConfigs.some(
           (plugin) =>
             plugin.plugin_name === api.auth_plugin && plugin.enabled && running.has(plugin.id),
@@ -1341,9 +1352,6 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
         },
       );
     }
-    const unrecordedTouched = REFUSED_WHEN_UNRECORDED.filter(
-      (role) => touched.has(role) && owned.unrecorded[role] !== undefined,
-    );
     if (unrecordedTouched.length > 0) {
       const names = unrecordedTouched.map((role) => firstClassPluginName(api, role));
       const configIds = unrecordedTouched.flatMap((role) => owned.unrecorded[role] ?? []);
