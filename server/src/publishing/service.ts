@@ -1358,53 +1358,60 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
   }
 
   /**
-   * Whether the recorded required gating roles (`auth` and `access_control`)
-   * match `deploymentMatches` on `proxy`. Shared by conversion preflight so
-   * optional-role refusals (`rate_limit`, `cors`, non-required `access_control`)
-   * never mask required gating drift that must transition the API to
-   * `repair_required` with an operator alert.
+   * Whether required gating (`auth` or `access_control`) has drifted on `proxy`
+   * relative to `deploymentMatches` for any role not merely missing its
+   * ownership row beside a live config. When true during a `spec_enforcement`
+   * conversion, preflight yields to `convertEnforcementLocked` so known gating
+   * drift always transitions the API to `repair_required` with an operator
+   * alert, even if another role lacks an ownership row or an optional plugin
+   * also drifted.
    */
-  function requiredGatingMatches(
+  function requiredGatingDrifted(
     api: ApiRecord,
     proxy: EdgeProxy,
     owned: FirstClassOwnership,
   ): boolean {
     const running = new Set(associatedIds(proxy));
-    const auth = owned.live.auth;
-    if (
-      !auth ||
-      !auth.enabled ||
-      !running.has(auth.id) ||
-      auth.proxy_id !== proxy.id ||
-      auth.trigger != null
-    ) {
-      return false;
+    if (owned.unrecorded.auth === undefined) {
+      const auth = owned.live.auth;
+      if (
+        !auth ||
+        !auth.enabled ||
+        !running.has(auth.id) ||
+        auth.proxy_id !== proxy.id ||
+        auth.trigger != null
+      ) {
+        return true;
+      }
     }
-    const acl = owned.live.access_control;
-    if (!api.requestable) {
-      return !(acl && acl.enabled && running.has(acl.id));
+    if (owned.unrecorded.access_control === undefined) {
+      const acl = owned.live.access_control;
+      if (!api.requestable) {
+        if (acl && acl.enabled && running.has(acl.id)) return true;
+      } else {
+        if (
+          !acl ||
+          !acl.enabled ||
+          !running.has(acl.id) ||
+          acl.proxy_id !== proxy.id ||
+          acl.trigger != null
+        ) {
+          return true;
+        }
+        const aclMatches = Object.entries(accessControlConfig(api.id)).every(([field, value]) =>
+          isDeepStrictEqual((acl.config as Record<string, unknown> | null)?.[field], value),
+        );
+        if (!aclMatches) return true;
+      }
     }
-    if (
-      !acl ||
-      !acl.enabled ||
-      !running.has(acl.id) ||
-      acl.proxy_id !== proxy.id ||
-      acl.trigger != null
-    ) {
-      return false;
-    }
-    return Object.entries(accessControlConfig(api.id)).every(([field, value]) =>
-      isDeepStrictEqual((acl.config as Record<string, unknown> | null)?.[field], value),
-    );
+    return false;
   }
 
   /**
    * Ensure active optional first-class roles (`rate_limit`, `cors`) have a
    * live, enabled, associated recorded portal config on `proxy` before
-   * conversion records intent. Only runs when required gating is healthy so
-   * missing, disabled, disassociated, triggered, or altered `auth` /
-   * `access_control` configs still transition the API to `repair_required` and
-   * emit the operator alert, matching `origin/main`.
+   * conversion records intent. Callers invoke this only after verifying
+   * `!requiredGatingDrifted` and no unrecorded gating conflicts.
    */
   function assertActiveOptionalFirstClassConfigsLive(
     api: ApiRecord,
@@ -1412,7 +1419,6 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
     plugins: EdgePluginConfig[],
     owned: FirstClassOwnership,
   ): void {
-    if (!requiredGatingMatches(api, proxy, owned)) return;
     const running = new Set(associatedIds(proxy));
     const activeRoles: ApiGatewayPluginRole[] = [
       ...(api.rate_limit !== null ? (['rate_limit'] as const) : []),
@@ -3775,64 +3781,55 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
         // the portal has a recorded id for.
         const owned = await firstClassOwnership(api, plugins);
         let conversionProxy: EdgeProxy | undefined;
-        let conversionGatingHealthy = true;
+        let skipConversionOwnershipPreflight = false;
         if (enforcementMoved && proxyId) {
           const liveProxy = await edge.proxies.get(proxyId);
           if (!liveProxy) throw notFound('Proxy', proxyId);
           conversionProxy = liveProxy;
-          conversionGatingHealthy = requiredGatingMatches(api, liveProxy, owned);
+          skipConversionOwnershipPreflight = requiredGatingDrifted(api, liveProxy, owned);
         }
-        const touched = new Set<ApiGatewayPluginRole>();
-        if (proxyId) {
-          if (enforcementMoved) {
-            touched.add('auth');
-            if (api.requestable) touched.add('access_control');
-            if (conversionGatingHealthy) {
+        // When required gating has drifted during a conversion, yield to
+        // `convertEnforcementLocked` so the known gating drift always
+        // transitions the API to `repair_required` with an operator alert.
+        if (!skipConversionOwnershipPreflight) {
+          const touched = new Set<ApiGatewayPluginRole>();
+          if (proxyId) {
+            if (enforcementMoved) {
+              for (const role of REFUSED_WHEN_UNRECORDED) touched.add(role);
+            }
+            if (patch.auth_plugin !== undefined && patch.auth_plugin !== api.auth_plugin) {
+              touched.add('auth');
+            }
+            if (patch.requestable !== undefined && patch.requestable !== api.requestable) {
+              touched.add('access_control');
+            }
+            const nextCors = patch.cors === undefined ? api.cors : patch.cors;
+            const nextMethods =
+              patch.allowed_methods === undefined ? api.allowed_methods : patch.allowed_methods;
+            if (
+              (patch.cors !== undefined ||
+                patch.auth_plugin !== undefined ||
+                patch.allowed_methods !== undefined) &&
+              (!isDeepStrictEqual(nextCors, api.cors) ||
+                (nextCors !== null &&
+                  ((patch.auth_plugin ?? api.auth_plugin) !== api.auth_plugin ||
+                    !isDeepStrictEqual(nextMethods, api.allowed_methods))))
+            ) {
               touched.add('cors');
-              if (!api.requestable) touched.add('access_control');
             }
           }
-          if (patch.auth_plugin !== undefined && patch.auth_plugin !== api.auth_plugin) {
-            touched.add('auth');
+          await assertNoUnrecordedFirstClassConflicts(
+            api,
+            plugins,
+            owned,
+            touched,
+            patch.auth_plugin !== undefined && patch.auth_plugin !== api.auth_plugin,
+            proxyId,
+            conversionProxy,
+          );
+          if (conversionProxy) {
+            assertActiveOptionalFirstClassConfigsLive(api, conversionProxy, plugins, owned);
           }
-          if (
-            (!enforcementMoved || conversionGatingHealthy) &&
-            patch.requestable !== undefined &&
-            patch.requestable !== api.requestable
-          ) {
-            touched.add('access_control');
-          }
-          const nextCors = patch.cors === undefined ? api.cors : patch.cors;
-          const nextMethods =
-            patch.allowed_methods === undefined ? api.allowed_methods : patch.allowed_methods;
-          if (
-            (!enforcementMoved || conversionGatingHealthy) &&
-            (patch.cors !== undefined ||
-              patch.auth_plugin !== undefined ||
-              patch.allowed_methods !== undefined) &&
-            (!isDeepStrictEqual(nextCors, api.cors) ||
-              (nextCors !== null &&
-                ((patch.auth_plugin ?? api.auth_plugin) !== api.auth_plugin ||
-                  !isDeepStrictEqual(nextMethods, api.allowed_methods))))
-          ) {
-            touched.add('cors');
-          }
-        }
-        await assertNoUnrecordedFirstClassConflicts(
-          api,
-          plugins,
-          owned,
-          touched,
-          patch.auth_plugin !== undefined && patch.auth_plugin !== api.auth_plugin,
-          proxyId,
-          conversionProxy,
-        );
-        // Optional-role conversion preflight runs only when required gating
-        // (`auth` and `access_control`) matches on Edge; otherwise
-        // `convertEnforcementLocked` detects the gating drift and transitions
-        // the API to `repair_required` with an operator alert.
-        if (conversionProxy && conversionGatingHealthy) {
-          assertActiveOptionalFirstClassConfigsLive(api, conversionProxy, plugins, owned);
         }
         // What `api_gateway_plugins` says once this PATCH lands. Starts from
         // what it says now plus every unrecorded role this reading could
@@ -6851,27 +6848,12 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
     const originalSpec = await store.apiSpecs.findCurrentByApi(api.id);
     if (!originalSpec) throw conflict('This API has no stored specification revision to recover');
     const beforeOwned = await firstClassOwnership(api, beforePlugins);
-    await assertNoUnrecordedFirstClassConflicts(
-      api,
-      beforePlugins,
-      beforeOwned,
-      new Set<ApiGatewayPluginRole>([
-        'auth',
-        ...(api.requestable ? (['access_control'] as const) : []),
-      ]),
-      false,
-      proxyId,
-      before,
-    );
-    if (requiredGatingMatches(api, before, beforeOwned)) {
+    if (!requiredGatingDrifted(api, before, beforeOwned)) {
       await assertNoUnrecordedFirstClassConflicts(
         api,
         beforePlugins,
         beforeOwned,
-        new Set<ApiGatewayPluginRole>([
-          'cors',
-          ...(!api.requestable ? (['access_control'] as const) : []),
-        ]),
+        new Set(REFUSED_WHEN_UNRECORDED),
         false,
         proxyId,
         before,

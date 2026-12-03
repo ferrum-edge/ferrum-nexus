@@ -749,6 +749,39 @@ describe('first-class plugin ownership', () => {
         }),
         'combined conversion + CORS edit with disabled auth + unrecorded CORS',
       );
+
+      // 7. Disabled recorded auth beside a missing required ACL ownership row
+      // (even in a combined conversion + requestable=false PATCH) must still
+      // report the known auth drift via repair_required and alert.
+      const seventh = await publish({ requestable: true });
+      const seventhRecord = await recordOf(seventh.id);
+      assert.ok(seventhRecord.auth);
+      const seventhAuth = stored(seventhRecord.auth);
+      assert.ok(seventhAuth);
+      seventhAuth.enabled = false;
+      const { access_control: _droppedAcl, ...withoutAcl } = seventhRecord;
+      await harness.store.apiGatewayPlugins.replace(seventh.id, withoutAcl);
+      await assertPlainRepairConflict(
+        seventh.id,
+        await patch(seventh.id, { spec_enforcement: 'routes', requestable: false }),
+        'disabled recorded auth + unrecorded required ACL with requestable=false',
+      );
+
+      // 8. Disabled recorded required ACL beside a missing auth ownership row
+      // must also report the known ACL drift via repair_required and alert.
+      const eighth = await publish({ requestable: true });
+      const eighthRecord = await recordOf(eighth.id);
+      assert.ok(eighthRecord.access_control);
+      const eighthAcl = stored(eighthRecord.access_control);
+      assert.ok(eighthAcl);
+      eighthAcl.enabled = false;
+      const { auth: _droppedAuth, ...withoutAuth } = eighthRecord;
+      await harness.store.apiGatewayPlugins.replace(eighth.id, withoutAuth);
+      await assertPlainRepairConflict(
+        eighth.id,
+        await patch(eighth.id, { spec_enforcement: 'routes' }),
+        'disabled recorded ACL + unrecorded auth',
+      );
     });
 
     it('keeps a retained conversion recoverable after a catalog-only PATCH with missing ownership rows', async () => {
