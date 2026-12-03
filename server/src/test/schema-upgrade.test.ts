@@ -1,11 +1,10 @@
 /**
- * Upgrading a Ferrum Nexus v0.6.0 database, on every backend
+ * Forward schema upgrades from the frozen 1.0 baseline, on every backend
  * (docs/operations.md, "Schema and upgrades").
  *
- * Each case builds a database exactly as v0.6.0 left it — the frozen v0.6.0
- * base schema (`fixtures/v0.6.0-schema/`), v0.6.0's two-column ledger holding
- * `000_base_v0_6`, and representative rows in v0.6.0's physical shape — then
- * starts the current code against it:
+ * Each case builds a database at the frozen base schema (`loadBaseSchema` /
+ * `BASE_INDEXES`) with the current ledger table holding `BASE_SCHEMA_ID` and
+ * representative rows, then starts the current code against it:
  *
  * - the shipped build's migrate command applies exactly the shipped
  *   migrations (none in the 1.0 baseline, when it changes nothing at all: no
@@ -47,6 +46,7 @@ import type { DbDriver } from '@ferrum-nexus/shared';
 
 import { loadConfig, type NexusConfig } from '../config/index.js';
 import {
+  BASE_INDEXES,
   MONGO_MIGRATIONS,
   SCHEMA_LOCK_COLLECTION,
   SCHEMA_LOCK_ID,
@@ -58,18 +58,33 @@ import { openSqliteDatabase } from '../db/adapters/sqlite/index.js';
 import { createStore, type MigrationOverrides } from '../db/index.js';
 import { loadShippedMigrations, sqlMigration } from '../db/migrate.js';
 import { MIGRATION_MANIFEST } from '../db/migration-manifest.js';
-import { splitSqlStatements, type SchemaDialect } from '../db/schema.js';
-import { isNexusError } from '../lib/errors.js';
 import {
-  V0_6_0_BASE_INDEXES,
-  V0_6_0_LEDGER_DDL,
-  V0_6_0_LEDGER_ID,
-  v060BaseSql,
-} from './fixtures/v0.6.0-schema/index.js';
+  BASE_SCHEMA_ID,
+  loadBaseSchema,
+  splitSqlStatements,
+  type SchemaDialect,
+} from '../db/schema.js';
+import { isNexusError } from '../lib/errors.js';
+
+const LEDGER_DDL: Readonly<Record<SchemaDialect, string>> = {
+  sqlite:
+    'CREATE TABLE IF NOT EXISTS schema_migrations (' +
+    'id TEXT PRIMARY KEY, applied_at TEXT NOT NULL, checksum TEXT, state TEXT)',
+  pg:
+    'CREATE TABLE IF NOT EXISTS schema_migrations (' +
+    'id TEXT PRIMARY KEY, applied_at TEXT NOT NULL, checksum TEXT, state TEXT)',
+  mysql:
+    'CREATE TABLE IF NOT EXISTS schema_migrations (' +
+    'id VARCHAR(191) NOT NULL, applied_at VARCHAR(32) NOT NULL, ' +
+    'checksum VARCHAR(64) NULL, state VARCHAR(16) NULL, PRIMARY KEY (id)' +
+    ') ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin',
+};
 
 const SECRET = 'schema-upgrade-secret-0123456789abcdef';
 const HYPHENS = /-/g;
 const NEWER = /a newer release upgraded it\. Downgrades are not supported/;
+const MISSING_BASELINE = /does not record the expected baseline/;
+const INCOMPATIBLE_LEDGER = /does not have the required 1\.0 ledger columns/;
 const INTERRUPTED = /That upgrade was interrupted part-way/;
 const FAILED = /^Schema migration \S+ failed: /;
 const BUSY = /holds the \w+ schema migration lock/;
@@ -172,9 +187,9 @@ function brokenOverrides(dialect: 'sqlite' | 'pg'): MigrationOverrides {
   return sqlOverrides(dialect, [...loadShippedMigrations(dialect), broken]);
 }
 
-/* ── Representative v0.6.0 rows ─────────────────────────────────────────── */
+/* ── Representative baseline rows ───────────────────────────────────────── */
 
-/** The rows, as SQL v0.6.0's adapters would have written them. */
+/** The rows, as the SQL adapters write them. */
 function seedStatements(dialect: SchemaDialect): string[] {
   const key = dialect === 'mysql' ? '`key`' : '"key"';
   const user = (id: string, email: string, role: string, verified: number): string =>
@@ -196,7 +211,7 @@ function seedStatements(dialect: SchemaDialect): string[] {
   ];
 }
 
-/** The same rows, as v0.6.0's MongoDB adapter would have written them. */
+/** The same rows, as the MongoDB adapter writes them. */
 function seedDocuments(): Record<string, Document[]> {
   const user = (id: string, email: string, role: string, verified: boolean): Document => ({
     _id: id,
@@ -279,9 +294,9 @@ function seedDocuments(): Record<string, Document[]> {
   };
 }
 
-/* ── Targets: one v0.6.0 database per case ──────────────────────────────── */
+/* ── Targets: one baseline database per case ────────────────────────────── */
 
-/** One ledger row as read back, `checksum` and `state` absent from a v0.6.0 ledger. */
+/** One ledger row as read back (`checksum` and `state` are null for the baseline). */
 interface LedgerRow {
   id: string;
   checksum: string | null;
@@ -289,7 +304,72 @@ interface LedgerRow {
   applied_at: string;
 }
 
-interface V060Database {
+type LedgerColumn = 'id' | 'applied_at' | 'checksum' | 'state';
+
+function ledgerTableDdl(dialect: SchemaDialect, columns: readonly LedgerColumn[]): string {
+  const pk = columns.includes('id') ? 'id' : columns[0]!;
+  if (dialect === 'mysql') {
+    const defs: Record<LedgerColumn, string> = {
+      id: 'id VARCHAR(191) NOT NULL',
+      applied_at: 'applied_at VARCHAR(32) NOT NULL',
+      checksum: 'checksum VARCHAR(64) NULL',
+      state: 'state VARCHAR(16) NULL',
+    };
+    return (
+      `CREATE TABLE schema_migrations (${columns.map((c) => defs[c]).join(', ')}, PRIMARY KEY (${pk})) ` +
+      'ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin'
+    );
+  }
+  const defs: Record<LedgerColumn, string> = {
+    id: pk === 'id' ? 'id TEXT PRIMARY KEY' : 'id TEXT NOT NULL',
+    applied_at: pk === 'applied_at' ? 'applied_at TEXT PRIMARY KEY' : 'applied_at TEXT NOT NULL',
+    checksum: 'checksum TEXT',
+    state: 'state TEXT',
+  };
+  return `CREATE TABLE schema_migrations (${columns.map((c) => defs[c]).join(', ')})`;
+}
+
+function ledgerSeedSql(
+  dialect: SchemaDialect,
+  columns: readonly LedgerColumn[],
+): { sql: string; params: (string | null)[] } {
+  const values: Record<LedgerColumn, string | null> = {
+    id: BASE_SCHEMA_ID,
+    applied_at: THEN,
+    checksum: null,
+    state: null,
+  };
+  const placeholders = columns.map((_, index) => (dialect === 'pg' ? `$${index + 1}` : '?'));
+  return {
+    sql: `INSERT INTO schema_migrations (${columns.join(', ')}) VALUES (${placeholders.join(', ')})`,
+    params: columns.map((c) => values[c]),
+  };
+}
+
+function plainRows(rows: readonly Record<string, unknown>[]): Record<string, unknown>[] {
+  return rows
+    .map((row) => ({ ...row }))
+    .sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)));
+}
+
+interface SeededSnapshot {
+  users: Record<string, unknown>[];
+  apis: Record<string, unknown>[];
+  grants: Record<string, unknown>[];
+  settings: Record<string, unknown>[];
+}
+
+function sqlSeededQueries(dialect: SchemaDialect): Record<keyof SeededSnapshot, string> {
+  const key = dialect === 'mysql' ? '`key`' : '"key"';
+  return {
+    users: 'SELECT * FROM users ORDER BY id',
+    apis: 'SELECT * FROM apis ORDER BY id',
+    grants: 'SELECT * FROM grants ORDER BY id',
+    settings: `SELECT * FROM app_settings ORDER BY ${key}`,
+  };
+}
+
+interface BaselineDatabase {
   config: NexusConfig;
   /** The migration ids the shipped build of this backend applies. */
   shipped: string[];
@@ -302,18 +382,31 @@ interface V060Database {
   /** MongoDB: run `work` against the database, for the MongoDB-only cases. */
   withMongo?: <T>(work: (db: Db) => Promise<T>) => Promise<T>;
   ledger: () => Promise<LedgerRow[]>;
+  /** Raw ledger rows without assuming any particular column (e.g. `id`) exists. */
+  rawLedger: () => Promise<Record<string, unknown>[]>;
+  /** Seeded application rows across users, apis, grants and app_settings. */
+  seededRows: () => Promise<SeededSnapshot>;
   /** The ledger's columns (SQL), or `null` for MongoDB's schemaless documents. */
   ledgerColumns: () => Promise<string[] | null>;
   /** Whether the probe's index exists. */
   probeIndexed: () => Promise<boolean>;
   /** Every table or collection, column and index: what a no-op must leave alone. */
   schemaObjects: () => Promise<string[]>;
+  /** Replace ledger rows with ids lacking `BASE_SCHEMA_ID`, for missing-baseline refusal tests. */
+  replaceLedgerWithForeign: (ids: readonly string[]) => Promise<void>;
+  /**
+   * SQL backends: replace `schema_migrations` with a ledger containing only `columns`
+   * (optionally seeding a baseline row or dropping all other tables first).
+   */
+  replaceLedgerWithColumns?: (
+    columns: readonly LedgerColumn[],
+    options?: { populate?: boolean; dropOtherTables?: boolean },
+  ) => Promise<void>;
   /** Hold the migration lock as another migrator would; returns its release. */
   holdLock?: () => Promise<() => Promise<void>>;
   /**
    * SQLite and PostgreSQL: run a SQL script against the database, and reduce
-   * it to what v0.6.0 left when it stopped before its first commit (its
-   * empty, two-column ledger and nothing else).
+   * it to an empty ledger alone (what an aborted first start leaves behind).
    */
   exec?: (sql: string) => Promise<void>;
   resetToEmptyLedger?: () => Promise<void>;
@@ -350,15 +443,15 @@ function ledgerRow(row: Record<string, unknown>): LedgerRow {
   };
 }
 
-async function v060Sqlite(): Promise<V060Database> {
+async function baselineSqlite(): Promise<BaselineDatabase> {
   const dir = mkdtempSync(join(tmpdir(), 'nexus-upgrade-'));
   const path = join(dir, 'nexus.sqlite');
   const db = openSqliteDatabase(path);
   try {
-    db.exec(v060BaseSql('sqlite'));
-    db.exec(V0_6_0_LEDGER_DDL.sqlite);
+    db.exec(loadBaseSchema('sqlite').sql);
+    db.exec(LEDGER_DDL.sqlite);
     db.prepare('INSERT INTO schema_migrations (id, applied_at) VALUES (?, ?)').run(
-      V0_6_0_LEDGER_ID,
+      BASE_SCHEMA_ID,
       THEN,
     );
     for (const statement of seedStatements('sqlite')) db.exec(statement);
@@ -408,6 +501,22 @@ async function v060Sqlite(): Promise<V060Database> {
           .all()
           .map((row) => ledgerRow(row as Record<string, unknown>)),
       ),
+    rawLedger: async () =>
+      read((reader) =>
+        plainRows(
+          reader.prepare('SELECT * FROM schema_migrations').all() as Record<string, unknown>[],
+        ),
+      ),
+    seededRows: async () =>
+      read((reader) => {
+        const queries = sqlSeededQueries('sqlite');
+        return {
+          users: plainRows(reader.prepare(queries.users).all() as Record<string, unknown>[]),
+          apis: plainRows(reader.prepare(queries.apis).all() as Record<string, unknown>[]),
+          grants: plainRows(reader.prepare(queries.grants).all() as Record<string, unknown>[]),
+          settings: plainRows(reader.prepare(queries.settings).all() as Record<string, unknown>[]),
+        };
+      }),
     ledgerColumns: async () => columns(),
     probeIndexed: async () =>
       read(
@@ -451,7 +560,43 @@ async function v060Sqlite(): Promise<V060Database> {
           .all()
           .map((row) => String((row as { name: unknown }).name));
         for (const name of names) writer.exec(`DROP TABLE "${name}"`);
-        writer.exec(V0_6_0_LEDGER_DDL.sqlite);
+        writer.exec(LEDGER_DDL.sqlite);
+      } finally {
+        writer.close();
+      }
+    },
+    replaceLedgerWithForeign: async (ids) => {
+      const writer = openSqliteDatabase(path);
+      try {
+        writer.exec('DELETE FROM schema_migrations');
+        const insert = writer.prepare(
+          'INSERT INTO schema_migrations (id, applied_at) VALUES (?, ?)',
+        );
+        for (const id of ids) insert.run(id, THEN);
+      } finally {
+        writer.close();
+      }
+    },
+    replaceLedgerWithColumns: async (columns, options = {}) => {
+      const writer = openSqliteDatabase(path);
+      try {
+        if (options.dropOtherTables) {
+          writer.pragma('foreign_keys = OFF');
+          const names = writer
+            .prepare(
+              "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
+            )
+            .all()
+            .map((row) => String((row as { name: unknown }).name));
+          for (const name of names) writer.exec(`DROP TABLE "${name}"`);
+        } else {
+          writer.exec('DROP TABLE schema_migrations');
+        }
+        writer.exec(ledgerTableDdl('sqlite', columns));
+        if (options.populate !== false) {
+          const seed = ledgerSeedSql('sqlite', columns);
+          writer.prepare(seed.sql).run(...seed.params);
+        }
       } finally {
         writer.close();
       }
@@ -460,7 +605,7 @@ async function v060Sqlite(): Promise<V060Database> {
   };
 }
 
-async function v060Postgres(adminUrl: string): Promise<V060Database> {
+async function baselinePostgres(adminUrl: string): Promise<BaselineDatabase> {
   const database = throwawayDbName();
   const admin = new pg.Client({ connectionString: adminUrl });
   await admin.connect();
@@ -479,10 +624,12 @@ async function v060Postgres(adminUrl: string): Promise<V060Database> {
   const client = new pg.Client({ connectionString: url });
   await client.connect();
   try {
-    for (const statement of splitSqlStatements(v060BaseSql('pg'))) await client.query(statement);
-    await client.query(V0_6_0_LEDGER_DDL.pg);
+    for (const statement of splitSqlStatements(loadBaseSchema('pg').sql)) {
+      await client.query(statement);
+    }
+    await client.query(LEDGER_DDL.pg);
     await client.query('INSERT INTO schema_migrations (id, applied_at) VALUES ($1, $2)', [
-      V0_6_0_LEDGER_ID,
+      BASE_SCHEMA_ID,
       THEN,
     ]);
     for (const statement of seedStatements('pg')) await client.query(statement);
@@ -506,6 +653,16 @@ async function v060Postgres(adminUrl: string): Promise<V060Database> {
         )
       ).length === 1,
     ledger: async () => (await query('SELECT * FROM schema_migrations ORDER BY id')).map(ledgerRow),
+    rawLedger: async () => plainRows(await query('SELECT * FROM schema_migrations')),
+    seededRows: async () => {
+      const queries = sqlSeededQueries('pg');
+      return {
+        users: plainRows(await query(queries.users)),
+        apis: plainRows(await query(queries.apis)),
+        grants: plainRows(await query(queries.grants)),
+        settings: plainRows(await query(queries.settings)),
+      };
+    },
     ledgerColumns: async () =>
       (
         await query(
@@ -547,7 +704,26 @@ async function v060Postgres(adminUrl: string): Promise<V060Database> {
     resetToEmptyLedger: async () => {
       await query('DROP SCHEMA public CASCADE');
       await query('CREATE SCHEMA public');
-      await query(V0_6_0_LEDGER_DDL.pg);
+      await query(LEDGER_DDL.pg);
+    },
+    replaceLedgerWithForeign: async (ids) => {
+      await query('DELETE FROM schema_migrations');
+      for (const id of ids) {
+        await query('INSERT INTO schema_migrations (id, applied_at) VALUES ($1, $2)', [id, THEN]);
+      }
+    },
+    replaceLedgerWithColumns: async (columns, options = {}) => {
+      if (options.dropOtherTables) {
+        await query('DROP SCHEMA public CASCADE');
+        await query('CREATE SCHEMA public');
+      } else {
+        await query('DROP TABLE schema_migrations');
+      }
+      await query(ledgerTableDdl('pg', columns));
+      if (options.populate !== false) {
+        const seed = ledgerSeedSql('pg', columns);
+        await query(seed.sql, seed.params);
+      }
     },
     drop: async () => {
       const cleaner = new pg.Client({ connectionString: adminUrl });
@@ -558,7 +734,7 @@ async function v060Postgres(adminUrl: string): Promise<V060Database> {
   };
 }
 
-async function v060Mysql(adminUrl: string): Promise<V060Database> {
+async function baselineMysql(adminUrl: string): Promise<BaselineDatabase> {
   const database = throwawayDbName();
   const admin = await mysql.createConnection(adminUrl);
   await admin.query(`CREATE DATABASE \`${database}\``);
@@ -575,12 +751,12 @@ async function v060Mysql(adminUrl: string): Promise<V060Database> {
   };
   const connection = await mysql.createConnection(url);
   try {
-    for (const statement of splitSqlStatements(v060BaseSql('mysql'))) {
+    for (const statement of splitSqlStatements(loadBaseSchema('mysql').sql)) {
       await connection.query(statement);
     }
-    await connection.query(V0_6_0_LEDGER_DDL.mysql);
+    await connection.query(LEDGER_DDL.mysql);
     await connection.execute('INSERT INTO schema_migrations (id, applied_at) VALUES (?, ?)', [
-      V0_6_0_LEDGER_ID,
+      BASE_SCHEMA_ID,
       THEN,
     ]);
     for (const statement of seedStatements('mysql')) await connection.query(statement);
@@ -597,6 +773,16 @@ async function v060Mysql(adminUrl: string): Promise<V060Database> {
         ?.upgrade_probe_note,
     expectedProbeNote: null,
     ledger: async () => (await query('SELECT * FROM schema_migrations ORDER BY id')).map(ledgerRow),
+    rawLedger: async () => plainRows(await query('SELECT * FROM schema_migrations')),
+    seededRows: async () => {
+      const queries = sqlSeededQueries('mysql');
+      return {
+        users: plainRows(await query(queries.users)),
+        apis: plainRows(await query(queries.apis)),
+        grants: plainRows(await query(queries.grants)),
+        settings: plainRows(await query(queries.settings)),
+      };
+    },
     ledgerColumns: async () =>
       (
         await query(
@@ -632,6 +818,37 @@ async function v060Mysql(adminUrl: string): Promise<V060Database> {
         await holder.end();
       };
     },
+    replaceLedgerWithForeign: async (ids) => {
+      await query('DELETE FROM schema_migrations');
+      for (const id of ids) {
+        await query('INSERT INTO schema_migrations (id, applied_at) VALUES (?, ?)', [id, THEN]);
+      }
+    },
+    replaceLedgerWithColumns: async (columns, options = {}) => {
+      const conn = await mysql.createConnection(url);
+      try {
+        if (options.dropOtherTables) {
+          await conn.query('SET FOREIGN_KEY_CHECKS = 0');
+          const [tables] = await conn.query<mysql.RowDataPacket[]>(
+            'SELECT TABLE_NAME AS name FROM information_schema.TABLES ' +
+              'WHERE TABLE_SCHEMA = DATABASE()',
+          );
+          for (const row of tables) {
+            await conn.query(`DROP TABLE \`${String(row.name)}\``);
+          }
+          await conn.query('SET FOREIGN_KEY_CHECKS = 1');
+        } else {
+          await conn.query('DROP TABLE schema_migrations');
+        }
+        await conn.query(ledgerTableDdl('mysql', columns));
+        if (options.populate !== false) {
+          const seed = ledgerSeedSql('mysql', columns);
+          await conn.execute(seed.sql, seed.params);
+        }
+      } finally {
+        await conn.end();
+      }
+    },
     drop: async () => {
       const cleaner = await mysql.createConnection(adminUrl);
       await cleaner.query(`DROP DATABASE IF EXISTS \`${database}\``);
@@ -640,7 +857,7 @@ async function v060Mysql(adminUrl: string): Promise<V060Database> {
   };
 }
 
-async function v060Mongo(baseUrl: string): Promise<V060Database> {
+async function baselineMongo(baseUrl: string): Promise<BaselineDatabase> {
   const database = throwawayDbName();
   const url = withDatabase(baseUrl, database);
   const withDb = async <T>(work: (db: Db) => Promise<T>): Promise<T> => {
@@ -653,7 +870,7 @@ async function v060Mongo(baseUrl: string): Promise<V060Database> {
     }
   };
   await withDb(async (db) => {
-    for (const index of V0_6_0_BASE_INDEXES) {
+    for (const index of BASE_INDEXES) {
       await db.collection(index.collection).createIndex(index.key, {
         name: index.name,
         ...(index.unique === true ? { unique: true } : {}),
@@ -664,7 +881,7 @@ async function v060Mongo(baseUrl: string): Promise<V060Database> {
     }
     await db
       .collection('schema_migrations')
-      .insertOne({ _id: V0_6_0_LEDGER_ID, applied_at: THEN } as Document);
+      .insertOne({ _id: BASE_SCHEMA_ID, applied_at: THEN } as Document);
     for (const [collection, docs] of Object.entries(seedDocuments())) {
       await db.collection(collection).insertMany(docs);
     }
@@ -687,6 +904,42 @@ async function v060Mongo(baseUrl: string): Promise<V060Database> {
           ledgerRow(doc as Record<string, unknown>),
         ),
       ),
+    rawLedger: () =>
+      withDb(async (db) =>
+        plainRows(
+          (await db.collection('schema_migrations').find({}).toArray()) as Record<
+            string,
+            unknown
+          >[],
+        ),
+      ),
+    seededRows: () =>
+      withDb(async (db) => ({
+        users: plainRows(
+          (await db.collection('users').find({}).sort({ _id: 1 }).toArray()) as Record<
+            string,
+            unknown
+          >[],
+        ),
+        apis: plainRows(
+          (await db.collection('apis').find({}).sort({ _id: 1 }).toArray()) as Record<
+            string,
+            unknown
+          >[],
+        ),
+        grants: plainRows(
+          (await db.collection('grants').find({}).sort({ _id: 1 }).toArray()) as Record<
+            string,
+            unknown
+          >[],
+        ),
+        settings: plainRows(
+          (await db.collection('app_settings').find({}).sort({ _id: 1 }).toArray()) as Record<
+            string,
+            unknown
+          >[],
+        ),
+      })),
     ledgerColumns: async () => null,
     probeIndexed: () =>
       withDb(async (db) =>
@@ -721,6 +974,14 @@ async function v060Mongo(baseUrl: string): Promise<V060Database> {
             .then(() => undefined),
         );
     },
+    replaceLedgerWithForeign: async (ids) => {
+      await withDb(async (db) => {
+        await db.collection('schema_migrations').deleteMany({});
+        await db
+          .collection('schema_migrations')
+          .insertMany(ids.map((id) => ({ _id: id, applied_at: THEN }) as Document));
+      });
+    },
     drop: () => withDb((db) => db.dropDatabase().then(() => undefined)),
   };
 }
@@ -729,7 +990,7 @@ async function v060Mongo(baseUrl: string): Promise<V060Database> {
 
 /** Open the store, hand it to `work`, and always close it. */
 async function withStore<T>(
-  target: V060Database,
+  target: BaselineDatabase,
   overrides: MigrationOverrides | undefined,
   work: (store: ReturnType<typeof createStore>) => Promise<T>,
 ): Promise<T> {
@@ -744,7 +1005,7 @@ async function withStore<T>(
 
 /** Assert that `migrate()` refuses the database as one a newer release changed. */
 async function assertRefusedAsNewer(
-  target: V060Database,
+  target: BaselineDatabase,
   overrides: MigrationOverrides | undefined,
   extra?: RegExp,
 ): Promise<void> {
@@ -763,18 +1024,18 @@ function registerUpgrade(
   label: string,
   url: string | undefined,
   variable: string | null,
-  build: (url: string) => Promise<V060Database>,
+  build: (url: string) => Promise<BaselineDatabase>,
 ): void {
-  describe(`upgrade from v0.6.0 — ${label}`, () => {
+  describe(`forward schema upgrade — ${label}`, () => {
     if (variable !== null && (url === undefined || url.trim() === '')) {
       it(`skipped — set ${variable} to run against a real ${label} server`, {
         skip: `${variable} is not set`,
       });
       return;
     }
-    const open = (): Promise<V060Database> => build(url ?? '');
+    const open = (): Promise<BaselineDatabase> => build(url ?? '');
 
-    it('opens a v0.6.0 database, applies only the shipped migrations, and serves its rows', async () => {
+    it('opens a baseline database, applies only the shipped migrations, and serves its rows', async () => {
       const target = await open();
       try {
         const before = await target.ledger();
@@ -785,7 +1046,7 @@ function registerUpgrade(
           const ledger = await target.ledger();
           assert.deepEqual(
             ledger.map((row) => row.id),
-            [V0_6_0_LEDGER_ID, ...target.shipped],
+            [BASE_SCHEMA_ID, ...target.shipped],
           );
           if (target.shipped.length === 0) {
             // Nothing to apply: nothing is written, not to the ledger, its
@@ -799,7 +1060,7 @@ function registerUpgrade(
           assert.equal(admin?.role, 'super_admin');
           assert.equal(admin?.email_verified, true);
           assert.equal(await store.users.countActiveSuperAdmins(), 1);
-          // The case-insensitive unique email index v0.6.0 built still answers.
+          // The case-insensitive unique email index still answers.
           assert.equal((await store.users.findByEmail('PROVIDER@example.test'))?.id, 'u-provider');
           const api = await store.apis.findBySlug('WEATHER');
           assert.equal(api?.id, 'api-1');
@@ -837,10 +1098,10 @@ function registerUpgrade(
         const after = await target.ledger();
         assert.deepEqual(
           after.map((row) => row.id),
-          [V0_6_0_LEDGER_ID, ...target.shipped, PROBE_ID],
+          [BASE_SCHEMA_ID, ...target.shipped, PROBE_ID],
         );
         const probe = after.at(-1);
-        assert.equal(after[0]?.checksum, null, 'the baseline row keeps its v0.6.0 shape');
+        assert.equal(after[0]?.checksum, null, 'the baseline row keeps a null checksum');
         assert.ok(probe?.checksum?.length === 64, 'the migration is recorded with its checksum');
         assert.equal(probe?.state, 'applied');
         assert.ok(!Number.isNaN(Date.parse(probe?.applied_at ?? '')), 'and when it applied');
@@ -913,8 +1174,109 @@ function registerUpgrade(
       }
     });
 
+    it('refuses a ledger that lacks the expected baseline, changing nothing', async () => {
+      const target = await open();
+      try {
+        const foreign = ['foreign_001', 'foreign_002'];
+        await target.replaceLedgerWithForeign(foreign);
+        const beforeLedger = await target.rawLedger();
+        const beforeObjects = await target.schemaObjects();
+        const beforeData = await target.seededRows();
+        assert.equal(beforeData.users.length, 3);
+        for (const mode of ['migrate', 'startup'] as const) {
+          await withStore(target, target.overrides, async (store) => {
+            await assert.rejects(store.migrate({ mode }), (error: unknown) => {
+              assert.ok(isNexusError(error), String(error));
+              assert.equal(error.code, 'INTERNAL');
+              assert.match(error.message, MISSING_BASELINE);
+              assert.ok(error.message.includes(BASE_SCHEMA_ID), error.message);
+              assert.ok(error.message.includes('foreign_001'), error.message);
+              return true;
+            });
+          });
+          assert.deepEqual(await target.rawLedger(), beforeLedger, mode);
+          assert.deepEqual(await target.schemaObjects(), beforeObjects, mode);
+          assert.deepEqual(await target.seededRows(), beforeData, mode);
+        }
+      } finally {
+        await target.drop();
+      }
+    });
+
+    if (label !== 'mongodb') {
+      it('refuses SQL ledgers missing any required column unchanged in both migrate and startup modes', async () => {
+        const cases: {
+          name: string;
+          columns: readonly LedgerColumn[];
+          populate?: boolean;
+          dropOtherTables?: boolean;
+        }[] = [
+          { name: 'legacy two-column (id, applied_at)', columns: ['id', 'applied_at'] },
+          { name: 'missing applied_at (populated)', columns: ['id', 'checksum', 'state'] },
+          { name: 'missing checksum', columns: ['id', 'applied_at', 'state'] },
+          { name: 'missing state', columns: ['id', 'applied_at', 'checksum'] },
+          { name: 'missing id', columns: ['applied_at', 'checksum', 'state'] },
+          {
+            name: 'missing applied_at (empty database)',
+            columns: ['id', 'checksum', 'state'],
+            populate: false,
+            dropOtherTables: true,
+          },
+        ];
+        const target = await open();
+        try {
+          for (const testCase of cases) {
+            await target.replaceLedgerWithColumns!(testCase.columns, {
+              populate: testCase.populate,
+              dropOtherTables: testCase.dropOtherTables,
+            });
+            const beforeLedger = await target.rawLedger();
+            const beforeColumns = await target.ledgerColumns();
+            const beforeObjects = await target.schemaObjects();
+            const beforeData = testCase.dropOtherTables ? null : await target.seededRows();
+            if (beforeData !== null) assert.equal(beforeData.users.length, 3, testCase.name);
+            assert.deepEqual(beforeColumns, [...testCase.columns], testCase.name);
+            for (const mode of ['migrate', 'startup'] as const) {
+              await withStore(target, target.overrides, async (store) => {
+                await assert.rejects(store.migrate({ mode }), (error: unknown) => {
+                  assert.ok(isNexusError(error), `${testCase.name} (${mode}): ${String(error)}`);
+                  assert.equal(error.code, 'INTERNAL', `${testCase.name} (${mode})`);
+                  assert.match(error.message, INCOMPATIBLE_LEDGER, `${testCase.name} (${mode})`);
+                  return true;
+                });
+              });
+              assert.deepEqual(
+                await target.rawLedger(),
+                beforeLedger,
+                `${testCase.name} (${mode})`,
+              );
+              assert.deepEqual(
+                await target.ledgerColumns(),
+                beforeColumns,
+                `${testCase.name} (${mode})`,
+              );
+              assert.deepEqual(
+                await target.schemaObjects(),
+                beforeObjects,
+                `${testCase.name} (${mode})`,
+              );
+              if (beforeData !== null) {
+                assert.deepEqual(
+                  await target.seededRows(),
+                  beforeData,
+                  `${testCase.name} (${mode})`,
+                );
+              }
+            }
+          }
+        } finally {
+          await target.drop();
+        }
+      });
+    }
+
     if (label === 'sqlite' || label === 'postgres') {
-      it('initialises from an empty v0.6.0 ledger, but not beside existing tables', async () => {
+      it('initialises from an empty ledger, but not beside existing tables', async () => {
         const target = await open();
         try {
           // A ledger with no rows next to the tables the schema would create.
@@ -923,12 +1285,12 @@ function registerUpgrade(
             await assert.rejects(store.migrate({ mode: 'startup' }), withMessage(NOT_EMPTY));
           });
           assert.deepEqual(await target.ledger(), []);
-          // What v0.6.0 leaves if it stops before its first commit: the empty ledger alone.
+          // What an aborted first start leaves behind: the empty ledger alone.
           await target.resetToEmptyLedger!();
           await withStore(target, target.overrides, (store) => store.migrate({ mode: 'startup' }));
           assert.deepEqual(
             (await target.ledger()).map((row) => row.id),
-            [V0_6_0_LEDGER_ID, ...target.shipped, PROBE_ID],
+            [BASE_SCHEMA_ID, ...target.shipped, PROBE_ID],
           );
           assert.ok(await target.probeIndexed());
         } finally {
@@ -961,7 +1323,7 @@ function registerUpgrade(
 }
 
 /** MongoDB: interrupted steps and a lock a crashed migrator left behind. */
-function registerMongoCases(open: () => Promise<V060Database>): void {
+function registerMongoCases(open: () => Promise<BaselineDatabase>): void {
   it('records an interrupted step in progress, refuses other builds, and resumes it', async () => {
     const target = await open();
     const mongo = target.withMongo!;
@@ -1028,19 +1390,19 @@ function registerMongoCases(open: () => Promise<V060Database>): void {
 }
 
 if (process.env.NEXUS_TEST_SKIP_SQLITE === 'true') {
-  describe('upgrade from v0.6.0 — sqlite', () => {
+  describe('forward schema upgrade — sqlite', () => {
     it('skipped — NEXUS_TEST_SKIP_SQLITE=true; `npm test` runs it', {
       skip: 'NEXUS_TEST_SKIP_SQLITE is true',
     });
   });
 } else {
-  registerUpgrade('sqlite', '', null, () => v060Sqlite());
+  registerUpgrade('sqlite', '', null, () => baselineSqlite());
 }
 registerUpgrade(
   'postgres',
   process.env.NEXUS_TEST_POSTGRES_URL,
   'NEXUS_TEST_POSTGRES_URL',
-  v060Postgres,
+  baselinePostgres,
 );
-registerUpgrade('mysql', process.env.NEXUS_TEST_MYSQL_URL, 'NEXUS_TEST_MYSQL_URL', v060Mysql);
-registerUpgrade('mongodb', process.env.NEXUS_TEST_MONGO_URL, 'NEXUS_TEST_MONGO_URL', v060Mongo);
+registerUpgrade('mysql', process.env.NEXUS_TEST_MYSQL_URL, 'NEXUS_TEST_MYSQL_URL', baselineMysql);
+registerUpgrade('mongodb', process.env.NEXUS_TEST_MONGO_URL, 'NEXUS_TEST_MONGO_URL', baselineMongo);

@@ -292,25 +292,23 @@ See [`operations.md`](operations.md#mongodb).
 ### 4.5 The frozen baseline and forward migrations
 
 Each backend has one base schema (`db/schema/base.sql`, `base.pg.sql`,
-`base.mysql.sql`, and `BASE_INDEXES` in the MongoDB adapter). It is the 1.0
-baseline, unchanged since `v0.6.0`, and it is frozen: `db/frozen-baseline.test.ts`
-pins each artifact's SHA-256. From 1.0.0 onward every schema change is a
-numbered forward migration: `db/migrations/NNN_description.sql`, `.pg.sql` and
-`.mysql.sql`, plus a `MONGO_MIGRATIONS` step of the same id. The baseline ships
-none.
+`base.mysql.sql`, and `BASE_INDEXES` in the MongoDB adapter). It is the frozen
+1.0 baseline: `db/frozen-baseline.test.ts` pins each artifact's SHA-256. From
+1.0.0 onward every schema change is a numbered forward migration:
+`db/migrations/NNN_description.sql`, `.pg.sql` and `.mysql.sql`, plus a
+`MONGO_MIGRATIONS` step of the same id. The baseline ships none.
 
-`db/migrate.ts` owns the rules every adapter applies at `migrate()`, in the
-shape of the pre-0.6 runner: adapters supply `ensureLedger`, `listRecorded`,
-`createBaseSchema`, `prepareLedger` and `applyMigration`, and optionally
-`createFresh`, `acquireLock`, `lockHeld` and `beginMigration`. The `schema_migrations`
-ledger records the baseline's id, `BASE_SCHEMA_ID` (`000_base_v0_6`, kept from
-`v0.6.0` so 1.0 opens a `v0.6.0` database), then one row per applied migration
-with its checksum and time.
+`db/migrate.ts` owns the rules every adapter applies at `migrate()`: adapters
+supply `ensureLedger`, `listRecorded`, `createBaseSchema` and `applyMigration`,
+and optionally `createFresh`, `acquireLock`, `lockHeld` and `beginMigration`.
+The `schema_migrations` ledger records the baseline's id, `BASE_SCHEMA_ID`
+(`000_base_v0_6`), then one row per applied migration with its checksum and
+time.
 
 - An empty ledger means a new database: the adapter creates the baseline and
   records its id, then applies every migration.
-- A ledger without the baseline id (a pre-0.6 migration chain, or another
-  schema) is refused: there is no upgrade path from before `v0.6.0`.
+- A ledger without the baseline id (an incompatible schema, or another
+  application's database) is refused without changing anything.
 - A recorded id the build does not know (a newer release migrated the
   database), a recorded checksum that differs from the build's, or a gap in
   the order is refused. Downgrades are not supported.
@@ -580,31 +578,25 @@ is not the portal's to rewrite:
 - a recorded id no longer on the proxy means an operator removed it; the next
   change creates a fresh config rather than adopting another of that name.
 
-**An API with no ownership rows** (one published before
-`002_api_gateway_plugins`; `v0.6.0` refuses databases that old, so a database
-created at the base schema has none for that reason) has its configs
-recognised role by role, conservatively. A config counts as the
-portal's only if the API uses that role and the config still holds what the
-portal wrote (the empty auth config, its ACL group, its quota, its CORS
-origins). An auth config with settings of its own is never adopted or deleted.
-The outcomes:
+**When ownership rows are absent.** Normal publishing records all four roles,
+so every API on the 1.0 baseline carries ownership rows; if an API ever lacks a
+row (for example after partial recovery or manual database repair), Nexus never
+guesses ownership from plugin settings and requires a recorded config id before
+replacing or deleting any config:
 
-| Situation                                                    | Result                                                                                         |
-| ------------------------------------------------------------ | ---------------------------------------------------------------------------------------------- |
-| One matching config                                          | Adopted and recorded on the first successful change.                                           |
-| Role not used by the API                                     | Recorded as owning nothing (`NULL`).                                                           |
-| Two candidates, or an unmatched auth/`access_control`/`cors` | Ambiguous or unrecognised. A `PATCH` touching that role gets `409 CONFLICT` naming the plugin. |
-| Unmatched `rate_limiting`                                    | Left to the operator; the portal creates its own beside it.                                    |
+| Situation                                           | Result                                                                                                                                                                                                                                                                                                                                                                           |
+| --------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| No same-name config live                            | Settled as owning nothing (`NULL`) on the first successful change.                                                                                                                                                                                                                                                                                                               |
+| Existing `auth`, `access_control`, or `cors` config | Left unrecorded. A `PATCH` touching that role gets `409 CONFLICT` naming the plugin and ids.                                                                                                                                                                                                                                                                                     |
+| Existing `rate_limit` config                        | Left to the operator; the portal records `NULL` and creates its own limiter beside it on change (a `spec_enforcement` conversion refuses with `409 CONFLICT` until an active `rate_limit` has a live, enabled recorded portal config — re-enable a disabled config in Edge, change the quota in a separate `PATCH`, clear and re-set it, or restore the ownership record first). |
 
-The operator resolves a `409` by removing the config or bringing it back in
-line (for auth, the empty default config). Configs left beside the portal's are
-listed on the audit row under `unowned_same_name_configs`. An auth swap that
-leaves an outgoing auth config attached lists it under
-`outgoing_auth_configs_remaining` and records
-`existing_credentials_invalidated: false`, rather than claiming the old
+The operator resolves a `409` by removing the unrecorded config or restoring
+the ownership record. Configs left beside the portal's are listed on the audit
+row under `unowned_same_name_configs`. An auth swap that leaves an outgoing
+auth config attached lists it under `outgoing_auth_configs_remaining` and
+records `existing_credentials_invalidated: false`, rather than claiming the old
 credentials stopped working. Once a role is recorded, the record alone governs
-it. Schema notes:
-[`operations.md`](operations.md#schema-and-upgrades).
+it. Schema notes: [`operations.md`](operations.md#schema-and-upgrades).
 
 ### 5.4 One consumer per identity per namespace
 

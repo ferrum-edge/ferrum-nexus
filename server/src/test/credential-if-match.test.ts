@@ -12,11 +12,10 @@
  * So a `keyauth` or `jwt` delete is decided from a credential-complete read
  * that locates the target by its material, and carries that read's consumer
  * `ETag` as `If-Match`. Edge v0.9.21 (ferrum-edge#7393) refuses a changed
- * consumer with `412`. An older Edge refuses the header itself with `400`;
- * Nexus treats that as a definite non-write naming the release it requires
- * and never sends the delete without the tag. A refusal is never resent; the
- * row follows what a fresh read shows, and a retry locates the entry afresh.
- * `credential-interleaving.test.ts` explores every interleaving.
+ * consumer with `412`. Nexus never sends the delete without the tag and never
+ * resends a refusal; the row follows what a fresh read shows, and a retry
+ * locates the entry afresh. `credential-interleaving.test.ts` explores every
+ * interleaving.
  *
  * Secrets are compared by label, never printed.
  */
@@ -52,7 +51,6 @@ describe('credential deletes conditioned on the consumer tag', () => {
   afterEach(() => {
     restore?.();
     restore = null;
-    harness.edge.setCredentialIfMatch('evaluate');
     harness.edge.setConsumerTagIssued(true);
     harness.edge.clearInjections();
   });
@@ -193,32 +191,6 @@ describe('credential deletes conditioned on the consumer tag', () => {
     const deletes = credentialDeletes(consumerId);
     assert.ok(deletes.length > 0);
     assert.ok(deletes.every((call) => call.ifMatch !== undefined));
-  });
-
-  it('an Edge older than v0.9.21 deletes nothing and keeps the credential', async () => {
-    // Edge v0.9.20 and earlier refuse `If-Match` on credential routes from
-    // their router, before acting (ferrum-edge#7393).
-    harness.edge.setCredentialIfMatch('unsupported');
-    const user = await client();
-    const first = await issue(user);
-    const second = await issue(user);
-    const consumerId = first.credential.ferrum_consumer_id;
-
-    const refused = await revoke(user, first.credential.id);
-    assert.equal(refused.statusCode, 502, refused.body);
-    const error = errorOf(refused.body);
-    assert.equal(error.code, 'EDGE_ERROR');
-    assert.match(error.message, /requires Ferrum Edge v0\.9\.21 or later/);
-
-    const deletes = credentialDeletes(consumerId);
-    assert.equal(deletes.length, 1, 'one conditional attempt, never resent');
-    assert.ok(
-      deletes.every((call) => call.ifMatch !== undefined),
-      'never sent without the tag',
-    );
-    assert.deepEqual(labelled(consumerId, { first, second }), ['first', 'second']);
-    assert.equal(await statusOf(first.credential.id), 'active');
-    assert.equal(await statusOf(second.credential.id), 'active');
   });
 
   it('a rotation whose consumer moved after its append deletes only the previous key', async () => {

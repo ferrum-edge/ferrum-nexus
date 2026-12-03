@@ -3,12 +3,10 @@ import { isDeepStrictEqual } from 'node:util';
 
 /**
  * Owner contract: Edge v0.9.21 (f9915358c8032214f4034a17c28cdf72d14006c3), schema v2
- * (`backend-egress-policy` v2 in contracts-edge-0.9.21; the wire shape is unchanged since
- * Edge v0.9.14). Schema 2 keeps v1's shape but
- * narrows `public_only_guaranteed`: it is true only for `local-data-plane`. Edge v0.9.14
- * adds the optional control-plane `data_plane_attestation` object within schema 2
- * (`openapi.yaml` `DataPlaneEgressAttestation`, `src/admin/backend_egress_policy.rs`);
- * Edge v0.9.13 answers the same schema without it.
+ * (`backend-egress-policy` v2 in contracts-edge-0.9.21). `public_only_guaranteed` is
+ * true only for `local-data-plane`. Control planes (`admission-only`) may include the
+ * optional `data_plane_attestation` object (`openapi.yaml` `DataPlaneEgressAttestation`,
+ * `src/admin/backend_egress_policy.rs`).
  */
 export interface BackendEgressPolicy {
   schema_version: 2;
@@ -24,7 +22,7 @@ export interface BackendEgressPolicy {
   deny_cidr_overrides_present: boolean;
   evaluation_order: ['allow-cidrs', 'deny-cidrs', 'dangerous-ranges', 'ip-mode'];
   public_only_guaranteed: boolean;
-  /** Control plane only (`admission-only`), and only from Edge v0.9.14. */
+  /** Control plane only (`admission-only`), optional in schema v2. */
   data_plane_attestation?: DataPlaneEgressAttestation;
 }
 
@@ -173,11 +171,8 @@ function modeClasses(mode: EgressMode): { allowed: IpClass[]; blocked: IpClass[]
 }
 
 /**
- * The only policy schema this portal reads. Edge v0.9.13 and later publish
- * schema 2 and never 1 (Edge v0.9.14 adds the optional control-plane
- * `data_plane_attestation` within it). Schema 1 (Edge v0.9.11 and v0.9.12)
- * reported the policy-only value of `public_only_guaranteed`, so the same field
- * meant something else: it is refused rather than reinterpreted.
+ * The only policy schema this portal reads (schema 2, with optional control-plane
+ * `data_plane_attestation`). Any other schema version is refused rather than reinterpreted.
  */
 export const SUPPORTED_EGRESS_POLICY_SCHEMA = 2;
 
@@ -226,7 +221,7 @@ export function readBackendEgressPolicy(
   namespace: string,
 ): BackendEgressPolicyReading | null {
   if (!isRecord(value)) return null;
-  // Edge v0.9.14 adds the attestation within schema 2; nothing else is optional.
+  // `data_plane_attestation` is the only optional member in schema 2.
   const attested = Object.hasOwn(value, DATA_PLANE_ATTESTATION_KEY);
   const row: Record<string, unknown> = { ...value };
   delete row[DATA_PLANE_ATTESTATION_KEY];
@@ -397,10 +392,10 @@ export function provesLocalPublicEgress(policy: BackendEgressPolicy): boolean {
 }
 
 /**
- * What a control plane's data-plane attestation proves (Edge v0.9.14).
+ * What a control plane's data-plane attestation proves.
  *
  * - `guaranteed`: every condition below holds.
- * - `attestation_absent`: the control plane reports none (Edge v0.9.13).
+ * - `attestation_absent`: the control plane omitted `data_plane_attestation`.
  * - `attestation_unreadable`: it was set aside ({@link DataPlaneAttestationProblem}).
  * - `data_planes_not_public_only`: no data plane is connected, one did not
  *   report, or one is not `public` mode without allow overrides.
@@ -428,7 +423,7 @@ export type DataPlaneAttestationVerdict =
 
 /**
  * How long a data-plane process must have been listed before it counts. Edge
- * v0.9.14 drops the stream of a process that died without closing it once the
+ * drops the stream of a process that died without closing it once the
  * ConfigSync HTTP/2 keepalive fails (a ping every 30 s, a 10 s timeout); this
  * adds 20 s of slack. A process listed this long started after any process it
  * replaced died, so that process's stale stream is gone.
@@ -437,8 +432,8 @@ export type DataPlaneAttestationVerdict =
  * connection itself, directly or through an L4 pass-through. Behind a proxy
  * that terminates HTTP/2, the proxy answers the pings, so a dead data plane's
  * stream can stay listed until the proxy notices, which can take minutes. The
- * bound follows Edge v0.9.14's `CONFIGSYNC_HTTP2_KEEPALIVE_*` constants; a
- * change to them must be tracked here.
+ * bound follows Edge's `CONFIGSYNC_HTTP2_KEEPALIVE_*` constants; a change to
+ * them must be tracked here.
  */
 export const DATA_PLANE_SETTLE_MS = 60_000;
 
@@ -446,9 +441,9 @@ export const DATA_PLANE_SETTLE_MS = 60_000;
 export const CLOCK_SKEW_ALLOWANCE_MS = 30_000;
 
 /**
- * The oldest a live Subscribe stream can be: Edge v0.9.14 ends every stream
- * within `FERRUM_CP_GRPC_MAX_STREAM_LIFETIME_SECONDS`, at most 86 400 s, and
- * rounds the token deadline up by a second.
+ * The oldest a live Subscribe stream can be: Edge ends every stream within
+ * `FERRUM_CP_GRPC_MAX_STREAM_LIFETIME_SECONDS`, at most 86 400 s, and rounds
+ * the token deadline up by a second.
  */
 export const STREAM_AGE_CEILING_MS = 86_401_000;
 
@@ -596,7 +591,7 @@ export function provesPublicEgress(
 export function describeDataPlaneAttestation(verdict: DataPlaneAttestationVerdict): string | null {
   switch (verdict) {
     case 'attestation_absent':
-      return 'the control plane reports no data-plane egress attestation (Edge v0.9.14 adds it)';
+      return 'the control plane reports no data-plane egress attestation';
     case 'attestation_unreadable':
       return 'the data-plane egress attestation is unreadable and was set aside';
     case 'data_planes_not_public_only':
@@ -622,7 +617,7 @@ export const MAX_SIGHTINGS = 20_000;
 /**
  * This process's own record of when it first saw each data-plane `node_id`
  * listed, on its monotonic clock. A data plane reconnects under the same
- * `node_id` (Edge v0.9.14 renews each stream within the hour), so this keeps a
+ * `node_id` (Edge renews each stream within the hour), so this keeps a
  * routine reconnect counted, where a new process waits to settle.
  * Losing a record only withholds the guarantee, never grants it.
  */

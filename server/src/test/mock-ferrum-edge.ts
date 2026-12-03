@@ -371,22 +371,6 @@ export interface MockFerrumEdge {
    */
   setDeploymentSnapshotTooLarge(tooLarge: boolean): void;
   /**
-   * How the consumer credential routes (`POST`/`DELETE
-   * /consumers/{id}/credentials/{type}` and `DELETE .../{type}/{index}`) treat
-   * `If-Match`:
-   *
-   * - `'evaluate'` (the default) models Edge v0.9.21, the pinned release
-   *   (ferrum-edge#7393): the tag is compared with the Consumer's own `ETag`,
-   *   and a stale one is refused with `412` and nothing written;
-   * - `'unsupported'` models Edge v0.9.20 and earlier, which Nexus refuses:
-   *   the router refuses the header with `400` before reading the consumer
-   *   or writing anything.
-   *
-   * Omitting the header keeps either write unconditional. `reset()` restores
-   * `'evaluate'`.
-   */
-  setCredentialIfMatch(mode: 'evaluate' | 'unsupported'): void;
-  /**
    * Whether `GET /consumers/{id}` carries the consumer's `ETag`. `false` models
    * Edge answering from its cached snapshot after a failed store read, which
    * issues no tag. `reset()` restores `true`.
@@ -577,11 +561,6 @@ export interface MockFerrumEdge {
 }
 
 const DEFAULT_NAMESPACE = 'ferrum';
-
-/** Edge v0.9.20's `IF_MATCH_UNSUPPORTED_MESSAGE`, verbatim. */
-const EDGE_0_9_20_IF_MATCH_UNSUPPORTED =
-  'If-Match is only supported on PUT and DELETE of /proxies/{id}, /upstreams/{id}, ' +
-  '/consumers/{id}, /plugins/config/{id}, and POST /restore';
 
 /**
  * Edge v0.9.17's `ns_claim_global_route_is_allowed`: the global routes a token
@@ -1701,7 +1680,6 @@ export function createMockFerrumEdge(options: MockFerrumEdgeOptions): MockFerrum
   let egressPolicy: Record<string, unknown> | null | undefined;
   let egressPolicyDate: string | null | undefined;
   let deploymentSnapshotTooLarge = false;
-  let credentialIfMatch: 'evaluate' | 'unsupported' = 'evaluate';
   let consumerTagIssued = true;
   /**
    * Responses whose acknowledgement is being dropped, keyed by the response
@@ -2169,18 +2147,6 @@ export function createMockFerrumEdge(options: MockFerrumEdgeOptions): MockFerrum
         return;
       }
       return fail(res, 405, 'Method not allowed');
-    }
-
-    // Edge v0.9.20's router (and every earlier release's) refuses `If-Match`
-    // on every mutating route that does not evaluate it, before dispatch:
-    // nothing is read or written.
-    if (
-      credentialIfMatch === 'unsupported' &&
-      credentialsSegment === 'credentials' &&
-      method !== 'GET' &&
-      ifMatch !== undefined
-    ) {
-      return fail(res, 400, EDGE_0_9_20_IF_MATCH_UNSUPPORTED);
     }
 
     const stored = consumers.get(key(namespace, id));
@@ -4026,9 +3992,6 @@ export function createMockFerrumEdge(options: MockFerrumEdgeOptions): MockFerrum
     setDeploymentSnapshotTooLarge(tooLarge): void {
       deploymentSnapshotTooLarge = tooLarge;
     },
-    setCredentialIfMatch(mode): void {
-      credentialIfMatch = mode;
-    },
     setConsumerTagIssued(issued): void {
       consumerTagIssued = issued;
     },
@@ -4064,7 +4027,6 @@ export function createMockFerrumEdge(options: MockFerrumEdgeOptions): MockFerrum
       egressPolicy = undefined;
       egressPolicyDate = undefined;
       deploymentSnapshotTooLarge = false;
-      credentialIfMatch = 'evaluate';
       consumerTagIssued = true;
       consumers.clear();
       proxies.clear();

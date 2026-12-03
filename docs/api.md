@@ -2403,9 +2403,12 @@ is never rewritten or deleted: setting `rate_limit` beside an operator's
 limiter adds the portal's own (both apply), and `null` removes only the
 portal's.
 
-**Changing `auth_plugin`.** Edge runs one authentication plugin per proxy, so
-every credential of the outgoing flavour stops working on this API the moment
-the swap lands.
+**Changing `auth_plugin`.** Nexus manages one authentication plugin config per
+API, so swapping it stops every credential of the outgoing flavour from
+authenticating through the portal's config the moment the swap lands (unless
+an operator also attached a separate enabled config of the outgoing plugin on
+the same proxy, in which case Nexus reports it in
+`outgoing_auth_configs_remaining`).
 
 - While any grantee holds a live credential of the outgoing flavour, the change
   is refused with `409 ACCESS_DISRUPTION_CONFIRMATION_REQUIRED`. `details`
@@ -2451,11 +2454,23 @@ Errors:
 - `409 ACCESS_DISRUPTION_CONFIRMATION_REQUIRED` — see above.
 - `409 CONFLICT` —
   - a gateway field on an API with no deployment (`details.fields`);
-  - a change to `auth_plugin`, `requestable`, `rate_limit` or `cors` on an API
-    published before plugin ownership was recorded, whose proxy has two configs
-    the portal could have created, or (for `auth_plugin`, `requestable`,
-    `cors`) one that no longer matches the API's settings (`details.plugin_names`,
-    and `details.plugin_config_ids` in the second case);
+  - a change to `auth_plugin`, `requestable`, `cors`, or `allowed_methods`
+    (when CORS is active) when an affected role has no recorded ownership row
+    and a conflicting unrecorded config exists on the proxy (any auth plugin
+    flavor for `auth`, or a same-name config for `access_control` / `cors`;
+    `details.api_id`, `details.plugin_names`, `details.plugin_config_ids`);
+  - a `spec_enforcement` conversion (including combined PATCHes) when required
+    gating (`auth` and `access_control`) has not drifted and either an
+    unrecorded `auth` (any auth flavor), `access_control`, or `cors` config
+    exists on the proxy with no recorded ownership row, or an active optional
+    role (`rate_limit` or `cors`) lacks a live, enabled, associated recorded
+    plugin config (`details.api_id`, `details.plugin_names`, and
+    `details.plugin_config_ids` when same-name configs exist on the proxy);
+    when required gating has drifted, first-class ownership preflight yields so
+    that — once other request preconditions (such as palette writability and
+    `confirm_access_disruption`) pass — conversion detects the drift, marks the
+    API `repair_required` with a plain `409 CONFLICT` (no `details`), and emits
+    an `api.gateway_repair_required` audit alert;
   - the proxy changed while the request waited for the lease (reload and
     retry).
 - `502 EDGE_ERROR`.
@@ -3097,8 +3112,7 @@ build. Every grant puts its REST group, and either the MCP-all group or one grou
 approved tool, on the identity's one consumer, so any change that would take a consumer
 past 500 groups (an approval, a tool request approval, a re-enable or a repair) is
 refused with `409 CONFLICT` and `details.reason: "acl_group_limit"` before the write. Ordinary spec revisions, rollbacks, agents
-edits, restores and conversions read no grantee consumer from the gateway. See the
-[migration notes](history/mcp-subsets-migration-draft.md).
+edits, restores and conversions read no grantee consumer from the gateway.
 
 ---
 

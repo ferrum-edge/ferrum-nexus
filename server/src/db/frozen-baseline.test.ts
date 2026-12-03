@@ -18,13 +18,6 @@ import { join } from 'node:path';
 import { describe, it } from 'node:test';
 
 import {
-  fixtureDir,
-  V0_6_0_BASE_INDEXES,
-  V0_6_0_FIXTURE_SHA256,
-  V0_6_0_LEDGER_ID,
-  v060BaseSql,
-} from '../test/fixtures/v0.6.0-schema/index.js';
-import {
   BASE_INDEXES,
   canonicalIndexes,
   MONGO_BASE_SCHEMA,
@@ -39,7 +32,6 @@ import {
   BASE_SCHEMA_ID,
   loadBaseSchema,
   schemaDir,
-  splitSqlStatements,
   type SchemaDialect,
 } from './schema.js';
 
@@ -80,8 +72,8 @@ const ADD_A_MIGRATION =
   '(docs/operations.md, "Schema and upgrades"). Never update the frozen checksum.';
 
 describe('frozen baseline', () => {
-  it('keeps the ledger id v0.6.0 recorded, so 1.0 opens a v0.6.0 database', () => {
-    assert.equal(BASE_SCHEMA_ID, V0_6_0_LEDGER_ID);
+  it('uses BASE_SCHEMA_ID across every backend', () => {
+    assert.equal(BASE_SCHEMA_ID, '000_base_v0_6');
     for (const dialect of DIALECTS) assert.equal(loadBaseSchema(dialect).id, BASE_SCHEMA_ID);
     assert.equal(MONGO_BASE_SCHEMA.id, BASE_SCHEMA_ID);
   });
@@ -106,33 +98,6 @@ describe('frozen baseline', () => {
       `BASE_INDEXES in server/src/db/adapters/mongodb/index.ts changed (its canonical ` +
         `SHA-256 is now ${actual}). ${ADD_A_MIGRATION}`,
     );
-  });
-
-  it('is exactly the schema v0.6.0 shipped, statement for statement', () => {
-    for (const dialect of DIALECTS) {
-      assert.deepEqual(
-        splitSqlStatements(loadBaseSchema(dialect).sql),
-        splitSqlStatements(v060BaseSql(dialect)),
-        `${BASE_SCHEMA_FILE[dialect]} no longer matches v0.6.0. ${ADD_A_MIGRATION}`,
-      );
-    }
-    assert.deepEqual(
-      canonicalIndexes(BASE_INDEXES),
-      canonicalIndexes(V0_6_0_BASE_INDEXES),
-      `BASE_INDEXES no longer matches v0.6.0. ${ADD_A_MIGRATION}`,
-    );
-  });
-
-  it('never changes the frozen v0.6.0 fixture', () => {
-    for (const [file, expected] of Object.entries(V0_6_0_FIXTURE_SHA256)) {
-      const actual = artifactChecksum(readFileSync(join(fixtureDir(), file), 'utf8'));
-      assert.equal(
-        actual,
-        expected,
-        `server/src/test/fixtures/v0.6.0-schema/${file} records what v0.6.0 shipped and is ` +
-          'never edited. Restore it from the v0.6.0 tag.',
-      );
-    }
   });
 });
 

@@ -1731,9 +1731,6 @@ export async function ensureMongoSchema(
       // Always created here: the lock is held and the ledger was re-read under it.
       return true;
     },
-    prepareLedger: async (): Promise<void> => {
-      // Documents carry `checksum` and `state` as fields; nothing to alter.
-    },
     beginMigration: async (migration: MongoMigration): Promise<void> => {
       await ledger.insertOne({
         _id: migration.id,

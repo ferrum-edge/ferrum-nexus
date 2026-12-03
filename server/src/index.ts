@@ -1258,7 +1258,7 @@ export async function main(): Promise<void> {
   await store.init();
   // Creates a completely empty database (base schema and every migration),
   // but never changes an existing one: a database with migrations pending, an
-  // interrupted upgrade, one created before v0.6.0, one a newer release
+  // interrupted upgrade, one missing the expected baseline, one a newer release
   // upgraded, or one with altered migration checksums is refused here, before
   // anything reads it. Upgrades are the migrate command's job
   // (docs/operations.md, "Schema and upgrades").

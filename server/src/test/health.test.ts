@@ -21,7 +21,7 @@ const CONNECTED_IMPLAUSIBLE = /connected_at is implausible/;
 const EXPECTED_DATA_PLANES_UNSET = /NEXUS_EXPECTED_DATA_PLANES is not set/;
 const FEWER_DISTINCT_DATA_PLANES =
   /fewer distinct data planes \(node_id\) are connected to the control plane than NEXUS_EXPECTED_DATA_PLANES/;
-const EDGE_VERSION_FLOOR = /Ferrum Edge v0\.9\.13 or later/;
+const UNSUPPORTED_EGRESS_SCHEMA = /backend egress policy schema this portal does not read/;
 
 describe('health probe deadline', () => {
   it('bounds a hung version lookup and preserves normal admin deadlines', async (t) => {
@@ -370,7 +370,7 @@ describe('health endpoints', () => {
     const detailed = await portal.authed(operator, { method: 'GET', url: '/api/health/edge' });
     assert.equal(detailed.json<EdgeHealth>().status, 'degraded');
     assert.equal(detailed.json<EdgeHealth>().reason, 'backend_egress_unverified');
-    assert.match(detailed.json<EdgeHealth>().error ?? '', EDGE_VERSION_FLOOR);
+    assert.match(detailed.json<EdgeHealth>().error ?? '', UNSUPPORTED_EGRESS_SCHEMA);
     const anonymous = await portal.app.inject({ method: 'GET', url: '/api/health/edge' });
     assert.equal(anonymous.json<EdgeHealth>().reason, 'unspecified');
     assert.equal(anonymous.json<EdgeHealth>().error, null);
