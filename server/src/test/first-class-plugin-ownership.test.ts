@@ -725,6 +725,27 @@ describe('first-class plugin ownership', () => {
     });
 
     it('reports recorded auth and required ACL drift during conversion via repair_required and audit alert', async () => {
+      const assertPlainRepairConflict = async (
+        apiId: string,
+        response: Awaited<ReturnType<typeof patch>>,
+        label: string,
+      ) => {
+        assert.equal(response.statusCode, 409, `${label}: ${response.body}`);
+        const body = response.json<ApiErrorBody>();
+        assert.equal(body.error.code, 'CONFLICT', label);
+        assert.equal(body.error.details, undefined, `${label}: plain conflict has no details`);
+        assert.equal(
+          (await harness.store.apis.findById(apiId))?.gateway_state,
+          'repair_required',
+          label,
+        );
+        const audits = await harness.store.auditLogs.list({
+          action: 'api.gateway_repair_required',
+          target_id: apiId,
+        });
+        assert.ok(audits.total >= 1, `${label}: emits api.gateway_repair_required`);
+      };
+
       // 1. Disabled recorded auth config transitions to repair_required with alert.
       const first = await publish();
       const authId = (await recordOf(first.id)).auth;
@@ -732,15 +753,11 @@ describe('first-class plugin ownership', () => {
       const liveAuth = stored(authId);
       assert.ok(liveAuth);
       liveAuth.enabled = false;
-
-      const failedAuth = await patch(first.id, { spec_enforcement: 'routes' });
-      assert.equal(failedAuth.statusCode, 409, failedAuth.body);
-      assert.equal((await harness.store.apis.findById(first.id))?.gateway_state, 'repair_required');
-      const authAudits = await harness.store.auditLogs.list({
-        action: 'api.gateway_repair_required',
-        target_id: first.id,
-      });
-      assert.ok(authAudits.total >= 1, 'recorded auth drift emits api.gateway_repair_required');
+      await assertPlainRepairConflict(
+        first.id,
+        await patch(first.id, { spec_enforcement: 'routes' }),
+        'disabled recorded auth',
+      );
 
       // 2. Missing recorded access_control config on a requestable API transitions
       // to repair_required with alert.
@@ -748,21 +765,14 @@ describe('first-class plugin ownership', () => {
       const aclId = (await recordOf(second.id)).access_control;
       assert.ok(aclId);
       removeByHand(second.proxyId, aclId);
-
-      const failedAcl = await patch(second.id, { spec_enforcement: 'routes' });
-      assert.equal(failedAcl.statusCode, 409, failedAcl.body);
-      assert.equal(
-        (await harness.store.apis.findById(second.id))?.gateway_state,
-        'repair_required',
+      await assertPlainRepairConflict(
+        second.id,
+        await patch(second.id, { spec_enforcement: 'routes' }),
+        'missing recorded ACL',
       );
-      const aclAudits = await harness.store.auditLogs.list({
-        action: 'api.gateway_repair_required',
-        target_id: second.id,
-      });
-      assert.ok(aclAudits.total >= 1, 'recorded ACL drift emits api.gateway_repair_required');
 
-      // 3. Simultaneous required ACL drift and optional rate_limit drift must
-      // not let the optional preflight suppress repair_required or its alert.
+      // 3. Simultaneous disabled ACL and disabled rate_limit must not let the
+      // optional preflight suppress repair_required or its alert.
       const third = await publish({
         requestable: true,
         rate_limit: { limit: 100, window_seconds: 60 },
@@ -776,17 +786,51 @@ describe('first-class plugin ownership', () => {
       assert.ok(thirdLimiter);
       thirdAcl.enabled = false;
       thirdLimiter.enabled = false;
+      await assertPlainRepairConflict(
+        third.id,
+        await patch(third.id, { spec_enforcement: 'routes' }),
+        'disabled ACL + disabled limiter',
+      );
 
-      const failedBoth = await patch(third.id, { spec_enforcement: 'routes' });
-      assert.equal(failedBoth.statusCode, 409, failedBoth.body);
-      assert.equal((await harness.store.apis.findById(third.id))?.gateway_state, 'repair_required');
-      const bothAudits = await harness.store.auditLogs.list({
-        action: 'api.gateway_repair_required',
-        target_id: third.id,
+      // 4. Enabled, associated ACL whose allowed_groups drifted beside a
+      // disabled limiter must still enter repair_required with an alert.
+      const fourth = await publish({
+        requestable: true,
+        rate_limit: { limit: 100, window_seconds: 60 },
       });
-      assert.ok(
-        bothAudits.total >= 1,
-        'combined ACL + limiter drift still emits api.gateway_repair_required',
+      const fourthRecord = await recordOf(fourth.id);
+      assert.ok(fourthRecord.access_control);
+      assert.ok(fourthRecord.rate_limit);
+      const fourthAcl = stored(fourthRecord.access_control);
+      const fourthLimiter = stored(fourthRecord.rate_limit);
+      assert.ok(fourthAcl);
+      assert.ok(fourthLimiter);
+      fourthAcl.config = { allowed_groups: ['wrong-group'] };
+      fourthLimiter.enabled = false;
+      await assertPlainRepairConflict(
+        fourth.id,
+        await patch(fourth.id, { spec_enforcement: 'routes' }),
+        'drifted ACL allowed_groups + disabled limiter',
+      );
+
+      // 5. Disabled recorded auth beside an unrecorded CORS config must not let
+      // the optional CORS ownership check suppress repair_required or its alert.
+      const fifth = await publish();
+      const fifthRecord = await recordOf(fifth.id);
+      assert.ok(fifthRecord.auth);
+      const fifthAuth = stored(fifthRecord.auth);
+      assert.ok(fifthAuth);
+      fifthAuth.enabled = false;
+      const { cors: _droppedCors, ...withoutCors } = fifthRecord;
+      await harness.store.apiGatewayPlugins.replace(fifth.id, withoutCors);
+      seedOperatorConfig(fifth.proxyId, 'cors', 'op-unrecorded-cors', {
+        allowed_origins: ['https://example.test'],
+        allow_credentials: false,
+      });
+      await assertPlainRepairConflict(
+        fifth.id,
+        await patch(fifth.id, { spec_enforcement: 'routes' }),
+        'disabled auth + unrecorded CORS',
       );
     });
 
