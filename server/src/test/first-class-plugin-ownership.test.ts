@@ -26,6 +26,7 @@ import {
 } from '@ferrum-nexus/shared';
 
 import type { ApiGatewayPluginIds } from '../db/store.js';
+import { readRecoveryJournal, writeRecoveryJournal } from '../publishing/recovery-storage.js';
 import { SAMPLE_SPEC_YAML, buildTestApp, type TestApp, type TestSession } from './helpers.js';
 
 /** An operator's own brake: one request a minute, per consumer. */
@@ -424,6 +425,18 @@ describe('first-class plugin ownership', () => {
       assert.equal('auth' in (await recordOf(id)), false);
       assertUntouched(proxyId, operator);
 
+      // When the unrecorded outgoing auth config is disabled, the swap is still
+      // refused without claiming it would keep accepting credentials.
+      const liveOp = stored('op-default-key-auth');
+      assert.ok(liveOp);
+      liveOp.enabled = false;
+      const disabledRefused = await patch(id, { auth_plugin: 'jwt_auth' });
+      assert.equal(disabledRefused.statusCode, 409, disabledRefused.body);
+      assert.doesNotMatch(
+        disabledRefused.json<ApiErrorBody>().error.message,
+        /still accepting .* credentials/i,
+      );
+
       // Once the operator removes the unrecorded config, the swap succeeds and
       // records the new jwt_auth config id.
       removeByHand(proxyId, 'op-default-key-auth');
@@ -433,6 +446,70 @@ describe('first-class plugin ownership', () => {
       assert.ok(replacement);
       assert.equal(stored(replacement)?.plugin_name, 'jwt_auth');
       assert.ok(effectiveIds(proxyId).includes(replacement));
+    });
+
+    it('recovers a retained conversion journal via restore-gateway even when the auth ownership row is missing', async () => {
+      // 1. Journal recorded by 1.0 (carrying ownership ids) with auth row removed afterward.
+      const first = await publish();
+      const firstAuthId = (await recordOf(first.id)).auth;
+      assert.ok(firstAuthId);
+      harness.edge.queueFailure(
+        503,
+        { error: 'snapshot_unavailable' },
+        '/deployment-snapshot',
+        'GET',
+      );
+      const failed = await patch(first.id, { spec_enforcement: 'routes' });
+      assert.equal(failed.statusCode, 502, failed.body);
+      assert.equal((await harness.store.apis.findById(first.id))?.gateway_state, 'repair_required');
+      assert.ok(await harness.store.settings.get(`gateway_recovery:nexus:${first.id}`));
+
+      await forgetRecord(first.id);
+      assert.equal('auth' in (await recordOf(first.id)), false);
+
+      const restored = await harness.authed(provider, {
+        method: 'POST',
+        url: `/api/apis/${first.id}/restore-gateway`,
+      });
+      assert.equal(restored.statusCode, 200, restored.body);
+      assert.equal((await harness.store.apis.findById(first.id))?.gateway_state, 'deployed');
+      assert.equal(await harness.store.settings.get(`gateway_recovery:nexus:${first.id}`), null);
+      assert.equal((await recordOf(first.id)).auth, firstAuthId);
+
+      // 2. Legacy journal without `ownership` field (e.g. upgraded MongoDB DB)
+      // recovers cleanly when a single unambiguous matching auth config is live.
+      const second = await publish();
+      const secondAuthId = (await recordOf(second.id)).auth;
+      assert.ok(secondAuthId);
+      harness.edge.queueFailure(
+        503,
+        { error: 'snapshot_unavailable' },
+        '/deployment-snapshot',
+        'GET',
+      );
+      const failedSecond = await patch(second.id, { spec_enforcement: 'routes' });
+      assert.equal(failedSecond.statusCode, 502, failedSecond.body);
+      const journalKey = `gateway_recovery:nexus:${second.id}`;
+      const parsed = await readRecoveryJournal<Record<string, unknown>>(
+        harness.store,
+        harness.app.nexus.crypto,
+        journalKey,
+      );
+      assert.ok(parsed);
+      delete parsed.ownership;
+      await writeRecoveryJournal(harness.store, harness.app.nexus.crypto, journalKey, parsed);
+
+      await forgetRecord(second.id);
+      assert.equal('auth' in (await recordOf(second.id)), false);
+
+      const restoredLegacy = await harness.authed(provider, {
+        method: 'POST',
+        url: `/api/apis/${second.id}/restore-gateway`,
+      });
+      assert.equal(restoredLegacy.statusCode, 200, restoredLegacy.body);
+      assert.equal((await harness.store.apis.findById(second.id))?.gateway_state, 'deployed');
+      assert.equal(await harness.store.settings.get(journalKey), null);
+      assert.equal((await recordOf(second.id)).auth, secondAuthId);
     });
 
     it('keeps auth unrecorded and refuses switching into an unrecorded incoming auth config', async () => {

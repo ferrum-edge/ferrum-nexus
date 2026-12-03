@@ -399,6 +399,8 @@ interface ConversionRecovery {
   originalSpecDocument: Record<string, unknown> | null;
   proxy: EdgeProxy;
   plugins: EdgePluginConfig[];
+  /** Verified first-class ownership ids at conversion start, retained for restore recovery. */
+  ownership?: ApiGatewayPluginIds;
   document: Record<string, unknown>;
   /** Complete original secret-bearing namespace evidence, immutable across corrected uploads. */
   originalAuthority?: EdgeDeploymentSnapshot;
@@ -1248,6 +1250,7 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
   async function firstClassOwnership(
     api: ApiRecord,
     plugins: EdgePluginConfig[],
+    fallbackIds?: ApiGatewayPluginIds,
   ): Promise<FirstClassOwnership> {
     const stored: ApiGatewayPluginIds = {};
     const ids: ApiGatewayPluginIds = {};
@@ -1259,7 +1262,7 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
     }
     for (const role of API_GATEWAY_PLUGIN_ROLES) {
       const name = firstClassPluginName(api, role);
-      const recorded = stored[role];
+      const recorded = stored[role] !== undefined ? stored[role] : fallbackIds?.[role];
       if (recorded !== undefined) {
         ids[role] = recorded;
         const found =
@@ -1295,29 +1298,88 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
   }
 
   /**
+   * For conversion-journal recovery only: if `api_gateway_plugins` is missing
+   * a row and a legacy journal lacks `snapshot.ownership`, recover an
+   * unambiguous single enabled, associated config matching the catalog settings
+   * so `restore-gateway` can clear the journal and re-record ownership.
+   */
+  async function conversionRecoveryOwnership(
+    api: ApiRecord,
+    live: EdgeProxy | null,
+    snapshot: ConversionRecovery,
+  ): Promise<ApiGatewayPluginIds | undefined> {
+    if (snapshot.ownership) return snapshot.ownership;
+    if (!live) return undefined;
+    const stored = new Set(
+      (await store.apiGatewayPlugins.listByApi(api.id)).map((row) => row.role),
+    );
+    const missing = API_GATEWAY_PLUGIN_ROLES.filter((role) => !stored.has(role));
+    if (missing.length === 0) return undefined;
+    const plugins = await binder.listByProxy(live.id);
+    const running = new Set(associatedIds(live));
+    const expected: Partial<Record<ApiGatewayPluginRole, EdgePluginSettings>> = {
+      auth: authPluginConfig(api.auth_plugin),
+      ...(api.requestable ? { access_control: accessControlConfig(api.id) } : {}),
+      ...(api.rate_limit
+        ? { rate_limit: rateLimitConfig(api.rate_limit, config.edge.rateLimit) }
+        : {}),
+      ...(api.cors
+        ? { cors: corsPluginConfig(api.cors, api.auth_plugin, api.allowed_methods) }
+        : {}),
+    };
+    const recovered: ApiGatewayPluginIds = {};
+    for (const role of missing) {
+      const settings = expected[role];
+      if (settings === undefined) continue;
+      const name = firstClassPluginName(api, role);
+      const sameName = plugins.filter((plugin) => plugin.plugin_name === name);
+      if (sameName.length !== 1) continue;
+      const candidate = sameName[0]!;
+      if (!candidate.enabled || !running.has(candidate.id) || candidate.proxy_id !== live.id) {
+        continue;
+      }
+      const matches = Object.entries(settings).every(([field, value]) =>
+        isDeepStrictEqual((candidate.config as Record<string, unknown> | null)?.[field], value),
+      );
+      if (matches) recovered[role] = candidate.id;
+    }
+    return Object.keys(recovered).length > 0 ? recovered : undefined;
+  }
+
+  /**
    * Refuse changes touching unrecorded `auth`, `access_control`, or `cors`
    * roles when existing configs of those plugins are present on the proxy.
    */
-  function assertNoUnrecordedFirstClassConflicts(
+  async function assertNoUnrecordedFirstClassConflicts(
     api: ApiRecord,
     plugins: EdgePluginConfig[],
     owned: FirstClassOwnership,
     touched: ReadonlySet<ApiGatewayPluginRole>,
     isAuthSwap: boolean,
-  ): void {
+    proxyId: string | null,
+    proxy?: EdgeProxy,
+  ): Promise<void> {
     const unrecordedAuth = touched.has('auth') ? owned.unrecorded.auth : undefined;
     if (unrecordedAuth !== undefined) {
       const unrecordedAuthConfigs = plugins.filter((plugin) => unrecordedAuth.includes(plugin.id));
       const authNames = [
         ...new Set(unrecordedAuthConfigs.map((plugin) => plugin.plugin_name)),
       ].sort();
-      const outgoingPresent = authNames.includes(api.auth_plugin);
+      let outgoingActive = false;
+      if (isAuthSwap && proxyId) {
+        const liveProxy = proxy ?? (await edge.proxies.get(proxyId));
+        const running = new Set(liveProxy ? associatedIds(liveProxy) : []);
+        outgoingActive = unrecordedAuthConfigs.some(
+          (plugin) =>
+            plugin.plugin_name === api.auth_plugin && plugin.enabled && running.has(plugin.id),
+        );
+      }
       const credentialType = CREDENTIAL_TYPE_FOR_PLUGIN[api.auth_plugin];
       throw conflict(
         `This API has no recorded gateway plugin ownership for ${authNames.join(', ')} and ` +
           `its proxy carries existing ${authNames.join(', ')} configuration, so the portal ` +
           'refuses to replace, delete or duplicate it without a recorded config id.' +
-          (outgoingPresent && isAuthSwap
+          (outgoingActive
             ? ` Changing the authentication plugin would leave it attached, still accepting ${credentialType} credentials for this API;`
             : '') +
           ' ask the gateway operator to remove it or restore the ownership record, then retry',
@@ -1976,6 +2038,7 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
     current: ApiSpecRecord,
     live: EdgeProxy,
     expectedPath = listenPathFor(namespace, api.slug),
+    fallbackOwnership?: ApiGatewayPluginIds,
   ): Promise<boolean> {
     const parsed = parseOpenApiSpec(current.raw_spec);
     const upstream = resolveUpstream(parsed, api.upstream_url ?? '');
@@ -2004,7 +2067,7 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
     if (Boolean(live.circuit_breaker) !== api.circuit_breaker) return false;
     const plugins = await binder.listByProxy(live.id);
     const running = new Set(associatedIds(live));
-    const owned = await firstClassOwnership(api, plugins);
+    const owned = await firstClassOwnership(api, plugins, fallbackOwnership);
     const expected: Partial<Record<ApiGatewayPluginRole, EdgePluginSettings>> = {
       auth: authPluginConfig(api.auth_plugin),
       ...(api.requestable ? { access_control: accessControlConfig(api.id) } : {}),
@@ -3730,12 +3793,13 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
             touched.add('cors');
           }
         }
-        assertNoUnrecordedFirstClassConflicts(
+        await assertNoUnrecordedFirstClassConflicts(
           api,
           plugins,
           owned,
           touched,
           patch.auth_plugin !== undefined && patch.auth_plugin !== api.auth_plugin,
+          proxyId,
         );
         // A conversion requires a live, enabled, associated recorded portal
         // config for every active first-class role (including `rate_limit`), so
@@ -4844,7 +4908,11 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
             try {
               assertRecoveryAcknowledged(snapshot);
               const live = await edge.proxies.get(snapshot.proxy.id);
-              if (!live || !(await deploymentMatches(latest, current, live))) {
+              const recoveryOwnership = await conversionRecoveryOwnership(latest, live, snapshot);
+              if (
+                !live ||
+                !(await deploymentMatches(latest, current, live, undefined, recoveryOwnership))
+              ) {
                 const parsed = parseOpenApiSpec(current.raw_spec);
                 validateAgents(
                   latest.agents,
@@ -4908,12 +4976,21 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
                 }
               }
               const completed = await edge.proxies.get(snapshot.proxy.id);
-              if (!completed || !(await deploymentMatches(latest, current, completed))) {
+              const completedFallback = await conversionRecoveryOwnership(
+                latest,
+                completed,
+                snapshot,
+              );
+              if (
+                !completed ||
+                !(await deploymentMatches(latest, current, completed, undefined, completedFallback))
+              ) {
                 throw conflict('Gateway recovery did not restore the matching API deployment');
               }
               const completedOwnership = await firstClassOwnership(
                 latest,
                 await binder.listByProxy(snapshot.proxy.id),
+                completedFallback,
               );
               // These are current observations under the Nexus lease, not an atomic
               // Edge snapshot or a fence against external Admin writers. A rebuild,
@@ -6747,12 +6824,14 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
     const originalSpec = await store.apiSpecs.findCurrentByApi(api.id);
     if (!originalSpec) throw conflict('This API has no stored specification revision to recover');
     const beforeOwned = await firstClassOwnership(api, beforePlugins);
-    assertNoUnrecordedFirstClassConflicts(
+    await assertNoUnrecordedFirstClassConflicts(
       api,
       beforePlugins,
       beforeOwned,
       new Set(REFUSED_WHEN_UNRECORDED),
       false,
+      proxyId,
+      before,
     );
     assertActiveFirstClassConfigsLive(api, before, beforePlugins, beforeOwned);
     const originalSpecDocument = await edge.apiSpecs.documentByProxy(proxyId);
@@ -6765,6 +6844,7 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
       originalSpecDocument,
       proxy: before,
       plugins: beforePlugins,
+      ownership: beforeOwned.ids,
       document,
       attempt: null,
     };
@@ -6829,11 +6909,15 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
       if (
         current?.id !== originalSpec.id ||
         !completed ||
-        !(await deploymentMatches(api, current, completed))
+        !(await deploymentMatches(api, current, completed, undefined, recovery.ownership))
       ) {
         throw conflict('The original deployment could not be verified after conversion rollback');
       }
-      const ownership = await firstClassOwnership(api, await binder.listByProxy(proxyId));
+      const ownership = await firstClassOwnership(
+        api,
+        await binder.listByProxy(proxyId),
+        recovery.ownership,
+      );
       await store.transaction(
         async (tx) => {
           const latest = await tx.apis.findById(api.id);
