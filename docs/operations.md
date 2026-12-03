@@ -847,10 +847,13 @@ acknowledgement shape. What changes for Nexus:
   as `。`/`．`/`｡`, so variants like `*.AMBA.HOST`, `*.amba。host`, and
   `*.grok.bot` are caught). On the old pairing, change each affected API
   through Nexus to exact origins or `allow_credentials: false` (see
-  [`CorsConfig`](api.md)). The scratch Edge v0.9.21 restore in step 3 validates
-  every policy carried in that Edge export; any policy stored only in Nexus
-  (for example after its Edge proxy was removed) is not in the Edge export and
-  still has to be fixed through Nexus before a later gateway rebuild.
+  [`CorsConfig`](api.md)). Because a CORS edit in Nexus requires a live gateway
+  deployment, if an affected API's Edge proxy is missing (including one removed
+  outside Nexus before reconciliation), reconcile and restore its deployment on
+  Edge v0.9.20 first (`POST /api/admin/gateway/reconcile` followed by
+  `POST /api/apis/:id/restore-gateway`), edit the CORS policy through Nexus on
+  v0.9.20, and then take the Edge export for step 3. The scratch Edge v0.9.21
+  restore in step 3 validates every policy carried in that Edge export.
 - **Clients.** Every JWT verifier (`jwt_auth` included) refuses a token whose
   header declares a `crit` extension other than `b64`, and a request that sends
   `Content-Type` twice or lists two media types is refused with `400`.
@@ -1315,14 +1318,17 @@ collection on MongoDB) in two places:
 | a migration id this release does not know                       | refuses: a newer release upgraded the database                            | the same                               |
 | a migration whose recorded checksum differs from this release's | refuses: the release or the ledger was modified                           | the same                               |
 
-Every refusal against an existing ledger exits non-zero **before any schema or
-data change is written**, so tables, indexes, ledger rows and application data
-are left exactly as they were (on SQLite, opening a file-backed database still
-sets `journal_mode = WAL` before the schema check runs, which updates the
-SQLite file header if the file was in `DELETE` mode; if a non-empty database
-had no `schema_migrations` table yet, the check creates an empty
-`schema_migrations` table before refusing without modifying existing tables or
-data). Both also refuse to run when this release's migrations
+Every initial ledger-validation or startup refusal (before any migration work
+begins) exits non-zero **before any schema or data change is written**, so
+existing tables, indexes, ledger rows and application data are left exactly as
+they were (on SQLite, opening a file-backed database still sets
+`journal_mode = WAL` before the schema check runs, which updates the SQLite
+file header if the file was in `DELETE` mode; if a non-empty database had no
+`schema_migrations` table yet, the check creates an empty `schema_migrations`
+table before refusing without modifying existing tables or data; and once the
+migrate command begins a migration on MySQL or MongoDB, it records an
+`in_progress` marker before checking or applying each step). Both also refuse
+to run when this release's migrations
 are missing or altered: the server compiles in the list of migrations it ships,
 with their checksums (`server/src/db/migration-manifest.ts`), and checks the
 packaged SQL files and the MongoDB steps against it, so an incomplete image
