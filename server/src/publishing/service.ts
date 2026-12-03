@@ -1486,7 +1486,7 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
     );
     if (candidates.length === 0) return [];
     const proxy = await edge.proxies.get(proxyId);
-    if (!proxy) throw notFound('Proxy', proxyId);
+    if (!proxy) return [];
     const running = new Set(associatedIds(proxy));
     return candidates.filter((plugin) => running.has(plugin.id)).map((plugin) => plugin.id);
   }

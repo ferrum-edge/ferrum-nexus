@@ -835,6 +835,48 @@ describe('first-class plugin ownership', () => {
         response.json<ApiErrorBody>().error.code,
         'ACCESS_DISRUPTION_CONFIRMATION_REQUIRED',
       );
+
+      // Concurrent proxy deletion right after listing an enabled unowned
+      // outgoing auth config must also return ACCESS_DISRUPTION_CONFIRMATION_REQUIRED
+      // rather than 404 NOT_FOUND.
+      const second = await publish({ requestable: true });
+      const secondReq = await harness.authed(consumer, {
+        method: 'POST',
+        url: '/api/access-requests',
+        payload: { api_id: second.id, justification: 'Need access before concurrent delete' },
+      });
+      assert.equal(secondReq.statusCode, 201, secondReq.body);
+      const secondReqId = secondReq.json<{ access_request: { id: string } }>().access_request.id;
+      const secondApproved = await harness.authed(provider, {
+        method: 'POST',
+        url: `/api/access-requests/${secondReqId}/approve`,
+      });
+      assert.equal(secondApproved.statusCode, 200, secondApproved.body);
+      seedOperatorConfig(second.proxyId, 'key_auth', 'op-concurrent-delete-auth', {});
+
+      const listByProxy = harness.edgeClient.pluginConfigs.listByProxy;
+      let deletedOnRead = false;
+      harness.edgeClient.pluginConfigs.listByProxy = async (targetProxyId) => {
+        const result = await listByProxy(targetProxyId);
+        if (targetProxyId === second.proxyId && !deletedOnRead) {
+          deletedOnRead = true;
+          harness.edge.proxies.delete(`nexus/${second.proxyId}`);
+        }
+        return result;
+      };
+      try {
+        const concurrent = await patch(second.id, {
+          spec_enforcement: 'routes',
+          auth_plugin: 'jwt_auth',
+        });
+        assert.equal(concurrent.statusCode, 409, concurrent.body);
+        assert.equal(
+          concurrent.json<ApiErrorBody>().error.code,
+          'ACCESS_DISRUPTION_CONFIRMATION_REQUIRED',
+        );
+      } finally {
+        harness.edgeClient.pluginConfigs.listByProxy = listByProxy;
+      }
     });
 
     it('keeps a retained conversion recoverable after a catalog-only PATCH with missing ownership rows', async () => {
