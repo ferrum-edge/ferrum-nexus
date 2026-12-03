@@ -1666,7 +1666,10 @@ preference:
   only the chain without `verifyIdentity`). Use a DNS name the certificate
   names: with an IP address in the URL, mysql2 sends no server name and the
   check runs against `localhost`. Add a private CA with
-  `NODE_EXTRA_CA_CERTS=/path/to/ca.pem`.
+  `NODE_EXTRA_CA_CERTS=/path/to/ca.pem` in the environment the server and the
+  migrate command start with (for example the container's `environment`):
+  Node reads it only at launch, so setting it in the Nexus `.env` file has no
+  effect.
 - **Pin the server's key:** `?serverPublicKey=<URL-encoded PEM>`, the contents
   of the server's `public_key.pem` in its data directory.
 - **Opt in to fetching the key:** `?allowPublicKeyRetrieval=true` accepts the
@@ -1678,7 +1681,10 @@ NEXUS_DB_URL='mysql://nexus:secret@db.internal:3306/nexus?ssl={"verifyIdentity":
 ```
 
 Accounts on `mysql_native_password`, and connections that already use TLS, are
-not affected.
+not affected by the key change. mysql2 3.26 also refuses two URL values it used
+to accept, whatever the transport: `enableCleartextPlugin` must be `true` or
+`false` (not `1` or `0`), and `maxPreparedStatements` must be a positive
+integer.
 
 ### Retrying interrupted MySQL schema changes
 

@@ -26,7 +26,10 @@ All notable changes to Ferrum Nexus are documented here. The format follows
   `?allowPublicKeyRetrieval=true` to `NEXUS_DB_URL`; see
   [MySQL](docs/operations.md#authenticating-over-a-connection-without-tls).
   Nexus does not opt in for you. Connections that already use TLS, and
-  `mysql_native_password` accounts, are unaffected.
+  `mysql_native_password` accounts, are unaffected by this. The same release
+  also refuses to start with `enableCleartextPlugin` set to anything but `true`
+  or `false`, or `maxPreparedStatements` set to anything but a positive integer,
+  in the URL.
 
 ### Changed
 
