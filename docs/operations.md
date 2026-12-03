@@ -1321,14 +1321,16 @@ collection on MongoDB) in two places:
 Every initial ledger-validation or startup refusal (before any migration work
 begins) exits non-zero **before any schema or data change is written**, so
 existing tables, indexes, ledger rows and application data are left exactly as
-they were (on SQLite, opening a file-backed database still sets
-`journal_mode = WAL` before the schema check runs, which updates the SQLite
-file header if the file was in `DELETE` mode; if a non-empty database had no
+they were. Three narrow exceptions apply to auxiliary state rather than
+application tables or data: on SQLite, opening a file-backed database sets
+`journal_mode = WAL` before the schema check runs (updating the SQLite file
+header if the file was in `DELETE` mode); if a non-empty database had no
 `schema_migrations` table yet, the check creates an empty `schema_migrations`
-table before refusing without modifying existing tables or data; and once the
-migrate command begins a migration on MySQL or MongoDB, it records an
-`in_progress` marker before checking or applying each step). Both also refuse
-to run when this release's migrations
+table before refusing; and on MongoDB, passing `--force-unlock` deletes the
+`schema_migrations_lock` document before reading the ledger. Once the migrate
+command starts applying a migration on MySQL (after preflight validation passes)
+or MongoDB, it records an `in_progress` marker before applying schema or
+document changes. Both also refuse to run when this release's migrations
 are missing or altered: the server compiles in the list of migrations it ships,
 with their checksums (`server/src/db/migration-manifest.ts`), and checks the
 packaged SQL files and the MongoDB steps against it, so an incomplete image
