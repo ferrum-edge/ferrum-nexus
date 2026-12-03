@@ -20,7 +20,11 @@ import assert from 'node:assert/strict';
 import { after, afterEach, before, describe, it } from 'node:test';
 
 import {
+  consumerUsernameForUser,
+  MAX_ACL_GROUPS_PER_CONSUMER,
   type ApiErrorBody,
+  type ApproveAccessRequestResponse,
+  type CreateAccessRequestResponse,
   type PublishApiResponse,
   type UpdateApiResponse,
 } from '@ferrum-nexus/shared';
@@ -666,6 +670,139 @@ describe('first-class plugin ownership', () => {
       } finally {
         harness.edgeClient.pluginConfigs.listByProxy = listByProxy;
       }
+    });
+
+    it('unwinds snapshot drift cleanly when MCP enrollment reaches mutateAclGroups but skips the consumer PUT', async () => {
+      const { id, proxyId } = await publish({
+        requestable: true,
+        rate_limit: { limit: 100, window_seconds: 60 },
+      });
+      const limiterId = (await recordOf(id)).rate_limit;
+      assert.ok(limiterId);
+
+      // Provision an active grantee whose consumer has room for one more group
+      // during enrollment's fast-path read, then fills to Edge's cap right
+      // before mutateAclGroups runs its authoritative verification read.
+      const grantee = await harness.registerUser({ role: 'client' });
+      const requestRes = await harness.authed(grantee, {
+        method: 'POST',
+        url: '/api/access-requests',
+        payload: { api_id: id, justification: 'Use agent tools' },
+      });
+      assert.equal(requestRes.statusCode, 201, requestRes.body);
+      const requestId = requestRes.json<CreateAccessRequestResponse>().access_request.id;
+      const approveRes = await harness.authed(provider, {
+        method: 'POST',
+        url: `/api/access-requests/${requestId}/approve`,
+      });
+      assert.equal(approveRes.statusCode, 200, approveRes.body);
+      const grantId = approveRes.json<ApproveAccessRequestResponse>().grant.id;
+
+      const fillConsumerGroups = (count: number): void => {
+        const consumer = harness.edge.consumerByUsername(consumerUsernameForUser(grantee.user.id));
+        assert.ok(consumer);
+        const held = consumer.acl_groups.length;
+        consumer.acl_groups = [
+          ...consumer.acl_groups,
+          ...Array.from({ length: count - held }, (_, index) => `operator:team-${held + index}`),
+        ];
+      };
+      fillConsumerGroups(MAX_ACL_GROUPS_PER_CONSUMER - 1);
+
+      const provisioner = harness.services.credentials.provisioner;
+      const mutate = provisioner.mutateAclGroups.bind(provisioner);
+      let enteredMutate = 0;
+      provisioner.mutateAclGroups = async (...args) => {
+        enteredMutate += 1;
+        provisioner.mutateAclGroups = mutate;
+        fillConsumerGroups(MAX_ACL_GROUPS_PER_CONSUMER);
+        return mutate(...args);
+      };
+
+      const snapshot = harness.edgeClient.deployments.snapshot;
+      let detachedAtSnapshot = false;
+      harness.edgeClient.deployments.snapshot = async (...args) => {
+        if (!detachedAtSnapshot) {
+          detachedAtSnapshot = true;
+          const proxy = harness.edge.proxies.get(`nexus/${proxyId}`);
+          assert.ok(proxy);
+          proxy.plugins = associatedIds(proxyId)
+            .filter((pluginId) => pluginId !== limiterId)
+            .map((plugin_config_id) => ({ plugin_config_id }));
+        }
+        return snapshot(...args);
+      };
+
+      const consumerPutsBefore = harness.edge.callsTo('PUT', '/consumers').length;
+      const repairAuditsBefore = (await harness.auditRows('api.gateway_repair_required')).length;
+      try {
+        const refused = await patch(id, {
+          spec_enforcement: 'routes',
+          agents: {
+            operations: [
+              { path: '/invoices', method: 'GET', name: 'list_invoices', description: 'List' },
+            ],
+          },
+        });
+        assert.equal(refused.statusCode, 409, refused.body);
+      } finally {
+        provisioner.mutateAclGroups = mutate;
+        harness.edgeClient.deployments.snapshot = snapshot;
+      }
+
+      assert.equal(enteredMutate, 1, 'enrollment entered mutateAclGroups');
+      assert.equal(
+        harness.edge.callsTo('PUT', '/consumers').length,
+        consumerPutsBefore,
+        'no consumer PUT was issued when the locked cap check skipped enrollment',
+      );
+      const skipped = (await harness.auditRows('access.mcp_enroll_skip')).filter(
+        (row) => row.target_id === grantId,
+      );
+      assert.equal(skipped.length, 1);
+      assert.equal((await harness.store.apis.findById(id))?.gateway_state, 'deployed');
+      assert.equal(await harness.store.settings.get(`gateway_recovery:nexus:${id}`), null);
+      assert.equal(
+        (await harness.auditRows('api.gateway_repair_required')).length,
+        repairAuditsBefore,
+      );
+    });
+
+    it('preserves repair_required while clearing the unused journal when the proxy disappears before snapshot capture', async () => {
+      const { id, proxyId } = await publish();
+      const snapshot = harness.edgeClient.deployments.snapshot;
+      let removedBeforeSnapshot = false;
+      harness.edgeClient.deployments.snapshot = async (...args) => {
+        if (!removedBeforeSnapshot) {
+          removedBeforeSnapshot = true;
+          harness.edge.proxies.delete(`nexus/${proxyId}`);
+        }
+        return snapshot(...args);
+      };
+
+      try {
+        const refused = await patch(id, { spec_enforcement: 'routes' });
+        assert.equal(refused.statusCode, 409, refused.body);
+      } finally {
+        harness.edgeClient.deployments.snapshot = snapshot;
+      }
+
+      const after = await harness.store.apis.findById(id);
+      assert.equal(after?.gateway_state, 'repair_required');
+      assert.equal(after?.ferrum_proxy_id, proxyId);
+      assert.equal(await harness.store.settings.get(`gateway_recovery:nexus:${id}`), null);
+
+      // Because the unused conversion journal was cleared, gateway restore can
+      // confirm the missing proxy and rebuild the deployment cleanly.
+      const restored = await harness.authed(provider, {
+        method: 'POST',
+        url: `/api/apis/${id}/restore-gateway`,
+      });
+      assert.equal(restored.statusCode, 200, restored.body);
+      const rebuilt = await harness.store.apis.findById(id);
+      assert.equal(rebuilt?.gateway_state, 'deployed');
+      assert.ok(rebuilt?.ferrum_proxy_id);
+      assert.ok(harness.edge.proxies.has(`nexus/${rebuilt.ferrum_proxy_id}`));
     });
 
     it('refuses conversion + CORS enable when an operator attaches CORS before conversion reads', async () => {

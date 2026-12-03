@@ -6554,7 +6554,6 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
         );
       });
       try {
-        mutated = true;
         await credentials.provisioner.mutateAclGroups(
           consumerId,
           (current) => {
@@ -6569,6 +6568,9 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
             skipInactiveUser: true,
             absentIsDone: true,
             skipUnchanged: true,
+            beforeWrite: () => {
+              mutated = true;
+            },
           },
         );
       } catch (error) {
@@ -6899,11 +6901,24 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
         // The live gateway changed between our initial read and the snapshot
         // before any consumer enrollment or gateway teardown ran; clear the
         // pre-teardown recovery journal so the live deployment is not stranded.
+        // Only restore `deployed` when the authoritative snapshot confirms the
+        // proxy still exists in this namespace; if the proxy is confirmed gone
+        // (or the snapshot is invalid), keep `repair_required` while clearing
+        // the unused conversion journal so gateway restore can rebuild it.
         if (!enrolled && !recovery.mutations?.length) {
+          const proxyStillPresent =
+            isDeploymentSnapshot(originalAuthority) &&
+            originalAuthority.proxies.some(
+              (proxy) => proxy.id === proxyId && proxy.namespace === originalAuthority.namespace,
+            );
           await store.transaction(
             async (tx) => {
               const latest = await tx.apis.findById(api.id);
-              if (latest?.gateway_state === 'repair_required') {
+              if (
+                proxyStillPresent &&
+                latest?.ferrum_proxy_id === proxyId &&
+                latest.gateway_state === 'repair_required'
+              ) {
                 await tx.apis.update(api.id, { gateway_state: 'deployed' });
               }
               await deleteRecoveryJournal(tx, deps.crypto, recoveryKey(api.id));
