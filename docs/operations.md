@@ -899,9 +899,10 @@ Do steps 1 to 3 on Edge v0.9.20 with Nexus `v0.6.0` still running:
    export into a scratch Edge v0.9.21 instance: a successful restore is the
    proof.
 
-4. **Stop Nexus and take the paired Nexus and Edge backup**
-   ([Ordering and consistency](#ordering-and-consistency)), with a fresh Edge
-   `GET /backup` that passes the check in step 3.
+4. **Stop Nexus and take the paired Nexus and Edge backup** following steps
+   1–3 of [Ordering and consistency](#ordering-and-consistency), with a fresh
+   Edge `GET /backup` that passes the check in step 3. Keep every Nexus
+   instance stopped until step 6 so nothing writes after the rollback backup.
 5. **Upgrade Edge to v0.9.21**, the control plane and every data plane
    together, rebuilding a SQL Edge database through that backup as the Edge
    guide's build-out procedure says.
@@ -2004,10 +2005,14 @@ rotated in that window ([§12](#12-the-credential-mirror)).
 ### Compatible versions
 
 - **Nexus:** restore into the Nexus release that wrote the backup. From the 1.0
-  baseline onward, you may also restore into a later release after upgrading
-  Edge to its paired release and running the new Nexus release's migrate command
-  against the restored database, as for any upgrade (the later release's server
-  refuses to start until you do; see [schema and upgrades](#schema-and-upgrades)).
+  baseline onward, to move a restored backup onto a later release, start the
+  original Nexus release on the restored Edge pairing first whenever the target
+  release pairs with a newer Edge release so you can run the preflight of every
+  intervening Edge release, then follow [upgrading Nexus](#upgrading-nexus) to
+  stop Nexus, upgrade Edge and run the new release's migrate command (if Edge
+  stays on the same release, you can run the migrate command directly while
+  Nexus is still stopped; the later release's server refuses to start until you
+  do; see [schema and upgrades](#schema-and-upgrades)).
   For a `v0.6.0` backup (on MongoDB or SQL), restore both halves into `v0.6.0`
   on Edge `v0.9.20` first, then follow
   [Upgrading to Edge v0.9.21](#upgrading-to-edge-v0921) so Edge's `v0.9.21`
@@ -2046,11 +2051,15 @@ It is the only way to keep issued credentials working.
    `FERRUM_ADMIN_JWT_SECRET`, `FERRUM_ADMIN_JWT_ISSUER` and `FERRUM_NAMESPACE`,
    and `FERRUM_ADMIN_URL` pointing at the restored gateway. The startup
    schema check should find the schema current and do nothing. From the 1.0
-   baseline onward, to restore into a later release instead, upgrade Edge to
-   that release's paired version and run the new release's migrate command
-   against the restored database with every instance still stopped
-   ([upgrading Nexus](#upgrading-nexus), steps 4–5); its server refuses to start
-   until you have. For a `v0.6.0` backup (MongoDB or SQL), restore both halves
+   baseline onward, to move onto a later release after restoring: if the target
+   release pairs with a newer Edge release, start the original Nexus release on
+   the restored pairing first to complete the preflight of every intervening
+   Edge release ([upgrading Nexus](#upgrading-nexus), step 1), then stop every
+   Nexus instance, take a fresh paired backup if preflight changed anything,
+   upgrade Edge, and run the new release's migrate command (steps 2–5); if Edge
+   stays on the same release, run the new release's migrate command directly
+   with every Nexus instance still stopped (step 5). The later release's server
+   refuses to start until the migrate command has run. For a `v0.6.0` backup (MongoDB or SQL), restore both halves
    into `v0.6.0` on Edge `v0.9.20` first and move forward via
    [Upgrading to Edge v0.9.21](#upgrading-to-edge-v0921) (so Edge runs its
    `v0.9.21` preflight and upgrade before this build opens the portal, keeping
