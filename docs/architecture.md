@@ -584,11 +584,11 @@ row (for example after partial recovery or manual database repair), Nexus never
 guesses ownership from plugin settings and requires a recorded config id before
 replacing or deleting any config:
 
-| Situation                                             | Result                                                                                           |
-| ----------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
-| Role not used by the API, or no same-name config live | Settled as owning nothing (`NULL`) on the first successful change.                               |
-| Existing `auth`, `access_control`, or `cors` config   | Left unrecorded. A `PATCH` touching that role gets `409 CONFLICT` naming the plugin and ids.     |
-| Existing `rate_limit` config                          | Left to the operator; the portal records `NULL` and creates its own limiter beside it on change. |
+| Situation                                           | Result                                                                                           |
+| --------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| No same-name config live                            | Settled as owning nothing (`NULL`) on the first successful change.                               |
+| Existing `auth`, `access_control`, or `cors` config | Left unrecorded. A `PATCH` touching that role gets `409 CONFLICT` naming the plugin and ids.     |
+| Existing `rate_limit` config                        | Left to the operator; the portal records `NULL` and creates its own limiter beside it on change. |
 
 The operator resolves a `409` by removing the unrecorded config or restoring
 the ownership record. Configs left beside the portal's are listed on the audit

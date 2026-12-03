@@ -1171,16 +1171,16 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
    * from plugin settings and never replaces or deletes an unrecorded plugin
    * config:
    *
-   * - If the API does not use that role, or the proxy carries no config of
-   *   that plugin name, the role is settled as owning nothing (`null`), and
-   *   any same-name configs on an unused role are recorded as `unowned`.
-   * - If the API uses `auth`, `access_control` or `cors` and the proxy already
-   *   carries a config of that name, the role is `unrecorded`: `update` refuses
-   *   to touch it rather than delete or duplicate an operator's config, and
-   *   leaves it unrecorded until the operator resolves it.
-   * - If the API uses `rate_limit` and the proxy carries existing limiters,
-   *   they are treated as `unowned` (`ids.rate_limit = null`) so Nexus creates
-   *   its own recorded limiter beside them without modifying or deleting them.
+   * - If the proxy carries no config of that plugin name, the role is settled
+   *   as owning nothing (`null`).
+   * - If the proxy carries an existing `auth`, `access_control` or `cors`
+   *   config (whether or not the API currently enables that role), the role is
+   *   `unrecorded`: `update` refuses any change touching that role rather than
+   *   delete, replace or duplicate an operator's config, and leaves it
+   *   unrecorded until the operator resolves it.
+   * - If the proxy carries existing `rate_limit` configs, they are treated as
+   *   `unowned` (`ids.rate_limit = null`) so Nexus creates its own recorded
+   *   limiter beside them without modifying or deleting them.
    */
   interface FirstClassOwnership {
     /** What `api_gateway_plugins` holds now: recorded roles only. */
@@ -1193,16 +1193,16 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
     /** The owned config on the proxy for each recorded role, when it is still there. */
     live: Partial<Record<ApiGatewayPluginRole, EdgePluginConfig>>;
     /**
-     * Unrecorded roles in use whose proxy carries configs of the role's plugin
-     * name and must not be replaced, deleted or duplicated without a recorded
-     * id, mapped to those configs' ids.
+     * Unrecorded `auth`, `access_control`, or `cors` roles whose proxy carries
+     * configs of the role's plugin name and must not be replaced, deleted or
+     * duplicated without a recorded id, mapped to those configs' ids.
      */
     unrecorded: Partial<Record<ApiGatewayPluginRole, string[]>>;
     /**
-     * Same-name configs on the proxy that an unrecorded role this reading
-     * settles as `null` leaves beside the portal's own (on an unused role or
-     * `rate_limit`). The first change that records the role settles them as an
-     * operator's, so its audit row names them.
+     * Same-name `rate_limit` configs on the proxy that an unrecorded role this
+     * reading settles as `null` leaves beside the portal's own. The first
+     * change that records the role settles them as an operator's, so its audit
+     * row names them.
      */
     unowned: Partial<Record<ApiGatewayPluginRole, string[]>>;
   }
@@ -1242,14 +1242,6 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
     return CORS_PLUGIN;
   }
 
-  /** Whether the API's own settings call for a config in this role. */
-  function firstClassRoleInUse(api: ApiRecord, role: ApiGatewayPluginRole): boolean {
-    if (role === 'auth') return true;
-    if (role === 'access_control') return api.requestable;
-    if (role === 'rate_limit') return api.rate_limit !== null;
-    return api.cors !== null;
-  }
-
   /** See {@link FirstClassOwnership}. */
   async function firstClassOwnership(
     api: ApiRecord,
@@ -1276,9 +1268,8 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
       // Unrecorded: never guess ownership from plugin settings or adopt a
       // live config without a recorded config id.
       const sameName = plugins.filter((plugin) => plugin.plugin_name === name);
-      if (!firstClassRoleInUse(api, role) || sameName.length === 0) {
+      if (sameName.length === 0) {
         ids[role] = null;
-        if (sameName.length > 0) unowned[role] = sameName.map((plugin) => plugin.id);
         continue;
       }
       const configIds = sameName.map((plugin) => plugin.id);
@@ -3591,16 +3582,14 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
         // ── Which first-class configs are the portal's to change ──────────
         //
         // By recorded id, never by plugin name — see `firstClassOwnership`.
-        // An unrecorded API whose configs cannot be told apart from an
-        // operator's is refused here, before the undo stack exists and before
-        // a single gateway write, rather than resolved by guessing: a guess
-        // is how an operator's own limiter used to be rewritten.
+        // Any change touching an unrecorded `auth`, `access_control`, or `cors`
+        // role with existing live configs is refused here, before the undo
+        // stack exists and before a single gateway write.
         //
         // "Touch" means a write below will change that config. The SPA submits
-        // the whole settings block on every save, so a replayed quota or CORS
-        // policy is not a touch — and a replay only ever repairs the
-        // association of a config the portal owns, which an ambiguous role
-        // does not have.
+        // the whole settings block on every save, so a replayed setting is not
+        // a touch — and a replay only ever repairs the association of a config
+        // the portal has a recorded id for.
         const owned = await firstClassOwnership(api, plugins);
         const touched = new Set<ApiGatewayPluginRole>();
         if (proxyId) {
@@ -3609,12 +3598,6 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
           }
           if (patch.requestable !== undefined && patch.requestable !== api.requestable) {
             touched.add('access_control');
-          }
-          if (
-            patch.rate_limit !== undefined &&
-            !isDeepStrictEqual(patch.rate_limit, api.rate_limit)
-          ) {
-            touched.add('rate_limit');
           }
           const nextCors = patch.cors === undefined ? api.cors : patch.cors;
           const nextMethods =

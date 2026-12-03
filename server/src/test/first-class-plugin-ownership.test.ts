@@ -522,19 +522,57 @@ describe('first-class plugin ownership', () => {
       assert.notEqual(owned, 'op-unset');
     });
 
-    it('names same-name configs of a role the API does not use when it records it', async () => {
+    it('refuses enabling CORS or access control beside an unrecorded config and keeps the role unrecorded', async () => {
       const { id, proxyId } = await publish();
       await forgetRecord(id);
-      seedOperatorConfig(proxyId, 'cors', 'op-unused-cors', {
+      const operatorCors = seedOperatorConfig(proxyId, 'cors', 'op-unrecorded-cors', {
         allowed_origins: ['https://ops.example.com'],
         allow_credentials: false,
       });
+      const operatorAcl = seedOperatorConfig(proxyId, 'access_control', 'op-unrecorded-acl', {
+        allowed_groups: ['operators'],
+      });
+      const createsBefore = harness.edge.callsTo('POST', '/plugins/config').length;
 
-      const renamed = await patch(id, { description: 'Recorded beside an operator policy' });
+      // An unrelated edit leaves both unrecorded roles unrecorded rather than
+      // settling them as `null`.
+      const renamed = await patch(id, { description: 'Renamed beside unrecorded cors and acl' });
       assert.equal(renamed.statusCode, 200, renamed.body);
-      assert.equal((await recordOf(id)).cors, null);
+      const record = await recordOf(id);
+      assert.equal('cors' in record, false);
+      assert.equal('access_control' in record, false);
+      assertUntouched(proxyId, operatorCors);
+      assertUntouched(proxyId, operatorAcl);
+
+      // Enabling CORS or requestable still gets 409 CONFLICT and creates nothing.
+      const refusedCors = await patch(id, {
+        cors: { allowed_origins: ['https://app.example.com'], allow_credentials: false },
+      });
+      assert.equal(refusedCors.statusCode, 409, refusedCors.body);
+      assert.deepEqual(refusalDetails(refusedCors.body).plugin_names, ['cors']);
+      assert.deepEqual(refusalDetails(refusedCors.body).plugin_config_ids, ['op-unrecorded-cors']);
+      assert.equal(configsNamed(proxyId, 'cors').length, 1);
+      assertUntouched(proxyId, operatorCors);
+
+      const refusedAcl = await patch(id, { requestable: true });
+      assert.equal(refusedAcl.statusCode, 409, refusedAcl.body);
+      assert.deepEqual(refusalDetails(refusedAcl.body).plugin_names, ['access_control']);
+      assert.deepEqual(refusalDetails(refusedAcl.body).plugin_config_ids, ['op-unrecorded-acl']);
+      assert.equal(configsNamed(proxyId, 'access_control').length, 1);
+      assertUntouched(proxyId, operatorAcl);
+      assert.equal(harness.edge.callsTo('POST', '/plugins/config').length, createsBefore);
+    });
+
+    it('names an unrecorded operator limiter when settling an unused rate_limit role', async () => {
+      const { id, proxyId } = await publish();
+      await forgetRecord(id);
+      seedOperatorConfig(proxyId, 'rate_limiting', 'op-unused-limiter', OPERATOR_LIMIT);
+
+      const renamed = await patch(id, { description: 'Recorded beside an operator limiter' });
+      assert.equal(renamed.statusCode, 200, renamed.body);
+      assert.equal((await recordOf(id)).rate_limit, null);
       assert.deepEqual(await unownedIn(id), [
-        { plugin_name: 'cors', plugin_config_id: 'op-unused-cors' },
+        { plugin_name: 'rate_limiting', plugin_config_id: 'op-unused-limiter' },
       ]);
     });
 

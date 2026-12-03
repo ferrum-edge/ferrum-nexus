@@ -1551,8 +1551,9 @@ migrations before it stay applied and recorded.
   server before its acknowledgement was lost, the command reports failure even
   though the ledger row already says `applied`. Fix the cause and run step 5
   again with the same release: it is safe to re-run, and will either resume an
-  `in_progress` migration (skipping what already landed) or find the schema
-  already current. On MySQL, a preflight refusal (for example an unsupported
+  `in_progress` migration (skipping what already landed), skip the already
+  applied migration and run any remaining ones, or find the schema already
+  current if no migrations remain. On MySQL, a preflight refusal (for example
   statement or a `CREATE TABLE` target that already exists) exits before
   inserting an `in_progress` row and before running any DDL. A column, index or
   constraint that exists with another definition is refused; restore the
