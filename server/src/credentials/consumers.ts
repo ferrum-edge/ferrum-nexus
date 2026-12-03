@@ -149,14 +149,6 @@ export interface MutateAclGroupsOptions {
    */
   absentIsDone?: boolean;
   /**
-   * Runs **inside** the critical section immediately before the gateway PUT is
-   * issued (after `requireActiveUser`, `guard`, `absentIsDone`,
-   * `assertAclGroupCap`, and `skipUnchanged` have all decided to write).
-   * Useful for callers that need to know whether a consumer write was actually
-   * attempted.
-   */
-  beforeWrite?: () => void;
-  /**
    * Runs **inside** the critical section, once the gateway write has landed,
    * before the consumer key is released.
    *
@@ -388,7 +380,6 @@ export function createConsumerProvisioner(deps: ConsumerProvisionerDeps): Consum
           // verification row. Existing mutation callers retain their row PUT.
           return edge.consumers.get(ferrumConsumerId);
         }
-        options?.beforeWrite?.();
         const written = await edge.consumers.replace(
           ferrumConsumerId,
           consumerWithAclGroups(current, groups),

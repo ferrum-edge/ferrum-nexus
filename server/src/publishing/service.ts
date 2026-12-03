@@ -6785,16 +6785,15 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
    * `access.mcp_enroll` intent row before its write. An API recorded under
    * another namespace enrolls nobody.
    */
-  async function enrollAllToolGrantees(apiId: Uuid, subject: string): Promise<boolean> {
+  async function enrollAllToolGrantees(apiId: Uuid, subject: string): Promise<void> {
     const group = mcpAllGroupForApi(apiId);
     // The approval group rule every other writer applies (issue #659): an API
     // still recorded under another namespace has no group to earn on this
     // namespace's consumers, and restore, repair and recovery would take one
     // off again. Read under the caller's proxy lease, so it is the current row.
-    if (!apiInNamespace(await store.apis.findById(apiId), namespace)) return false;
+    if (!apiInNamespace(await store.apis.findById(apiId), namespace)) return;
     // The acting account, read once, when the first enrollment needs it.
     let actor: UserRecord | null | undefined;
-    let mutated = false;
     for (const grant of await store.grants.listActiveByApi(apiId)) {
       if (grant.approved_tools != null) continue;
       if ((await store.users.findById(grant.user_id))?.status !== 'active') continue;
@@ -6863,9 +6862,6 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
             skipInactiveUser: true,
             absentIsDone: true,
             skipUnchanged: true,
-            beforeWrite: () => {
-              mutated = true;
-            },
           },
         );
       } catch (error) {
@@ -6874,7 +6870,6 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
         await skip(count);
       }
     }
-    return mutated;
   }
 
   /**
@@ -7176,14 +7171,13 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
         restoreError,
         ip,
       });
-    let enrolled = false;
     let preTeardownAborted = false;
     try {
       // Enrollment is an acknowledged consumer mutation. It must precede the
       // namespace comparison token, never invalidate an admitted original, so
       // a conversion that turns agents on enrolls here and its builds never do.
       if (agentsFirstEnabled(api.agents ?? null, nextAgents)) {
-        enrolled = await enrollAllToolGrantees(api.id, actor.id);
+        await enrollAllToolGrantees(api.id, actor.id);
       }
       const originalAuthority = await edge.deployments.snapshot(actor.id);
       try {
@@ -7194,14 +7188,15 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
         });
       } catch (snapshotDrift) {
         // The live gateway changed between our initial read and the snapshot
-        // before any consumer enrollment or gateway teardown ran; clear the
-        // pre-teardown recovery journal so the live deployment is not stranded.
-        // Only restore `deployed` when the authoritative snapshot confirms the
-        // proxy and its required gateway policies are still intact; if the proxy
-        // is confirmed gone or a required policy drifted (or the snapshot is
-        // invalid), keep `repair_required`, clear the unused conversion journal
-        // so gateway restore can act, and emit `api.gateway_repair_required`.
-        if (!enrolled && !recovery.mutations?.length) {
+        // (or carried an unreplayable proxy_group association) before any
+        // gateway teardown ran; clear the unused pre-teardown recovery journal
+        // so the live deployment is not stranded. Restore `deployed` when the
+        // authoritative snapshot confirms the proxy and its required gateway
+        // policies are still intact; if the proxy is confirmed gone or a
+        // required policy drifted (or the snapshot is invalid), keep
+        // `repair_required`, clear the unused conversion journal so gateway
+        // restore can act, and emit `api.gateway_repair_required`.
+        if (!recovery.mutations?.length) {
           const validSnapshot = isDeploymentSnapshot(originalAuthority);
           const proxyConfirmedAbsent =
             validSnapshot &&
@@ -7279,6 +7274,35 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
         throw snapshotDrift;
       }
       if (!(await deploymentMatches(api, originalSpec, before))) {
+        // When only optional quota (`rate_limit`) drifted while all required
+        // policies remain intact before any teardown ran, clear the unused
+        // journal and restore `deployed` so the provider can repair the quota
+        // via ordinary `PATCH` instead of stranding the API in `repair_required`.
+        if (
+          !recovery.mutations?.length &&
+          (await snapshotRequiredPoliciesIntact(
+            api,
+            originalSpec,
+            originalAuthority,
+            proxyId,
+            beforePlugins,
+          ))
+        ) {
+          await store.transaction(
+            async (tx) => {
+              const latest = await tx.apis.findById(api.id);
+              if (
+                latest?.ferrum_proxy_id === proxyId &&
+                latest.gateway_state === 'repair_required'
+              ) {
+                await tx.apis.update(api.id, { gateway_state: 'deployed' });
+              }
+              await deleteRecoveryJournal(tx, deps.crypto, recoveryKey(api.id));
+            },
+            { requireAtomic: true },
+          );
+          preTeardownAborted = true;
+        }
         throw conflict('The original gateway deployment does not match its catalog revision');
       }
       recovery.originalAuthority = originalAuthority;

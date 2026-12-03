@@ -1259,6 +1259,111 @@ describe('first-class plugin ownership', () => {
       assert.match(nothingToRestore.json<ApiErrorBody>().error.message, /nothing to restore/i);
     });
 
+    it('unwinds cleanly on drifted optional quota so the provider can repair rate_limit and convert', async () => {
+      const { id, proxyId } = await publish({
+        rate_limit: { limit: 100, window_seconds: 60 },
+      });
+      const limiterId = (await recordOf(id)).rate_limit;
+      assert.ok(limiterId);
+      const limiter = stored(limiterId);
+      assert.ok(limiter);
+      limiter.config = {
+        ...(limiter.config as Record<string, unknown>),
+        limits: [{ scope: 'default', window_seconds: 60, max_requests: 42 }],
+      };
+
+      const repairAuditsBefore = (await harness.auditRows('api.gateway_repair_required')).filter(
+        (row) => row.target_id === id,
+      ).length;
+      const refused = await patch(id, { spec_enforcement: 'routes' });
+      assert.equal(refused.statusCode, 409, refused.body);
+      assert.equal((await harness.store.apis.findById(id))?.gateway_state, 'deployed');
+      assert.equal(await harness.store.settings.get(`gateway_recovery:nexus:${id}`), null);
+      assert.equal(
+        (await harness.auditRows('api.gateway_repair_required')).filter(
+          (row) => row.target_id === id,
+        ).length,
+        repairAuditsBefore,
+      );
+
+      // Because the API stayed deployed with no stranded journal, the provider
+      // can clear or update rate_limit via ordinary PATCH and then convert.
+      const cleared = await patch(id, { rate_limit: null });
+      assert.equal(cleared.statusCode, 200, cleared.body);
+      const converted = await patch(id, { spec_enforcement: 'routes' });
+      assert.equal(converted.statusCode, 200, converted.body);
+      assert.equal((await harness.store.apis.findById(id))?.spec_enforcement, 'routes');
+      assert.equal((await harness.store.apis.findById(id))?.ferrum_proxy_id, proxyId);
+    });
+
+    it('keeps a healthy proxy_group deployment deployed cleanly even after MCP enrollment writes a consumer', async () => {
+      const { id, proxyId } = await publish({ requestable: true });
+      const grantee = await harness.registerUser({ role: 'client' });
+      const requestRes = await harness.authed(grantee, {
+        method: 'POST',
+        url: '/api/access-requests',
+        payload: { api_id: id, justification: 'Use agent tools' },
+      });
+      assert.equal(requestRes.statusCode, 201, requestRes.body);
+      const requestId = requestRes.json<CreateAccessRequestResponse>().access_request.id;
+      const approveRes = await harness.authed(provider, {
+        method: 'POST',
+        url: `/api/access-requests/${requestId}/approve`,
+      });
+      assert.equal(approveRes.statusCode, 200, approveRes.body);
+
+      const groupConfigId = 'op-mcp-proxy-group-plugin';
+      harness.edge.pluginConfigs.set(`nexus/${groupConfigId}`, {
+        id: groupConfigId,
+        namespace: 'nexus',
+        plugin_name: 'cors',
+        scope: 'proxy_group',
+        enabled: true,
+        config: { allowed_origins: ['https://ops.example.com'] },
+      });
+      const proxy = harness.edge.proxies.get(`nexus/${proxyId}`);
+      assert.ok(proxy);
+      proxy.plugins = [...associatedIds(proxyId), groupConfigId].map((plugin_config_id) => ({
+        plugin_config_id,
+      }));
+
+      const consumerPutsBefore = harness.edge.callsTo('PUT', '/consumers').length;
+      const repairAuditsBefore = (await harness.auditRows('api.gateway_repair_required')).filter(
+        (row) => row.target_id === id,
+      ).length;
+      const refused = await patch(id, {
+        spec_enforcement: 'routes',
+        agents: {
+          operations: [
+            { path: '/invoices', method: 'GET', name: 'list_invoices', description: 'List' },
+          ],
+        },
+      });
+      assert.equal(refused.statusCode, 409, refused.body);
+      const body = refused.json<ApiErrorBody>().error;
+      assert.match(body.message, /unrepresentable plugin ownership or associations/);
+      assert.doesNotMatch(body.message, /retain the journal|run gateway restore/i);
+      assert.ok(
+        harness.edge.callsTo('PUT', '/consumers').length > consumerPutsBefore,
+        'MCP enrollment actually wrote the grantee consumer before snapshot validation',
+      );
+      assert.equal((await harness.store.apis.findById(id))?.gateway_state, 'deployed');
+      assert.equal(await harness.store.settings.get(`gateway_recovery:nexus:${id}`), null);
+      assert.equal(
+        (await harness.auditRows('api.gateway_repair_required')).filter(
+          (row) => row.target_id === id,
+        ).length,
+        repairAuditsBefore,
+      );
+
+      const nothingToRestore = await harness.authed(provider, {
+        method: 'POST',
+        url: `/api/apis/${id}/restore-gateway`,
+      });
+      assert.equal(nothingToRestore.statusCode, 409, nothingToRestore.body);
+      assert.match(nothingToRestore.json<ApiErrorBody>().error.message, /nothing to restore/i);
+    });
+
     it('refuses conversion + CORS enable when an operator attaches CORS before conversion reads', async () => {
       const { id, proxyId } = await publish();
       const existingRecord = await recordOf(id);
