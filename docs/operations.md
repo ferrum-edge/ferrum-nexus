@@ -2656,11 +2656,11 @@ database is unavailable at that moment, the log line is the only record (see
 [known limitations](known-limitations.md#gateway-writes)). Nothing repairs
 these automatically, so alert on each:
 
-| Row                           | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `api.gateway_repair_required` | A gateway deployment requires operator reconciliation (`gateway_state: repair_required` for `conversion`, `rollback`, and `orphaned_proxy`). `conversion` covers both retained-journal failures (`recovery_retained: true`, whether snapshot capture or admission failed before teardown or a post-teardown rebuild/restore failed) and pre-teardown snapshot drift or confirmed proxy absence (`recovery_retained: false`, unused journal cleared); `rollback` means a conversion could not be unwound (`recovery_retained: true`); `compensation` only logs and audits the failed undo without changing `gateway_state` (so the catalog may still show `deployed`), and means fields listed in `details.steps` may not match the catalog. |
-| `api.publish_rollback`        | A publish reached the gateway, then failed. `withdrawn: true` needs nothing. `withdrawn: false` means `details.stranded_proxy_id` may still be live on a staging path with no `apis` row.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| `api.plugin_rollback`         | A palette plugin change failed. `restored: true` needs nothing. `restored: false` means the config in `details.plugin_config_id` may still hold the attempted change; `details.step_errors` says which step failed.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| Row                           | Meaning                                                                                                                                                                                                             |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `api.gateway_repair_required` | A change could not be undone. `conversion` or `rollback` leaves a missing or partial deployment tracked as `repair_required`; `compensation` means fields listed in `details.steps` may not match the catalog.      |
+| `api.publish_rollback`        | A publish reached the gateway, then failed. `withdrawn: true` needs nothing. `withdrawn: false` means `details.stranded_proxy_id` may still be live on a staging path with no `apis` row.                           |
+| `api.plugin_rollback`         | A palette plugin change failed. `restored: true` needs nothing. `restored: false` means the config in `details.plugin_config_id` may still hold the attempted change; `details.step_errors` says which step failed. |
 
 ```sql
 SELECT created_at, action, target_id AS api_id, details_json
@@ -2679,19 +2679,9 @@ Repairs:
   stranded id, so this cannot affect the provider's retry.
 - **`api.gateway_repair_required`, `phase: "conversion"` or `"rollback"`:** restore
   the API through `POST /api/apis/:id/restore-gateway` after fresh policy permits.
-  `recovery_retained` reports whether an encrypted conversion journal is retained
-  for that restore. When `recovery_retained: true` (including pre-teardown
-  snapshot capture or admission failures as well as post-teardown or rollback
-  failures), keep its encrypted recovery setting and original proxy reference
-  until completion; if resource validation refuses, reconcile the named partial
-  resources on Edge and do not clear the flag merely because that proxy id exists.
-  When `recovery_retained: false` (pre-teardown snapshot refusals with
-  `reason: "confirmed_missing_before_conversion"` or
-  `"gateway_policy_drift_before_conversion"`), Nexus has already cleared the
-  unused conversion journal while leaving `repair_required` set, so
-  `POST /api/apis/:id/restore-gateway` proceeds without a conversion journal
-  (rebuilding a confirmed missing proxy or clearing `repair_required` once the
-  drifted gateway policy is reconciled).
+  Keep its encrypted recovery setting and original proxy reference until completion.
+  If resource validation refuses, reconcile the named partial resources on Edge;
+  do not clear the flag merely because that proxy id exists.
 - **`api.gateway_repair_required`, `phase: "compensation"`:** compare the fields
   in `details.steps` with the catalog and fix the gateway, or ask the provider
   to re-submit the `PATCH`.

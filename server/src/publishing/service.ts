@@ -294,7 +294,6 @@ import {
   conflict,
   edgeError,
   forbidden,
-  isNexusError,
   notFound,
   quotaExceeded,
   specInvalid,
@@ -1977,12 +1976,6 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
     current: ApiSpecRecord,
     live: EdgeProxy,
     expectedPath = listenPathFor(namespace, api.slug),
-    snapshot?: {
-      plugins: EdgePluginConfig[];
-      spec: { id: string; proxy_id?: string | null } | null;
-      document: Record<string, unknown> | null;
-      ignoreRateLimit?: boolean;
-    },
   ): Promise<boolean> {
     const parsed = parseOpenApiSpec(current.raw_spec);
     const upstream = resolveUpstream(parsed, api.upstream_url ?? '');
@@ -2009,7 +2002,7 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
       }
     }
     if (Boolean(live.circuit_breaker) !== api.circuit_breaker) return false;
-    const plugins = snapshot ? snapshot.plugins : await binder.listByProxy(live.id);
+    const plugins = await binder.listByProxy(live.id);
     const running = new Set(associatedIds(live));
     const owned = await firstClassOwnership(api, plugins);
     const expected: Partial<Record<ApiGatewayPluginRole, EdgePluginSettings>> = {
@@ -2023,23 +2016,13 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
         : {}),
     };
     for (const role of API_GATEWAY_PLUGIN_ROLES) {
-      if (snapshot?.ignoreRateLimit && role === 'rate_limit') continue;
       const settings = expected[role];
       const plugin = owned.live[role];
       if (settings === undefined) {
         if (plugin && plugin.enabled && running.has(plugin.id)) return false;
         continue;
       }
-      if (
-        !plugin ||
-        !plugin.enabled ||
-        !running.has(plugin.id) ||
-        plugin.proxy_id !== live.id ||
-        plugin.trigger != null
-      ) {
-        return false;
-      }
-      if (role === 'auth' && !authPolicyMatches(api.auth_plugin, plugin.config)) {
+      if (!plugin || !plugin.enabled || !running.has(plugin.id) || plugin.proxy_id !== live.id) {
         return false;
       }
       for (const [field, value] of Object.entries(settings)) {
@@ -2064,10 +2047,10 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
         return false;
       }
     }
-    const spec = snapshot ? snapshot.spec : await edge.apiSpecs.findByProxy(live.id);
+    const spec = await edge.apiSpecs.findByProxy(live.id);
     if (api.spec_enforcement !== 'routes') return !spec && !live.api_spec_id;
     if (!spec || live.api_spec_id !== spec.id || spec.proxy_id !== live.id) return false;
-    const document = snapshot ? snapshot.document : await edge.apiSpecs.documentByProxy(live.id);
+    const document = await edge.apiSpecs.documentByProxy(live.id);
     const expectedDocument = routesSpecDocument(parsed.document, {
       proxy: submittableProxyBody(live),
       ...(api.agents
@@ -2197,8 +2180,7 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
         livePlugin.api_spec_id !== spec.id ||
         livePlugin.plugin_name !== expectedPlugin.plugin_name ||
         livePlugin.enabled !== expectedPlugin.enabled ||
-        !running.has(livePlugin.id) ||
-        !isDeepStrictEqual(livePlugin.trigger ?? null, expectedPlugin.trigger ?? null)
+        !running.has(livePlugin.id)
       ) {
         return false;
       }
@@ -2225,7 +2207,7 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
         plugin.api_spec_id !== spec.id ||
         !plugin.enabled ||
         !running.has(plugin.id) ||
-        plugin.trigger != null ||
+        (!api.agents && plugin.trigger != null) ||
         settings?.enforcement_mode !== 'block' ||
         settings.validate_request !== false ||
         settings.validate_response !== false ||
@@ -2251,315 +2233,6 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
       });
       return isDeepStrictEqual(sortMatchers(actualMatchers), expectedMatchers);
     });
-  }
-
-  const RUST_WHITESPACE_EDGES = /^\p{White_Space}+|\p{White_Space}+$/gu;
-  const ASCII_HEADER_NAME = /^[A-Za-z0-9-]+$/;
-
-  /** Match Rust's `str::trim()` (`White_Space=Yes`: trims U+0085, keeps U+FEFF). */
-  function rustTrim(value: string): string {
-    return value.replace(RUST_WHITESPACE_EDGES, '');
-  }
-
-  function normalizeHeaderLocation(raw: unknown): string | null {
-    if (typeof raw !== 'string' || raw.length === 0 || rustTrim(raw) !== raw) return null;
-    if (!raw.startsWith('header:')) return null;
-    const name = raw.slice('header:'.length);
-    if (!ASCII_HEADER_NAME.test(name)) return null;
-    return `header:${name.toLowerCase()}`;
-  }
-
-  function effectiveHideCredentials(
-    authPlugin: AuthPluginType,
-    configValue: EdgePluginSettings | null | undefined,
-  ): boolean {
-    const cfg = (configValue ?? {}) as Record<string, unknown>;
-    if (typeof cfg.hide_credentials === 'boolean') return cfg.hide_credentials;
-    return authPlugin !== 'jwt_auth';
-  }
-
-  /**
-   * Whether a live auth plugin's effective settings match the defaults Nexus
-   * promises for `authPlugin`, following Ferrum Edge's normalization rules
-   * (case-insensitive HTTP header names, single-element or deduplicated
-   * `key_location` arrays, trimmed `consumer_claim_field`). Operator
-   * `hide_credentials` overrides and unrelated extra keys remain allowed
-   * (matching how {@link deploymentMatches} checks first-class roles), while
-   * changing credential lookup or JWT validation (`key_location`,
-   * `token_lookup`, `consumer_claim_field`, `require_exp`, `require_nbf`,
-   * `expected_issuer`/`expected_issuers`, `audiences`, `leeway_secs`,
-   * `algorithm`) is treated as policy drift.
-   */
-  function authPolicyMatches(
-    authPlugin: AuthPluginType,
-    configValue: EdgePluginSettings | null | undefined,
-  ): boolean {
-    if (configValue !== undefined && configValue !== null) {
-      if (typeof configValue !== 'object' || Array.isArray(configValue)) return false;
-    }
-    const cfg = (configValue ?? {}) as Record<string, unknown>;
-    if (cfg.hide_credentials !== undefined && typeof cfg.hide_credentials !== 'boolean') {
-      return false;
-    }
-    switch (authPlugin) {
-      case 'key_auth': {
-        if (cfg.key_location === undefined) return true;
-        if (typeof cfg.key_location === 'string') {
-          return normalizeHeaderLocation(cfg.key_location) === 'header:x-api-key';
-        }
-        if (Array.isArray(cfg.key_location)) {
-          if (cfg.key_location.length === 0 || cfg.key_location.length > 8) return false;
-          const unique = new Set<string>();
-          for (const entry of cfg.key_location) {
-            const normalized = normalizeHeaderLocation(entry);
-            if (!normalized) return false;
-            unique.add(normalized);
-          }
-          return unique.size === 1 && unique.has('header:x-api-key');
-        }
-        return false;
-      }
-      case 'basic_auth':
-        return true;
-      case 'jwt_auth': {
-        if (
-          cfg.token_lookup !== undefined &&
-          normalizeHeaderLocation(cfg.token_lookup) !== 'header:authorization'
-        ) {
-          return false;
-        }
-        if (
-          cfg.consumer_claim_field !== undefined &&
-          (typeof cfg.consumer_claim_field !== 'string' ||
-            rustTrim(cfg.consumer_claim_field) !== 'sub')
-        ) {
-          return false;
-        }
-        if (cfg.require_exp !== undefined && cfg.require_exp !== true) return false;
-        if (cfg.require_nbf !== undefined && cfg.require_nbf !== false) return false;
-        if (cfg.expected_issuer !== undefined) return false;
-        if (
-          cfg.expected_issuers !== undefined &&
-          (!Array.isArray(cfg.expected_issuers) || cfg.expected_issuers.length > 0)
-        ) {
-          return false;
-        }
-        if (
-          cfg.audiences !== undefined &&
-          (!Array.isArray(cfg.audiences) || cfg.audiences.length > 0)
-        ) {
-          return false;
-        }
-        if (cfg.leeway_secs !== undefined && cfg.leeway_secs !== 0) return false;
-        if (cfg.algorithm !== undefined && cfg.algorithm !== 'HS256') return false;
-        return true;
-      }
-    }
-  }
-
-  /**
-   * Extract a live proxy's deployment target from `original` for policy health
-   * validation. Unlike {@link deploymentTarget} (which refuses shared
-   * `proxy_group` associations because Nexus cannot replay them on teardown),
-   * valid `proxy_group` associations in the same namespace are allowed here so
-   * a healthy deployment blocked only by an unreplayable `proxy_group` owner
-   * stays `deployed` (matching `restore-gateway`) rather than oscillating into
-   * `repair_required`.
-   */
-  function snapshotLiveTarget(
-    original: EdgeDeploymentSnapshot,
-    proxyId: string,
-  ): {
-    proxy: EdgeProxy;
-    plugins: EdgePluginConfig[];
-    spec: Record<string, unknown> | null;
-  } | null {
-    const proxies = original.proxies.filter((proxy) => proxy.id === proxyId);
-    const specs = original.api_specs.filter((spec) => spec.proxy_id === proxyId);
-    const proxy = proxies[0];
-    if (
-      proxies.length !== 1 ||
-      !proxy ||
-      specs.length > 1 ||
-      (specs[0]?.id ?? null) !== (proxy.api_spec_id ?? null) ||
-      proxy.namespace !== original.namespace ||
-      !Array.isArray(proxy.plugins) ||
-      proxy.plugins.some((association) =>
-        Object.keys(association).some((field) => field !== 'plugin_config_id'),
-      )
-    ) {
-      return null;
-    }
-    const plugins = original.plugin_configs.filter((plugin) => plugin.proxy_id === proxyId);
-    if (
-      plugins.some(
-        (plugin) =>
-          plugin.namespace !== original.namespace ||
-          plugin.scope !== 'proxy' ||
-          (plugin.api_spec_id != null && plugin.api_spec_id !== proxy.api_spec_id),
-      )
-    ) {
-      return null;
-    }
-    const groupConfigIds = new Set(
-      original.plugin_configs
-        .filter(
-          (plugin) =>
-            plugin.namespace === original.namespace &&
-            plugin.scope === 'proxy_group' &&
-            plugin.proxy_id == null,
-        )
-        .map((plugin) => plugin.id),
-    );
-    if (
-      proxy.plugins.some(
-        (association) =>
-          !plugins.some((plugin) => plugin.id === association.plugin_config_id) &&
-          !groupConfigIds.has(association.plugin_config_id),
-      )
-    ) {
-      return null;
-    }
-    return { proxy, plugins, spec: specs[0] ?? null };
-  }
-
-  function effectiveUpstreamUnchanged(beforeProxy: EdgeProxy, observedProxy: EdgeProxy): boolean {
-    const prior = beforeProxy as unknown as Record<string, unknown>;
-    const current = observedProxy as unknown as Record<string, unknown>;
-    return (
-      (current.upstream_id ?? null) === (prior.upstream_id ?? null) &&
-      isDeepStrictEqual(current.upstream_subset ?? null, prior.upstream_subset ?? null)
-    );
-  }
-
-  async function requiredFirstClassRolesUnchanged(
-    api: ApiRecord,
-    beforePlugins: EdgePluginConfig[],
-    observedPlugins: EdgePluginConfig[],
-  ): Promise<boolean> {
-    const beforeOwned = await firstClassOwnership(api, beforePlugins);
-    const observedOwned = await firstClassOwnership(api, observedPlugins);
-    const priorAuth = beforeOwned.live.auth;
-    const currentAuth = observedOwned.live.auth;
-    if (
-      !priorAuth ||
-      !currentAuth ||
-      effectiveHideCredentials(api.auth_plugin, currentAuth.config) !==
-        effectiveHideCredentials(api.auth_plugin, priorAuth.config)
-    ) {
-      return false;
-    }
-    for (const role of ['access_control', 'cors'] as const) {
-      const prior = beforeOwned.live[role];
-      const current = observedOwned.live[role];
-      if (!prior && !current) continue;
-      if (!prior || !current || !isDeepStrictEqual(current.config ?? null, prior.config ?? null)) {
-        return false;
-      }
-    }
-    return true;
-  }
-
-  /**
-   * Whether an authoritative deployment snapshot still matches the full policy
-   * checks of {@link deploymentMatches} (routing, auth, access control, CORS,
-   * palette plugins, spec document, and route validator enforcement/matchers),
-   * excluding only optional `rate_limit` drift so a pre-teardown abort on a
-   * detached limiter can still return `deployed` and let the provider recover
-   * the quota via ordinary `PATCH`. Any concurrent semantic change on a
-   * recorded required first-class role (`auth`, `access_control`, `cors`)
-   * between preflight and snapshot is also treated as drift.
-   */
-  async function snapshotRequiredPoliciesIntact(
-    api: ApiRecord,
-    currentSpec: ApiSpecRecord,
-    original: EdgeDeploymentSnapshot,
-    proxyId: string,
-    beforePlugins: EdgePluginConfig[],
-    beforeProxy: EdgeProxy,
-    priorAuthority?: EdgeDeploymentSnapshot,
-  ): Promise<boolean> {
-    if (!isDeploymentSnapshot(original)) return false;
-    const target = snapshotLiveTarget(original, proxyId);
-    if (!target) return false;
-    if (!effectiveUpstreamUnchanged(beforeProxy, target.proxy)) return false;
-    const upstreamId = (target.proxy as unknown as Record<string, unknown>).upstream_id;
-    if (typeof upstreamId === 'string' && upstreamId.length > 0) {
-      const currentUpstream = original.upstreams.find((entry) => entry.id === upstreamId);
-      if (!currentUpstream) return false;
-      if (priorAuthority && isDeploymentSnapshot(priorAuthority)) {
-        const priorUpstream = priorAuthority.upstreams.find((entry) => entry.id === upstreamId);
-        if (!isDeepStrictEqual(currentUpstream, priorUpstream)) return false;
-      }
-    }
-    if (!(await requiredFirstClassRolesUnchanged(api, beforePlugins, target.plugins))) {
-      return false;
-    }
-    let spec: { id: string; proxy_id?: string | null } | null = null;
-    let document: Record<string, unknown> | null = null;
-    if (target.spec) {
-      if (typeof target.spec.id !== 'string') return false;
-      spec = {
-        id: target.spec.id,
-        proxy_id: typeof target.spec.proxy_id === 'string' ? target.spec.proxy_id : null,
-      };
-      try {
-        document = deploymentSpecDocument(original, target.spec);
-      } catch {
-        return false;
-      }
-    }
-    return deploymentMatches(api, currentSpec, target.proxy, listenPathFor(namespace, api.slug), {
-      plugins: target.plugins,
-      spec,
-      document,
-      ignoreRateLimit: true,
-    });
-  }
-
-  function preTeardownSnapshotError(
-    api: ApiRecord,
-    proxyId: string,
-    original: EdgeDeploymentSnapshot,
-    snapshotDrift: unknown,
-    proxyConfirmedAbsent: boolean,
-    policiesIntact: boolean,
-  ): unknown {
-    if (proxyConfirmedAbsent) {
-      return conflict(
-        'The gateway proxy for this API no longer exists; restore the gateway deployment before converting',
-        {
-          api_id: api.id,
-          proxy_id: proxyId,
-          reason: 'confirmed_missing_before_conversion',
-        },
-      );
-    }
-    const isInvalidAuthority =
-      isNexusError(snapshotDrift) &&
-      (snapshotDrift.details as { kind?: unknown } | undefined)?.kind ===
-        'deployment_authority_invalid';
-    if (!isInvalidAuthority) return snapshotDrift;
-    let detail = 'The gateway deployment could not be validated from its authoritative snapshot';
-    if (isDeploymentSnapshot(original)) {
-      try {
-        const target = deploymentTarget(original, proxyId);
-        if (target.spec) deploymentSpecDocument(original, target.spec);
-      } catch (cause) {
-        detail = errorMessage(cause);
-      }
-    }
-    if (policiesIntact) {
-      return conflict(detail, { api_id: api.id, proxy_id: proxyId });
-    }
-    return conflict(
-      `${detail}; no conversion journal was retained, so reconcile the gateway deployment and run gateway restore`,
-      {
-        api_id: api.id,
-        proxy_id: proxyId,
-        reason: 'gateway_policy_drift_before_conversion',
-      },
-    );
   }
 
   function recoveryPluginShape(plugin: EdgePluginConfig): Record<string, unknown> {
@@ -7203,74 +6876,6 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
         restoreError,
         ip,
       });
-    let preTeardownAborted = false;
-    const abortPreTeardown = async (
-      policiesIntact: boolean,
-      proxyConfirmedAbsent: boolean,
-      responseError: unknown,
-    ): Promise<never> => {
-      const repairDetails = policiesIntact
-        ? null
-        : {
-            phase: 'conversion' as const,
-            recovery_retained: false,
-            proxy_id: proxyId,
-            plugin_names: handOwnedPlugins(beforePlugins)
-              .map((plugin) => plugin.plugin_name)
-              .sort(),
-            spec_enforcement: api.spec_enforcement,
-            attempted_spec_enforcement: target,
-            reason: proxyConfirmedAbsent
-              ? 'confirmed_missing_before_conversion'
-              : 'gateway_policy_drift_before_conversion',
-            error: errorMessage(responseError),
-          };
-      let recordedRepair = false;
-      await store.transaction(
-        async (tx) => {
-          const latest = await tx.apis.findById(api.id);
-          if (
-            policiesIntact &&
-            latest?.ferrum_proxy_id === proxyId &&
-            latest.gateway_state === 'repair_required'
-          ) {
-            await tx.apis.update(api.id, { gateway_state: 'deployed' });
-          }
-          await deleteRecoveryJournal(tx, deps.crypto, recoveryKey(api.id));
-          if (repairDetails && latest?.ferrum_proxy_id === proxyId) {
-            await tx.apis.update(api.id, { gateway_state: 'repair_required' });
-            await audit
-              .forStore(tx)
-              .record(
-                { id: actor.id, role: actor.role },
-                AuditAction.API_GATEWAY_REPAIR_REQUIRED,
-                { type: 'api', id: api.id },
-                repairDetails,
-                ip,
-              );
-            recordedRepair = true;
-          }
-        },
-        { requireAtomic: true },
-      );
-      if (repairDetails && recordedRepair) {
-        deps.log?.(
-          { api_id: api.id, ...repairDetails },
-          'the spec_enforcement conversion requires gateway operator reconciliation',
-        );
-      }
-      preTeardownAborted = true;
-      throw responseError;
-    };
-    const missingProxyBeforeConversion = () =>
-      conflict(
-        'The gateway proxy for this API no longer exists; restore the gateway deployment before converting',
-        {
-          api_id: api.id,
-          proxy_id: proxyId,
-          reason: 'confirmed_missing_before_conversion',
-        },
-      );
     try {
       // Enrollment is an acknowledged consumer mutation. It must precede the
       // namespace comparison token, never invalidate an admitted original, so
@@ -7279,120 +6884,12 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
         await enrollAllToolGrantees(api.id, actor.id);
       }
       const originalAuthority = await edge.deployments.snapshot(actor.id);
-      try {
-        assertSnapshotTarget(originalAuthority, {
-          proxy: before,
-          plugins: beforePlugins,
-          document: originalSpecDocument,
-        });
-      } catch (snapshotDrift) {
-        // The live gateway changed between our initial read and the snapshot
-        // (or carried an unreplayable proxy_group association) before any
-        // gateway teardown ran; clear the unused pre-teardown recovery journal
-        // so the live deployment is not stranded. Restore `deployed` when the
-        // authoritative snapshot confirms the proxy and its required gateway
-        // policies are still intact; if the proxy is confirmed gone or a
-        // required policy drifted (or the snapshot is invalid), keep
-        // `repair_required`, clear the unused conversion journal so gateway
-        // restore can act, and emit `api.gateway_repair_required`.
-        if (!recovery.mutations?.length) {
-          const validSnapshot = isDeploymentSnapshot(originalAuthority);
-          const proxyConfirmedAbsent =
-            validSnapshot &&
-            !originalAuthority.proxies.some(
-              (proxy) => proxy.id === proxyId && proxy.namespace === originalAuthority.namespace,
-            );
-          const policiesIntact = await snapshotRequiredPoliciesIntact(
-            api,
-            originalSpec,
-            originalAuthority,
-            proxyId,
-            beforePlugins,
-            before,
-          );
-          const responseError = preTeardownSnapshotError(
-            api,
-            proxyId,
-            originalAuthority,
-            snapshotDrift,
-            proxyConfirmedAbsent,
-            policiesIntact,
-          );
-          await abortPreTeardown(policiesIntact, proxyConfirmedAbsent, responseError);
-        }
-        throw snapshotDrift;
-      }
-      const livePlugins = await binder.listByProxy(before.id);
-      const liveProxy = await edge.proxies.get(before.id, { confirmedAbsence: true });
-      if (!liveProxy && !recovery.mutations?.length) {
-        await abortPreTeardown(false, true, missingProxyBeforeConversion());
-      }
-      const liveSpec = await edge.apiSpecs.findByProxy(before.id);
-      const liveDocument =
-        api.spec_enforcement === 'routes' && liveSpec
-          ? await edge.apiSpecs.documentByProxy(before.id)
-          : null;
-      const liveObservation = { plugins: livePlugins, spec: liveSpec, document: liveDocument };
-      const expectedListenPath = listenPathFor(namespace, api.slug);
-      if (
-        !liveProxy ||
-        !(await deploymentMatches(
-          api,
-          originalSpec,
-          liveProxy,
-          expectedListenPath,
-          liveObservation,
-        ))
-      ) {
-        // Classify full match and required-policy match from the exact same
-        // post-snapshot observation (`liveProxy` + `liveObservation`), then
-        // confirm via one atomic snapshot before unwinding so no split-read
-        // race across proxy/plugin GETs can clear `repair_required`.
-        if (
-          liveProxy &&
-          !recovery.mutations?.length &&
-          effectiveUpstreamUnchanged(before, liveProxy) &&
-          (await requiredFirstClassRolesUnchanged(api, beforePlugins, livePlugins)) &&
-          (await deploymentMatches(api, originalSpec, liveProxy, expectedListenPath, {
-            ...liveObservation,
-            ignoreRateLimit: true,
-          }))
-        ) {
-          let confirmedIntact = false;
-          let confirmedAbsent = false;
-          try {
-            const confirmSnapshot = await edge.deployments.snapshot(actor.id);
-            confirmedAbsent =
-              isDeploymentSnapshot(confirmSnapshot) &&
-              !confirmSnapshot.proxies.some(
-                (proxy) => proxy.id === proxyId && proxy.namespace === confirmSnapshot.namespace,
-              );
-            if (!confirmedAbsent) {
-              confirmedIntact = await snapshotRequiredPoliciesIntact(
-                api,
-                originalSpec,
-                confirmSnapshot,
-                proxyId,
-                beforePlugins,
-                before,
-                originalAuthority,
-              );
-            }
-          } catch {
-            confirmedIntact = false;
-            confirmedAbsent = false;
-          }
-          if (confirmedAbsent) {
-            await abortPreTeardown(false, true, missingProxyBeforeConversion());
-          }
-          if (confirmedIntact) {
-            await abortPreTeardown(
-              true,
-              false,
-              conflict('The original gateway deployment does not match its catalog revision'),
-            );
-          }
-        }
+      assertSnapshotTarget(originalAuthority, {
+        proxy: before,
+        plugins: beforePlugins,
+        document: originalSpecDocument,
+      });
+      if (!(await deploymentMatches(api, originalSpec, before))) {
         throw conflict('The original gateway deployment does not match its catalog revision');
       }
       recovery.originalAuthority = originalAuthority;
@@ -7402,7 +6899,6 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
       if (!(await store.apis.findById(api.id))) throw notFound('API', api.id);
       await rebuild(target, nextAgents, true);
     } catch (error) {
-      if (preTeardownAborted) throw error;
       try {
         // A failed conditional call retains pending original authority. Even a
         // missing proxy is not permission to overlap the owner's settling task.
