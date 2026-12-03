@@ -2038,6 +2038,9 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
       ) {
         return false;
       }
+      if (role === 'auth' && !authPolicyMatches(api.auth_plugin, plugin.config)) {
+        return false;
+      }
       for (const [field, value] of Object.entries(settings)) {
         if (!isDeepStrictEqual((plugin.config as Record<string, unknown> | null)?.[field], value)) {
           return false;
@@ -2250,18 +2253,49 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
   }
 
   /**
+   * Whether a live auth plugin's effective settings match the defaults Nexus
+   * promises for `authPlugin`. Operator `hide_credentials` overrides remain
+   * allowed (e.g. legacy upstreams needing the Basic password), while changing
+   * how Edge locates or validates credentials (`key_location`, `token_lookup`,
+   * `consumer_claim_field`, `require_exp`, `algorithm`) is treated as policy
+   * drift.
+   */
+  function authPolicyMatches(
+    authPlugin: AuthPluginType,
+    configValue: EdgePluginSettings | null | undefined,
+  ): boolean {
+    const cfg = (configValue ?? {}) as Record<string, unknown>;
+    switch (authPlugin) {
+      case 'key_auth':
+        return cfg.key_location === undefined || cfg.key_location === 'header:X-API-Key';
+      case 'basic_auth':
+        return true;
+      case 'jwt_auth':
+        return (
+          (cfg.token_lookup === undefined || cfg.token_lookup === 'header:Authorization') &&
+          (cfg.consumer_claim_field === undefined || cfg.consumer_claim_field === 'sub') &&
+          (cfg.require_exp === undefined || cfg.require_exp === true) &&
+          (cfg.algorithm === undefined || cfg.algorithm === 'HS256')
+        );
+    }
+  }
+
+  /**
    * Whether an authoritative deployment snapshot still matches the full policy
    * checks of {@link deploymentMatches} (routing, auth, access control, CORS,
    * palette plugins, spec document, and route validator enforcement/matchers),
    * excluding only optional `rate_limit` drift so a pre-teardown abort on a
    * detached limiter can still return `deployed` and let the provider recover
-   * the quota via ordinary `PATCH`.
+   * the quota via ordinary `PATCH`. Any concurrent config change on a recorded
+   * required first-class role (`auth`, `access_control`, `cors`) between
+   * preflight and snapshot is also treated as drift.
    */
   async function snapshotRequiredPoliciesIntact(
     api: ApiRecord,
     currentSpec: ApiSpecRecord,
     original: EdgeDeploymentSnapshot,
     proxyId: string,
+    beforePlugins: EdgePluginConfig[],
   ): Promise<boolean> {
     if (!isDeploymentSnapshot(original)) return false;
     let target: ReturnType<typeof deploymentTarget>;
@@ -2269,6 +2303,16 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
       target = deploymentTarget(original, proxyId);
     } catch {
       return false;
+    }
+    const beforeOwned = await firstClassOwnership(api, beforePlugins);
+    const snapshotOwned = await firstClassOwnership(api, target.plugins);
+    for (const role of ['auth', 'access_control', 'cors'] as const) {
+      const prior = beforeOwned.live[role];
+      const current = snapshotOwned.live[role];
+      if (!prior && !current) continue;
+      if (!prior || !current || !isDeepStrictEqual(current.config ?? null, prior.config ?? null)) {
+        return false;
+      }
     }
     let spec: { id: string; proxy_id?: string | null } | null = null;
     let document: Record<string, unknown> | null = null;
@@ -6975,7 +7019,19 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
             originalSpec,
             originalAuthority,
             proxyId,
+            beforePlugins,
           );
+          const missingProxyError = proxyConfirmedAbsent
+            ? conflict(
+                'The gateway proxy for this API no longer exists; restore the gateway deployment before converting',
+                {
+                  api_id: api.id,
+                  proxy_id: proxyId,
+                  reason: 'confirmed_missing_before_conversion',
+                },
+              )
+            : null;
+          const responseError = missingProxyError ?? snapshotDrift;
           const repairDetails = policiesIntact
             ? null
             : {
@@ -6990,7 +7046,7 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
                 reason: proxyConfirmedAbsent
                   ? 'confirmed_missing_before_conversion'
                   : 'gateway_policy_drift_before_conversion',
-                error: errorMessage(snapshotDrift),
+                error: errorMessage(responseError),
               };
           let recordedRepair = false;
           await store.transaction(
@@ -7027,6 +7083,7 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
             );
           }
           preTeardownAborted = true;
+          throw responseError;
         }
         throw snapshotDrift;
       }

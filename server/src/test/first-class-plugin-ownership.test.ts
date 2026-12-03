@@ -783,6 +783,14 @@ describe('first-class plugin ownership', () => {
       try {
         const refused = await patch(id, { spec_enforcement: 'routes' });
         assert.equal(refused.statusCode, 409, refused.body);
+        const body = refused.json<ApiErrorBody>().error;
+        assert.match(body.message, /no longer exists; restore the gateway deployment/);
+        assert.doesNotMatch(body.message, /retain|invalid/i);
+        assert.deepEqual(body.details, {
+          api_id: id,
+          proxy_id: proxyId,
+          reason: 'confirmed_missing_before_conversion',
+        });
       } finally {
         harness.edgeClient.deployments.snapshot = snapshot;
       }
@@ -1033,6 +1041,64 @@ describe('first-class plugin ownership', () => {
       });
       assert.equal(mcpRestored.statusCode, 200, mcpRestored.body);
       assert.equal((await harness.store.apis.findById(mcpCase.id))?.gateway_state, 'deployed');
+    });
+
+    it('preserves repair_required and emits a repair alert when JWT auth require_exp drifts before snapshot capture', async () => {
+      const { id, proxyId } = await publish({ auth_plugin: 'jwt_auth' });
+      const authId = (await recordOf(id)).auth;
+      assert.ok(authId);
+      const authConfig = stored(authId);
+      assert.ok(authConfig);
+
+      const snapshot = harness.edgeClient.deployments.snapshot;
+      let weakenedJwt = false;
+      harness.edgeClient.deployments.snapshot = async (...args) => {
+        if (!weakenedJwt) {
+          weakenedJwt = true;
+          authConfig.config = { require_exp: false };
+        }
+        return snapshot(...args);
+      };
+
+      try {
+        const refused = await patch(id, { spec_enforcement: 'routes' });
+        assert.equal(refused.statusCode, 409, refused.body);
+      } finally {
+        harness.edgeClient.deployments.snapshot = snapshot;
+      }
+
+      const after = await harness.store.apis.findById(id);
+      assert.equal(after?.gateway_state, 'repair_required');
+      assert.equal(after?.ferrum_proxy_id, proxyId);
+      assert.equal(await harness.store.settings.get(`gateway_recovery:nexus:${id}`), null);
+
+      const repairAudits = (await harness.auditRows('api.gateway_repair_required')).filter(
+        (row) => row.target_id === id,
+      );
+      assert.equal(repairAudits.length, 1);
+      assert.equal(repairAudits[0]?.details.phase, 'conversion');
+      assert.equal(repairAudits[0]?.details.recovery_retained, false);
+      assert.equal(repairAudits[0]?.details.proxy_id, proxyId);
+      assert.equal(repairAudits[0]?.details.reason, 'gateway_policy_drift_before_conversion');
+
+      // While require_exp remains false, restore refuses to clear repair_required.
+      const stillBroken = await harness.authed(provider, {
+        method: 'POST',
+        url: `/api/apis/${id}/restore-gateway`,
+      });
+      assert.equal(stillBroken.statusCode, 409, stillBroken.body);
+      assert.equal((await harness.store.apis.findById(id))?.gateway_state, 'repair_required');
+
+      // Once require_exp is restored to its default on Edge, restore validates
+      // the deployment and returns it to deployed without rebuilding the proxy.
+      authConfig.config = {};
+      const restored = await harness.authed(provider, {
+        method: 'POST',
+        url: `/api/apis/${id}/restore-gateway`,
+      });
+      assert.equal(restored.statusCode, 200, restored.body);
+      assert.equal((await harness.store.apis.findById(id))?.gateway_state, 'deployed');
+      assert.equal((await harness.store.apis.findById(id))?.ferrum_proxy_id, proxyId);
     });
 
     it('refuses conversion + CORS enable when an operator attaches CORS before conversion reads', async () => {
