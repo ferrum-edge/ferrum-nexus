@@ -1480,13 +1480,13 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
     plugins: EdgePluginConfig[],
     portalOwned: EdgePluginConfig | undefined,
   ): Promise<{ remaining: string[]; proxyMissing: boolean }> {
+    const proxy = await edge.proxies.get(proxyId);
+    if (!proxy) return { remaining: [], proxyMissing: true };
     const candidates = plugins.filter(
       (plugin) =>
         plugin.plugin_name === outgoing && plugin.enabled && plugin.id !== portalOwned?.id,
     );
     if (candidates.length === 0) return { remaining: [], proxyMissing: false };
-    const proxy = await edge.proxies.get(proxyId);
-    if (!proxy) return { remaining: [], proxyMissing: true };
     const running = new Set(associatedIds(proxy));
     return {
       remaining: candidates.filter((plugin) => running.has(plugin.id)).map((plugin) => plugin.id),

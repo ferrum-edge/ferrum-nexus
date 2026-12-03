@@ -921,6 +921,33 @@ describe('first-class plugin ownership', () => {
       } finally {
         harness.edgeClient.pluginConfigs.listByProxy = listByProxy;
       }
+
+      // Same fail-fast 404 guarantee on an ordinary deployment with zero
+      // unowned outgoing auth configs when the proxy vanishes concurrently.
+      const fourth = await publish();
+      const createsBeforeFourth = harness.edge.callsTo('POST', '/plugins/config').length;
+      let deletedFourthOnRead = false;
+      harness.edgeClient.pluginConfigs.listByProxy = async (targetProxyId) => {
+        const result = await listByProxy(targetProxyId);
+        if (targetProxyId === fourth.proxyId && !deletedFourthOnRead) {
+          deletedFourthOnRead = true;
+          harness.edge.proxies.delete(`nexus/${fourth.proxyId}`);
+        }
+        return result;
+      };
+      try {
+        const ordinaryMissing = await patch(fourth.id, { auth_plugin: 'jwt_auth' });
+        assert.equal(ordinaryMissing.statusCode, 404, ordinaryMissing.body);
+        assert.equal(ordinaryMissing.json<ApiErrorBody>().error.code, 'NOT_FOUND');
+        assert.equal(harness.edge.callsTo('POST', '/plugins/config').length, createsBeforeFourth);
+        const fourthAudits = await harness.store.auditLogs.list({
+          action: 'api.gateway_repair_required',
+          target_id: fourth.id,
+        });
+        assert.equal(fourthAudits.total, 0);
+      } finally {
+        harness.edgeClient.pluginConfigs.listByProxy = listByProxy;
+      }
     });
 
     it('keeps a retained conversion recoverable after a catalog-only PATCH with missing ownership rows', async () => {
