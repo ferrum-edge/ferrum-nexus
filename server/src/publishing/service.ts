@@ -1295,6 +1295,47 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
   }
 
   /**
+   * Ensure every active first-class role has a live, enabled, associated
+   * recorded portal config on `proxy` before conversion records intent.
+   */
+  function assertActiveFirstClassConfigsLive(
+    api: ApiRecord,
+    proxy: EdgeProxy,
+    plugins: EdgePluginConfig[],
+    owned: FirstClassOwnership,
+  ): void {
+    const running = new Set(associatedIds(proxy));
+    const activeRoles: ApiGatewayPluginRole[] = [
+      'auth',
+      ...(api.requestable ? (['access_control'] as const) : []),
+      ...(api.rate_limit !== null ? (['rate_limit'] as const) : []),
+      ...(api.cors !== null ? (['cors'] as const) : []),
+    ];
+    const missingOwned = activeRoles.filter((role) => {
+      const plugin = owned.live[role];
+      return !plugin || !plugin.enabled || !running.has(plugin.id) || plugin.proxy_id !== proxy.id;
+    });
+    if (missingOwned.length === 0) return;
+    const names = missingOwned.map((role) => firstClassPluginName(api, role));
+    const configIds = missingOwned.flatMap((role) => {
+      const pluginName = firstClassPluginName(api, role);
+      return plugins
+        .filter((plugin) => plugin.plugin_name === pluginName)
+        .map((plugin) => plugin.id);
+    });
+    throw conflict(
+      `This API has no live, enabled recorded gateway plugin config for ${names.join(', ')}, ` +
+        'so enforcement conversion cannot proceed; restore the ownership record or change the ' +
+        'setting in a separate PATCH before converting',
+      {
+        api_id: api.id,
+        plugin_names: names,
+        ...(configIds.length > 0 ? { plugin_config_ids: configIds } : {}),
+      },
+    );
+  }
+
+  /**
    * The configs of the outgoing auth flavour that go on accepting its
    * credentials on the proxy once the portal's own is swapped out.
    *
@@ -3672,36 +3713,14 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
             { api_id: api.id, plugin_names: names, plugin_config_ids: configIds },
           );
         }
-        // A conversion requires a live, recorded portal config for every active
-        // first-class role (including `rate_limit`), so refuse here before
-        // `convertEnforcementLocked` journals or marks the API `repair_required`.
+        // A conversion requires a live, enabled, associated recorded portal
+        // config for every active first-class role (including `rate_limit`), so
+        // refuse here before `convertEnforcementLocked` journals or marks the
+        // API `repair_required`.
         if (enforcementMoved && proxyId) {
-          const activeRoles: ApiGatewayPluginRole[] = [
-            'auth',
-            ...(api.requestable ? (['access_control'] as const) : []),
-            ...(api.rate_limit !== null ? (['rate_limit'] as const) : []),
-            ...(api.cors !== null ? (['cors'] as const) : []),
-          ];
-          const missingOwned = activeRoles.filter((role) => owned.live[role] === undefined);
-          if (missingOwned.length > 0) {
-            const names = missingOwned.map((role) => firstClassPluginName(api, role));
-            const configIds = missingOwned.flatMap((role) => {
-              const pluginName = firstClassPluginName(api, role);
-              return plugins
-                .filter((plugin) => plugin.plugin_name === pluginName)
-                .map((plugin) => plugin.id);
-            });
-            throw conflict(
-              `This API has no live recorded gateway plugin config for ${names.join(', ')}, ` +
-                'so enforcement conversion cannot proceed; restore the ownership record or ' +
-                're-apply the setting before converting',
-              {
-                api_id: api.id,
-                plugin_names: names,
-                ...(configIds.length > 0 ? { plugin_config_ids: configIds } : {}),
-              },
-            );
-          }
+          const liveProxy = await edge.proxies.get(proxyId);
+          if (!liveProxy) throw notFound('Proxy', proxyId);
+          assertActiveFirstClassConfigsLive(api, liveProxy, plugins, owned);
         }
         // What `api_gateway_plugins` says once this PATCH lands. Starts from
         // what it says now plus every unrecorded role this reading could
@@ -6703,6 +6722,12 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
     const beforePlugins = await binder.listByProxy(proxyId);
     const originalSpec = await store.apiSpecs.findCurrentByApi(api.id);
     if (!originalSpec) throw conflict('This API has no stored specification revision to recover');
+    assertActiveFirstClassConfigsLive(
+      api,
+      before,
+      beforePlugins,
+      await firstClassOwnership(api, beforePlugins),
+    );
     const originalSpecDocument = await edge.apiSpecs.documentByProxy(proxyId);
     const recovery: ConversionRecovery = {
       apiId: api.id,

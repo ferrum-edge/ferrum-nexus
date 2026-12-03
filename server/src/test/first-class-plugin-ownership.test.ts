@@ -545,13 +545,52 @@ describe('first-class plugin ownership', () => {
       removeByHand(proxyId, String(limiterSnapshot.id));
       await assertRefusedCleanly();
 
-      // Re-applying the quota creates a live recorded limiter, unblocking conversion.
+      // Re-applying the quota in a separate PATCH creates a live recorded limiter,
+      // unblocking conversion.
       const reapplied = await patch(id, { rate_limit: { limit: 101, window_seconds: 60 } });
       assert.equal(reapplied.statusCode, 200, reapplied.body);
       assert.ok((await recordOf(id)).rate_limit);
       const converted = await patch(id, { spec_enforcement: 'routes' });
       assert.equal(converted.statusCode, 200, converted.body);
       assert.equal((await harness.store.apis.findById(id))?.spec_enforcement, 'routes');
+    });
+
+    it('refuses enforcement conversion cleanly when a recorded limiter is disabled or removed concurrently', async () => {
+      const { id, proxyId } = await publish({ rate_limit: { limit: 100, window_seconds: 60 } });
+      const limiterId = (await recordOf(id)).rate_limit;
+      assert.ok(limiterId);
+      const limiter = stored(limiterId);
+      assert.ok(limiter);
+
+      // 1. Disabled recorded limiter: refused before journaling, API stays deployed.
+      limiter.enabled = false;
+      const disabledRefused = await patch(id, { spec_enforcement: 'routes' });
+      assert.equal(disabledRefused.statusCode, 409, disabledRefused.body);
+      assert.deepEqual(refusalDetails(disabledRefused.body).plugin_names, ['rate_limiting']);
+      assert.deepEqual(refusalDetails(disabledRefused.body).plugin_config_ids, [limiterId]);
+      assert.equal((await harness.store.apis.findById(id))?.gateway_state, 'deployed');
+      assert.equal(await harness.store.settings.get(`gateway_recovery:nexus:${id}`), null);
+
+      // 2. Concurrent removal between update()'s preflight and convertEnforcementLocked()'s read.
+      limiter.enabled = true;
+      const listByProxy = harness.edgeClient.pluginConfigs.listByProxy;
+      let reads = 0;
+      harness.edgeClient.pluginConfigs.listByProxy = async (targetProxyId) => {
+        reads += 1;
+        if (reads === 2 && targetProxyId === proxyId) {
+          removeByHand(proxyId, limiterId);
+        }
+        return listByProxy(targetProxyId);
+      };
+      try {
+        const concurrentRefused = await patch(id, { spec_enforcement: 'routes' });
+        assert.equal(concurrentRefused.statusCode, 409, concurrentRefused.body);
+        assert.deepEqual(refusalDetails(concurrentRefused.body).plugin_names, ['rate_limiting']);
+        assert.equal((await harness.store.apis.findById(id))?.gateway_state, 'deployed');
+        assert.equal(await harness.store.settings.get(`gateway_recovery:nexus:${id}`), null);
+      } finally {
+        harness.edgeClient.pluginConfigs.listByProxy = listByProxy;
+      }
     });
 
     it('refuses a CORS change beside any unrecorded CORS policy, even a matching one', async () => {
