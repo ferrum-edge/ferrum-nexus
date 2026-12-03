@@ -1295,6 +1295,56 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
   }
 
   /**
+   * Refuse changes touching unrecorded `auth`, `access_control`, or `cors`
+   * roles when existing configs of those plugins are present on the proxy.
+   */
+  function assertNoUnrecordedFirstClassConflicts(
+    api: ApiRecord,
+    plugins: EdgePluginConfig[],
+    owned: FirstClassOwnership,
+    touched: ReadonlySet<ApiGatewayPluginRole>,
+    isAuthSwap: boolean,
+  ): void {
+    const unrecordedAuth = touched.has('auth') ? owned.unrecorded.auth : undefined;
+    if (unrecordedAuth !== undefined) {
+      const unrecordedAuthConfigs = plugins.filter((plugin) => unrecordedAuth.includes(plugin.id));
+      const authNames = [
+        ...new Set(unrecordedAuthConfigs.map((plugin) => plugin.plugin_name)),
+      ].sort();
+      const outgoingPresent = authNames.includes(api.auth_plugin);
+      const credentialType = CREDENTIAL_TYPE_FOR_PLUGIN[api.auth_plugin];
+      throw conflict(
+        `This API has no recorded gateway plugin ownership for ${authNames.join(', ')} and ` +
+          `its proxy carries existing ${authNames.join(', ')} configuration, so the portal ` +
+          'refuses to replace, delete or duplicate it without a recorded config id.' +
+          (outgoingPresent && isAuthSwap
+            ? ` Changing the authentication plugin would leave it attached, still accepting ${credentialType} credentials for this API;`
+            : '') +
+          ' ask the gateway operator to remove it or restore the ownership record, then retry',
+        {
+          api_id: api.id,
+          plugin_names: authNames,
+          plugin_config_ids: unrecordedAuth,
+        },
+      );
+    }
+    const unrecordedTouched = REFUSED_WHEN_UNRECORDED.filter(
+      (role) => touched.has(role) && owned.unrecorded[role] !== undefined,
+    );
+    if (unrecordedTouched.length > 0) {
+      const names = unrecordedTouched.map((role) => firstClassPluginName(api, role));
+      const configIds = unrecordedTouched.flatMap((role) => owned.unrecorded[role] ?? []);
+      throw conflict(
+        `This API has no recorded gateway plugin ownership for ${names.join(', ')} and its ` +
+          `proxy carries existing ${names.join(', ')} configuration, so the portal refuses ` +
+          'to replace or delete it without a recorded config id; ask the gateway operator ' +
+          'to remove it or restore the ownership record, then retry',
+        { api_id: api.id, plugin_names: names, plugin_config_ids: configIds },
+      );
+    }
+  }
+
+  /**
    * Ensure every active first-class role has a live, enabled, associated
    * recorded portal config on `proxy` before conversion records intent.
    */
@@ -3680,54 +3730,13 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
             touched.add('cors');
           }
         }
-        // An auth swap or conversion beside an unrecorded auth config would
-        // either delete, duplicate, or leave an operator's config attached.
-        const unrecordedAuth = touched.has('auth') ? owned.unrecorded.auth : undefined;
-        if (unrecordedAuth !== undefined) {
-          const unrecordedAuthConfigs = plugins.filter((plugin) =>
-            unrecordedAuth.includes(plugin.id),
-          );
-          const authNames = [
-            ...new Set(unrecordedAuthConfigs.map((plugin) => plugin.plugin_name)),
-          ].sort();
-          const outgoingPresent = authNames.includes(api.auth_plugin);
-          const credentialType = CREDENTIAL_TYPE_FOR_PLUGIN[api.auth_plugin];
-          throw conflict(
-            `This API has no recorded gateway plugin ownership for ${authNames.join(', ')} and ` +
-              `its proxy carries existing ${authNames.join(', ')} configuration, so the portal ` +
-              'refuses to replace, delete or duplicate it without a recorded config id.' +
-              (outgoingPresent &&
-              patch.auth_plugin !== undefined &&
-              patch.auth_plugin !== api.auth_plugin
-                ? ` Changing the authentication plugin would leave it attached, still accepting ${credentialType} credentials for this API;`
-                : '') +
-              ' ask the gateway operator to remove it or restore the ownership record, then retry',
-            {
-              api_id: api.id,
-              plugin_names: authNames,
-              plugin_config_ids: unrecordedAuth,
-            },
-          );
-        }
-        // A policy with no recorded ownership row, where a second one beside
-        // it would make the setting the provider sees diverge from the one the
-        // gateway enforces — see `REFUSED_WHEN_UNRECORDED`. `auth` is in that
-        // list but never reaches this branch: the auth-specific refusal above
-        // already threw for every touched, unrecorded auth role.
-        const unrecordedTouched = REFUSED_WHEN_UNRECORDED.filter(
-          (role) => touched.has(role) && owned.unrecorded[role] !== undefined,
+        assertNoUnrecordedFirstClassConflicts(
+          api,
+          plugins,
+          owned,
+          touched,
+          patch.auth_plugin !== undefined && patch.auth_plugin !== api.auth_plugin,
         );
-        if (unrecordedTouched.length > 0) {
-          const names = unrecordedTouched.map((role) => firstClassPluginName(api, role));
-          const configIds = unrecordedTouched.flatMap((role) => owned.unrecorded[role] ?? []);
-          throw conflict(
-            `This API has no recorded gateway plugin ownership for ${names.join(', ')} and its ` +
-              `proxy carries existing ${names.join(', ')} configuration, so the portal refuses ` +
-              'to replace or delete it without a recorded config id; ask the gateway operator ' +
-              'to remove it or restore the ownership record, then retry',
-            { api_id: api.id, plugin_names: names, plugin_config_ids: configIds },
-          );
-        }
         // A conversion requires a live, enabled, associated recorded portal
         // config for every active first-class role (including `rate_limit`), so
         // refuse here before `convertEnforcementLocked` journals or marks the
@@ -6481,15 +6490,16 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
    * `access.mcp_enroll` intent row before its write. An API recorded under
    * another namespace enrolls nobody.
    */
-  async function enrollAllToolGrantees(apiId: Uuid, subject: string): Promise<void> {
+  async function enrollAllToolGrantees(apiId: Uuid, subject: string): Promise<boolean> {
     const group = mcpAllGroupForApi(apiId);
     // The approval group rule every other writer applies (issue #659): an API
     // still recorded under another namespace has no group to earn on this
     // namespace's consumers, and restore, repair and recovery would take one
     // off again. Read under the caller's proxy lease, so it is the current row.
-    if (!apiInNamespace(await store.apis.findById(apiId), namespace)) return;
+    if (!apiInNamespace(await store.apis.findById(apiId), namespace)) return false;
     // The acting account, read once, when the first enrollment needs it.
     let actor: UserRecord | null | undefined;
+    let mutated = false;
     for (const grant of await store.grants.listActiveByApi(apiId)) {
       if (grant.approved_tools != null) continue;
       if ((await store.users.findById(grant.user_id))?.status !== 'active') continue;
@@ -6544,6 +6554,7 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
         );
       });
       try {
+        mutated = true;
         await credentials.provisioner.mutateAclGroups(
           consumerId,
           (current) => {
@@ -6566,6 +6577,7 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
         await skip(count);
       }
     }
+    return mutated;
   }
 
   /**
@@ -6737,12 +6749,15 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
     if (!before) throw notFound('Proxy', proxyId);
     const originalSpec = await store.apiSpecs.findCurrentByApi(api.id);
     if (!originalSpec) throw conflict('This API has no stored specification revision to recover');
-    assertActiveFirstClassConfigsLive(
+    const beforeOwned = await firstClassOwnership(api, beforePlugins);
+    assertNoUnrecordedFirstClassConflicts(
       api,
-      before,
       beforePlugins,
-      await firstClassOwnership(api, beforePlugins),
+      beforeOwned,
+      new Set(REFUSED_WHEN_UNRECORDED),
+      false,
     );
+    assertActiveFirstClassConfigsLive(api, before, beforePlugins, beforeOwned);
     const originalSpecDocument = await edge.apiSpecs.documentByProxy(proxyId);
     const recovery: ConversionRecovery = {
       apiId: api.id,
@@ -6871,8 +6886,7 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
       // namespace comparison token, never invalidate an admitted original, so
       // a conversion that turns agents on enrolls here and its builds never do.
       if (agentsFirstEnabled(api.agents ?? null, nextAgents)) {
-        enrolled = true;
-        await enrollAllToolGrantees(api.id, actor.id);
+        enrolled = await enrollAllToolGrantees(api.id, actor.id);
       }
       const originalAuthority = await edge.deployments.snapshot(actor.id);
       try {

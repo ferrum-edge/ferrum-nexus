@@ -556,7 +556,10 @@ describe('first-class plugin ownership', () => {
     });
 
     it('refuses enforcement conversion cleanly when a recorded limiter is disabled or removed concurrently', async () => {
-      const { id, proxyId } = await publish({ rate_limit: { limit: 100, window_seconds: 60 } });
+      const { id, proxyId } = await publish({
+        requestable: true,
+        rate_limit: { limit: 100, window_seconds: 60 },
+      });
       const limiterId = (await recordOf(id)).rate_limit;
       assert.ok(limiterId);
       const limiter = stored(limiterId);
@@ -601,7 +604,44 @@ describe('first-class plugin ownership', () => {
         harness.edgeClient.deployments.snapshot = snapshot;
       }
 
-      // Re-attach limiter, then test concurrent removal between update()'s
+      // 3. Same detach while also enabling MCP on an API with zero grantees:
+      // enrollment attempts zero consumer writes, so snapshot drift still
+      // unwinds cleanly without setting repair_required or emitting an audit row.
+      const reattachProxy = harness.edge.proxies.get(`nexus/${proxyId}`);
+      assert.ok(reattachProxy);
+      reattachProxy.plugins = [...associatedIds(proxyId), limiterId].map((plugin_config_id) => ({
+        plugin_config_id,
+      }));
+      const repairAuditsBefore = (await harness.auditRows('api.gateway_repair_required')).length;
+      let detachedAtMcpSnapshot = false;
+      harness.edgeClient.deployments.snapshot = async (...args) => {
+        if (!detachedAtMcpSnapshot) {
+          detachedAtMcpSnapshot = true;
+          detachLimiter();
+        }
+        return snapshot(...args);
+      };
+      try {
+        const mcpDetachedRefused = await patch(id, {
+          spec_enforcement: 'routes',
+          agents: {
+            operations: [
+              { path: '/invoices', method: 'GET', name: 'list_invoices', description: 'List' },
+            ],
+          },
+        });
+        assert.equal(mcpDetachedRefused.statusCode, 409, mcpDetachedRefused.body);
+        assert.equal((await harness.store.apis.findById(id))?.gateway_state, 'deployed');
+        assert.equal(await harness.store.settings.get(`gateway_recovery:nexus:${id}`), null);
+        assert.equal(
+          (await harness.auditRows('api.gateway_repair_required')).length,
+          repairAuditsBefore,
+        );
+      } finally {
+        harness.edgeClient.deployments.snapshot = snapshot;
+      }
+
+      // 4. Re-attach limiter, then test concurrent removal between update()'s
       // preflight and convertEnforcementLocked()'s read.
       const proxy = harness.edge.proxies.get(`nexus/${proxyId}`);
       assert.ok(proxy);
@@ -623,6 +663,47 @@ describe('first-class plugin ownership', () => {
         assert.deepEqual(refusalDetails(concurrentRefused.body).plugin_names, ['rate_limiting']);
         assert.equal((await harness.store.apis.findById(id))?.gateway_state, 'deployed');
         assert.equal(await harness.store.settings.get(`gateway_recovery:nexus:${id}`), null);
+      } finally {
+        harness.edgeClient.pluginConfigs.listByProxy = listByProxy;
+      }
+    });
+
+    it('refuses conversion + CORS enable when an operator attaches CORS before conversion reads', async () => {
+      const { id, proxyId } = await publish();
+      const existingRecord = await recordOf(id);
+      const { cors: _dropped, ...withoutCors } = existingRecord;
+      await harness.store.apiGatewayPlugins.replace(id, withoutCors);
+      assert.equal('cors' in (await recordOf(id)), false);
+
+      const listByProxy = harness.edgeClient.pluginConfigs.listByProxy;
+      let reads = 0;
+      let operatorCors: Record<string, unknown> | undefined;
+      harness.edgeClient.pluginConfigs.listByProxy = async (targetProxyId) => {
+        reads += 1;
+        if (reads === 2 && targetProxyId === proxyId) {
+          operatorCors = seedOperatorConfig(proxyId, 'cors', 'op-raced-cors', {
+            allowed_origins: ['https://ops.example.com'],
+            allow_credentials: false,
+          });
+        }
+        return listByProxy(targetProxyId);
+      };
+      try {
+        const refused = await patch(id, {
+          spec_enforcement: 'routes',
+          cors: { allowed_origins: ['https://app.example.com'], allow_credentials: false },
+        });
+        assert.equal(refused.statusCode, 409, refused.body);
+        const details = refusalDetails(refused.body);
+        assert.deepEqual(details.plugin_names, ['cors']);
+        assert.deepEqual(details.plugin_config_ids, ['op-raced-cors']);
+        assert.equal((await harness.store.apis.findById(id))?.gateway_state, 'deployed');
+        assert.equal((await harness.store.apis.findById(id))?.spec_enforcement, 'docs_only');
+        assert.equal((await harness.store.apis.findById(id))?.cors, null);
+        assert.equal(await harness.store.settings.get(`gateway_recovery:nexus:${id}`), null);
+        assert.equal(configsNamed(proxyId, 'cors').length, 1);
+        assert.ok(operatorCors);
+        assertUntouched(proxyId, operatorCors);
       } finally {
         harness.edgeClient.pluginConfigs.listByProxy = listByProxy;
       }
