@@ -930,6 +930,111 @@ describe('first-class plugin ownership', () => {
       assert.equal((await harness.store.apis.findById(id))?.ferrum_proxy_id, proxyId);
     });
 
+    it('preserves repair_required and emits a repair alert when auth or MCP validator triggers drift before snapshot capture', async () => {
+      // 1. Auth plugin constrained by a trigger before snapshot capture.
+      const authCase = await publish();
+      const authId = (await recordOf(authCase.id)).auth;
+      assert.ok(authId);
+      const authConfig = stored(authId);
+      assert.ok(authConfig);
+
+      const snapshot = harness.edgeClient.deployments.snapshot;
+      let scopedAuth = false;
+      harness.edgeClient.deployments.snapshot = async (...args) => {
+        if (!scopedAuth) {
+          scopedAuth = true;
+          authConfig.trigger = { when: { match: { path: { exact: ['/never'] } } } };
+        }
+        return snapshot(...args);
+      };
+
+      try {
+        const refused = await patch(authCase.id, { spec_enforcement: 'routes' });
+        assert.equal(refused.statusCode, 409, refused.body);
+      } finally {
+        harness.edgeClient.deployments.snapshot = snapshot;
+      }
+
+      assert.equal(
+        (await harness.store.apis.findById(authCase.id))?.gateway_state,
+        'repair_required',
+      );
+      assert.equal(await harness.store.settings.get(`gateway_recovery:nexus:${authCase.id}`), null);
+      const authAudits = (await harness.auditRows('api.gateway_repair_required')).filter(
+        (row) => row.target_id === authCase.id,
+      );
+      assert.equal(authAudits.length, 1);
+      assert.equal(authAudits[0]?.details.recovery_retained, false);
+      assert.equal(authAudits[0]?.details.reason, 'gateway_policy_drift_before_conversion');
+
+      const authStillBroken = await harness.authed(provider, {
+        method: 'POST',
+        url: `/api/apis/${authCase.id}/restore-gateway`,
+      });
+      assert.equal(authStillBroken.statusCode, 409, authStillBroken.body);
+      delete authConfig.trigger;
+      const authRestored = await harness.authed(provider, {
+        method: 'POST',
+        url: `/api/apis/${authCase.id}/restore-gateway`,
+      });
+      assert.equal(authRestored.statusCode, 200, authRestored.body);
+      assert.equal((await harness.store.apis.findById(authCase.id))?.gateway_state, 'deployed');
+
+      // 2. MCP-enabled route validator constrained by a trigger before snapshot capture.
+      const mcpCase = await publish({
+        spec_enforcement: 'routes',
+        requestable: true,
+        agents: {
+          operations: [
+            { path: '/invoices', method: 'GET', name: 'list_invoices', description: 'List' },
+          ],
+        },
+      });
+      const validator = configsNamed(mcpCase.proxyId, 'openapi_validator')[0];
+      assert.ok(validator);
+
+      let scopedValidator = false;
+      harness.edgeClient.deployments.snapshot = async (...args) => {
+        if (!scopedValidator) {
+          scopedValidator = true;
+          validator.trigger = { when: { match: { path: { exact: ['/never'] } } } };
+        }
+        return snapshot(...args);
+      };
+
+      try {
+        const refused = await patch(mcpCase.id, { spec_enforcement: 'docs_only', agents: null });
+        assert.equal(refused.statusCode, 409, refused.body);
+      } finally {
+        harness.edgeClient.deployments.snapshot = snapshot;
+      }
+
+      assert.equal(
+        (await harness.store.apis.findById(mcpCase.id))?.gateway_state,
+        'repair_required',
+      );
+      assert.equal(await harness.store.settings.get(`gateway_recovery:nexus:${mcpCase.id}`), null);
+      const mcpAudits = (await harness.auditRows('api.gateway_repair_required')).filter(
+        (row) => row.target_id === mcpCase.id,
+      );
+      assert.equal(mcpAudits.length, 1);
+      assert.equal(mcpAudits[0]?.details.recovery_retained, false);
+      assert.equal(mcpAudits[0]?.details.reason, 'gateway_policy_drift_before_conversion');
+
+      const mcpStillBroken = await harness.authed(provider, {
+        method: 'POST',
+        url: `/api/apis/${mcpCase.id}/restore-gateway`,
+      });
+      assert.equal(mcpStillBroken.statusCode, 409, mcpStillBroken.body);
+      delete validator.trigger;
+      const mcpRestored = await harness.authed(provider, {
+        method: 'POST',
+        url: `/api/apis/${mcpCase.id}/restore-gateway`,
+      });
+      assert.equal(mcpRestored.statusCode, 200, mcpRestored.body);
+      assert.equal((await harness.store.apis.findById(mcpCase.id))?.gateway_state, 'deployed');
+    });
+
     it('refuses conversion + CORS enable when an operator attaches CORS before conversion reads', async () => {
       const { id, proxyId } = await publish();
       const existingRecord = await recordOf(id);

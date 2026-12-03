@@ -2029,7 +2029,13 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
         if (plugin && plugin.enabled && running.has(plugin.id)) return false;
         continue;
       }
-      if (!plugin || !plugin.enabled || !running.has(plugin.id) || plugin.proxy_id !== live.id) {
+      if (
+        !plugin ||
+        !plugin.enabled ||
+        !running.has(plugin.id) ||
+        plugin.proxy_id !== live.id ||
+        plugin.trigger != null
+      ) {
         return false;
       }
       for (const [field, value] of Object.entries(settings)) {
@@ -2187,7 +2193,8 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
         livePlugin.api_spec_id !== spec.id ||
         livePlugin.plugin_name !== expectedPlugin.plugin_name ||
         livePlugin.enabled !== expectedPlugin.enabled ||
-        !running.has(livePlugin.id)
+        !running.has(livePlugin.id) ||
+        !isDeepStrictEqual(livePlugin.trigger ?? null, expectedPlugin.trigger ?? null)
       ) {
         return false;
       }
@@ -2214,7 +2221,7 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
         plugin.api_spec_id !== spec.id ||
         !plugin.enabled ||
         !running.has(plugin.id) ||
-        (!api.agents && plugin.trigger != null) ||
+        plugin.trigger != null ||
         settings?.enforcement_mode !== 'block' ||
         settings.validate_request !== false ||
         settings.validate_response !== false ||
