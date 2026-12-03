@@ -1300,6 +1300,9 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
   /**
    * Refuse changes touching unrecorded `auth`, `access_control`, or `cors`
    * roles when existing configs of those plugins are present on the proxy.
+   *
+   * Returns `true` if `isAuthSwap` observed the proxy missing so the caller can
+   * carry that missing-proxy result through confirmation without re-reading.
    */
   async function assertNoUnrecordedFirstClassConflicts(
     api: ApiRecord,
@@ -1309,19 +1312,20 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
     isAuthSwap: boolean,
     proxyId: string | null,
     proxy?: EdgeProxy,
-  ): Promise<void> {
+  ): Promise<boolean> {
     const unrecordedAuth = touched.has('auth') ? owned.unrecorded.auth : undefined;
     const unrecordedTouched = REFUSED_WHEN_UNRECORDED.filter(
       (role) => touched.has(role) && owned.unrecorded[role] !== undefined,
     );
-    if (unrecordedAuth === undefined && unrecordedTouched.length === 0) return;
+    if (unrecordedAuth === undefined && unrecordedTouched.length === 0) return false;
     let liveProxy: EdgeProxy | null | undefined = proxy;
     if (isAuthSwap && proxyId) {
       liveProxy = proxy ?? (await edge.proxies.get(proxyId));
-      // If the proxy vanished concurrently after `listByProxy`, yield so the
-      // auth-swap precheck preserves `ACCESS_DISRUPTION_CONFIRMATION_REQUIRED`
-      // before reporting `404 NOT_FOUND`.
-      if (!liveProxy) return;
+      // If the proxy vanished concurrently after `listByProxy`, yield and
+      // report the missing-proxy observation so the auth-swap precheck
+      // preserves `ACCESS_DISRUPTION_CONFIRMATION_REQUIRED` and then fails
+      // with `404 NOT_FOUND` even if the proxy later reappears.
+      if (!liveProxy) return true;
     }
     if (unrecordedAuth !== undefined) {
       const unrecordedAuthConfigs = plugins.filter((plugin) => unrecordedAuth.includes(plugin.id));
@@ -1363,6 +1367,7 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
         { api_id: api.id, plugin_names: names, plugin_config_ids: configIds },
       );
     }
+    return false;
   }
 
   /**
@@ -3794,6 +3799,7 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
         const owned = await firstClassOwnership(api, plugins);
         let conversionProxy: EdgeProxy | undefined;
         let skipConversionOwnershipPreflight = false;
+        let proxyMissingObserved = false;
         if (enforcementMoved && proxyId) {
           const liveProxy = await edge.proxies.get(proxyId);
           if (liveProxy) {
@@ -3805,10 +3811,12 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
               owned,
             );
           } else {
-            // Proxy is gone: defer missing-proxy handling to
-            // `convertEnforcementLocked` so earlier PATCH preconditions (such
-            // as `confirm_access_disruption`) keep their original precedence.
+            // Proxy is gone: defer missing-proxy handling until after earlier
+            // PATCH preconditions (such as `confirm_access_disruption`) while
+            // carrying the missing-proxy result so the request cannot proceed
+            // even if the proxy later reappears.
             skipConversionOwnershipPreflight = true;
+            proxyMissingObserved = true;
           }
         }
         // When required gating has drifted during a conversion, yield to
@@ -3841,15 +3849,16 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
               touched.add('cors');
             }
           }
-          await assertNoUnrecordedFirstClassConflicts(
-            api,
-            plugins,
-            owned,
-            touched,
-            patch.auth_plugin !== undefined && patch.auth_plugin !== api.auth_plugin,
-            proxyId,
-            conversionProxy,
-          );
+          proxyMissingObserved =
+            (await assertNoUnrecordedFirstClassConflicts(
+              api,
+              plugins,
+              owned,
+              touched,
+              patch.auth_plugin !== undefined && patch.auth_plugin !== api.auth_plugin,
+              proxyId,
+              conversionProxy,
+            )) || proxyMissingObserved;
           if (conversionProxy) {
             assertActiveOptionalFirstClassConfigsLive(api, conversionProxy, plugins, owned);
           }
@@ -3887,7 +3896,14 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
         // so the refusal and the swap report the same list.
         const outgoingAuth =
           swappedAuthPlugin && proxyId
-            ? await outgoingAuthConfigsRemaining(proxyId, api.auth_plugin, plugins, owned.live.auth)
+            ? proxyMissingObserved
+              ? { remaining: [], proxyMissing: true }
+              : await outgoingAuthConfigsRemaining(
+                  proxyId,
+                  api.auth_plugin,
+                  plugins,
+                  owned.live.auth,
+                )
             : { remaining: [], proxyMissing: false };
         const outgoingAuthRemaining = outgoingAuth.remaining;
         if (
@@ -3935,7 +3951,7 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
             refusal,
           );
         }
-        if (outgoingAuth.proxyMissing && proxyId) {
+        if ((outgoingAuth.proxyMissing || proxyMissingObserved) && proxyId) {
           throw notFound('Proxy', proxyId);
         }
 

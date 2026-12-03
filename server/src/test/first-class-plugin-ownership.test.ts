@@ -1008,6 +1008,33 @@ describe('first-class plugin ownership', () => {
         target_id: fifth.id,
       });
       assert.equal(fifthAudits.total, 0);
+
+      // Even if the proxy reappears after the first missing read caused the
+      // ownership check to yield, the confirmed swap must still fail with
+      // 404 NOT_FOUND rather than attaching a second auth config beside the
+      // unrecorded one.
+      harness.edge.proxies.set(`nexus/${fifth.proxyId}`, structuredClone(savedFifthProxy));
+      const originalGetProxy = harness.edgeClient.proxies.get;
+      let fakedOneMissingRead = false;
+      harness.edgeClient.proxies.get = async (targetProxyId) => {
+        if (targetProxyId === fifth.proxyId && !fakedOneMissingRead) {
+          fakedOneMissingRead = true;
+          return null;
+        }
+        return originalGetProxy(targetProxyId);
+      };
+      try {
+        const reappeared = await patch(fifth.id, {
+          auth_plugin: 'jwt_auth',
+          confirm_access_disruption: true,
+        });
+        assert.equal(reappeared.statusCode, 404, reappeared.body);
+        assert.equal(reappeared.json<ApiErrorBody>().error.code, 'NOT_FOUND');
+        assert.equal(harness.edge.callsTo('POST', '/plugins/config').length, createsBeforeFifth);
+        assert.equal(configsNamed(fifth.proxyId, 'jwt_auth').length, 0);
+      } finally {
+        harness.edgeClient.proxies.get = originalGetProxy;
+      }
     });
 
     it('keeps a retained conversion recoverable after a catalog-only PATCH with missing ownership rows', async () => {
