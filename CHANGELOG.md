@@ -17,10 +17,12 @@ All notable changes to Ferrum Nexus are documented here. The format follows
 
 ### Changed
 
-- Dependabot bumps `vitest` and every `@vitest/*` package (such as
-  `@vitest/coverage-v8`, which pins `vitest` as an exact peer) together in one
-  `vitest` group PR, majors included. Separate PRs left each lockfile
-  unresolvable until both were bumped by hand.
+- Dependabot proposes `vitest` and every `@vitest/*` package (such as
+  `@vitest/coverage-v8`, which pins `vitest` as an exact peer) in one `vitest`
+  group PR, majors included, so a major no longer arrives as two PRs that each
+  break the lockfile. Within the group Dependabot still updates them one at a
+  time and can leave one behind (as in #775); `produce-locks` fails such a PR
+  until the pins are aligned by hand.
 
 ## [0.6.0] - 2026-11-21
 
