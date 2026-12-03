@@ -2235,6 +2235,116 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
     });
   }
 
+  /**
+   * Whether an authoritative deployment snapshot still carries the proxy and
+   * its required gateway policies (routing, auth, access control, CORS,
+   * enabled palette plugins, and route validation). Optional quota drift
+   * (`rate_limit`) is intentionally excluded so a pre-teardown abort on a
+   * detached limiter can still return `deployed` and let the provider recover
+   * the quota via ordinary `PATCH`, while a missing proxy or drifted security
+   * policy preserves `repair_required`.
+   */
+  async function snapshotRequiredPoliciesIntact(
+    api: ApiRecord,
+    currentSpec: ApiSpecRecord,
+    original: EdgeDeploymentSnapshot,
+    proxyId: string,
+    expectedDocument: Record<string, unknown> | null,
+  ): Promise<boolean> {
+    if (!isDeploymentSnapshot(original)) return false;
+    let target: ReturnType<typeof deploymentTarget>;
+    try {
+      target = deploymentTarget(original, proxyId);
+    } catch {
+      return false;
+    }
+    const { proxy: live, plugins, spec } = target;
+    const parsed = parseOpenApiSpec(currentSpec.raw_spec);
+    const upstream = resolveUpstream(parsed, api.upstream_url ?? '');
+    if (
+      live.namespace !== namespace ||
+      live.name !== proxyNameForSlug(api.slug) ||
+      live.listen_path !== listenPathFor(namespace, api.slug) ||
+      live.backend_scheme !== upstream.scheme ||
+      live.backend_host !== upstream.host ||
+      live.backend_port !== upstream.port ||
+      (live.backend_path ?? '') !== (upstream.basePath ?? '') ||
+      live.strip_listen_path !== true ||
+      !isDeepStrictEqual(
+        live.allowed_methods ?? null,
+        proxyAllowedMethods(api.allowed_methods, api.cors),
+      ) ||
+      !isDeepStrictEqual(live.allowed_ws_origins ?? [], wsOriginsFor(api.cors)) ||
+      Boolean(live.circuit_breaker) !== api.circuit_breaker
+    ) {
+      return false;
+    }
+    if (api.timeouts !== null) {
+      for (const [field, value] of Object.entries(timeoutFields(api.timeouts))) {
+        if ((live as unknown as Record<string, unknown>)[field] !== value) return false;
+      }
+    }
+    const running = new Set(associatedIds(live));
+    const owned = await firstClassOwnership(api, plugins);
+    const requiredPolicies: Partial<Record<ApiGatewayPluginRole, EdgePluginSettings>> = {
+      auth: authPluginConfig(api.auth_plugin),
+      ...(api.requestable ? { access_control: accessControlConfig(api.id) } : {}),
+      ...(api.cors
+        ? { cors: corsPluginConfig(api.cors, api.auth_plugin, api.allowed_methods) }
+        : {}),
+    };
+    for (const [role, settings] of Object.entries(requiredPolicies) as [
+      ApiGatewayPluginRole,
+      EdgePluginSettings,
+    ][]) {
+      const plugin = owned.live[role];
+      if (!plugin || !plugin.enabled || !running.has(plugin.id) || plugin.proxy_id !== live.id) {
+        return false;
+      }
+      for (const [field, value] of Object.entries(settings)) {
+        if (!isDeepStrictEqual((plugin.config as Record<string, unknown> | null)?.[field], value)) {
+          return false;
+        }
+      }
+    }
+    for (const row of await store.apiPlugins.listByApi(api.id)) {
+      if (!row.enabled) continue;
+      const plugin = plugins.find((item) => item.id === row.ferrum_plugin_config_id);
+      if (
+        !plugin ||
+        plugin.plugin_name !== row.plugin_name ||
+        !plugin.enabled ||
+        !running.has(plugin.id) ||
+        !isDeepStrictEqual(
+          plugin.config,
+          paletteGatewaySettings(row.plugin_name, row.config, config.edge.rateLimit),
+        ) ||
+        !isDeepStrictEqual(plugin.trigger ?? null, edgeTriggerFor(row.trigger) ?? null)
+      ) {
+        return false;
+      }
+    }
+    if (api.spec_enforcement !== 'routes') {
+      return !spec && !live.api_spec_id;
+    }
+    if (!spec || live.api_spec_id !== spec.id || spec.proxy_id !== live.id) return false;
+    try {
+      const snapshotDocument = deploymentSpecDocument(original, spec);
+      if (expectedDocument !== null && !isDeepStrictEqual(snapshotDocument, expectedDocument)) {
+        return false;
+      }
+    } catch {
+      return false;
+    }
+    const specOwnedValidators = plugins.filter(
+      (plugin) => plugin.api_spec_id === spec.id && plugin.plugin_name === 'openapi_validator',
+    );
+    return (
+      specOwnedValidators.length > 0 &&
+      specOwnedValidators.every((plugin) => plugin.enabled && running.has(plugin.id))
+    );
+  }
+
   function recoveryPluginShape(plugin: EdgePluginConfig): Record<string, unknown> {
     const body = { ...plugin } as Record<string, unknown>;
     for (const field of ['namespace', 'created_at', 'updated_at']) delete body[field];
@@ -6902,29 +7012,74 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
         // before any consumer enrollment or gateway teardown ran; clear the
         // pre-teardown recovery journal so the live deployment is not stranded.
         // Only restore `deployed` when the authoritative snapshot confirms the
-        // proxy still exists in this namespace; if the proxy is confirmed gone
-        // (or the snapshot is invalid), keep `repair_required` while clearing
-        // the unused conversion journal so gateway restore can rebuild it.
+        // proxy and its required gateway policies are still intact; if the proxy
+        // is confirmed gone or a required policy drifted (or the snapshot is
+        // invalid), keep `repair_required`, clear the unused conversion journal
+        // so gateway restore can act, and emit `api.gateway_repair_required`.
         if (!enrolled && !recovery.mutations?.length) {
-          const proxyStillPresent =
-            isDeploymentSnapshot(originalAuthority) &&
-            originalAuthority.proxies.some(
+          const validSnapshot = isDeploymentSnapshot(originalAuthority);
+          const proxyConfirmedAbsent =
+            validSnapshot &&
+            !originalAuthority.proxies.some(
               (proxy) => proxy.id === proxyId && proxy.namespace === originalAuthority.namespace,
             );
+          const policiesIntact = await snapshotRequiredPoliciesIntact(
+            api,
+            originalSpec,
+            originalAuthority,
+            proxyId,
+            originalSpecDocument,
+          );
+          const repairDetails = policiesIntact
+            ? null
+            : {
+                phase: 'conversion' as const,
+                recovery_retained: false,
+                proxy_id: proxyId,
+                plugin_names: handOwnedPlugins(beforePlugins)
+                  .map((plugin) => plugin.plugin_name)
+                  .sort(),
+                spec_enforcement: api.spec_enforcement,
+                attempted_spec_enforcement: target,
+                reason: proxyConfirmedAbsent
+                  ? 'confirmed_missing_before_conversion'
+                  : 'gateway_policy_drift_before_conversion',
+                error: errorMessage(snapshotDrift),
+              };
+          let recordedRepair = false;
           await store.transaction(
             async (tx) => {
               const latest = await tx.apis.findById(api.id);
               if (
-                proxyStillPresent &&
+                policiesIntact &&
                 latest?.ferrum_proxy_id === proxyId &&
                 latest.gateway_state === 'repair_required'
               ) {
                 await tx.apis.update(api.id, { gateway_state: 'deployed' });
               }
               await deleteRecoveryJournal(tx, deps.crypto, recoveryKey(api.id));
+              if (repairDetails && latest?.ferrum_proxy_id === proxyId) {
+                await tx.apis.update(api.id, { gateway_state: 'repair_required' });
+                await audit
+                  .forStore(tx)
+                  .record(
+                    { id: actor.id, role: actor.role },
+                    AuditAction.API_GATEWAY_REPAIR_REQUIRED,
+                    { type: 'api', id: api.id },
+                    repairDetails,
+                    ip,
+                  );
+                recordedRepair = true;
+              }
             },
             { requireAtomic: true },
           );
+          if (repairDetails && recordedRepair) {
+            deps.log?.(
+              { api_id: api.id, ...repairDetails },
+              'the spec_enforcement conversion requires gateway operator reconciliation',
+            );
+          }
           preTeardownAborted = true;
         }
         throw snapshotDrift;

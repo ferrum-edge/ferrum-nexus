@@ -768,7 +768,7 @@ describe('first-class plugin ownership', () => {
       );
     });
 
-    it('preserves repair_required while clearing the unused journal when the proxy disappears before snapshot capture', async () => {
+    it('preserves repair_required, emits a repair alert, and clears the unused journal when the proxy disappears before snapshot capture', async () => {
       const { id, proxyId } = await publish();
       const snapshot = harness.edgeClient.deployments.snapshot;
       let removedBeforeSnapshot = false;
@@ -792,6 +792,15 @@ describe('first-class plugin ownership', () => {
       assert.equal(after?.ferrum_proxy_id, proxyId);
       assert.equal(await harness.store.settings.get(`gateway_recovery:nexus:${id}`), null);
 
+      const repairAudits = (await harness.auditRows('api.gateway_repair_required')).filter(
+        (row) => row.target_id === id,
+      );
+      assert.equal(repairAudits.length, 1);
+      assert.equal(repairAudits[0]?.details.phase, 'conversion');
+      assert.equal(repairAudits[0]?.details.recovery_retained, false);
+      assert.equal(repairAudits[0]?.details.proxy_id, proxyId);
+      assert.equal(repairAudits[0]?.details.reason, 'confirmed_missing_before_conversion');
+
       // Because the unused conversion journal was cleared, gateway restore can
       // confirm the missing proxy and rebuild the deployment cleanly.
       const restored = await harness.authed(provider, {
@@ -803,6 +812,64 @@ describe('first-class plugin ownership', () => {
       assert.equal(rebuilt?.gateway_state, 'deployed');
       assert.ok(rebuilt?.ferrum_proxy_id);
       assert.ok(harness.edge.proxies.has(`nexus/${rebuilt.ferrum_proxy_id}`));
+    });
+
+    it('preserves repair_required and emits a repair alert when auth is disabled before snapshot capture', async () => {
+      const { id, proxyId } = await publish();
+      const authId = (await recordOf(id)).auth;
+      assert.ok(authId);
+      const authConfig = stored(authId);
+      assert.ok(authConfig);
+
+      const snapshot = harness.edgeClient.deployments.snapshot;
+      let disabledBeforeSnapshot = false;
+      harness.edgeClient.deployments.snapshot = async (...args) => {
+        if (!disabledBeforeSnapshot) {
+          disabledBeforeSnapshot = true;
+          authConfig.enabled = false;
+        }
+        return snapshot(...args);
+      };
+
+      try {
+        const refused = await patch(id, { spec_enforcement: 'routes' });
+        assert.equal(refused.statusCode, 409, refused.body);
+      } finally {
+        harness.edgeClient.deployments.snapshot = snapshot;
+      }
+
+      const after = await harness.store.apis.findById(id);
+      assert.equal(after?.gateway_state, 'repair_required');
+      assert.equal(after?.ferrum_proxy_id, proxyId);
+      assert.equal(await harness.store.settings.get(`gateway_recovery:nexus:${id}`), null);
+
+      const repairAudits = (await harness.auditRows('api.gateway_repair_required')).filter(
+        (row) => row.target_id === id,
+      );
+      assert.equal(repairAudits.length, 1);
+      assert.equal(repairAudits[0]?.details.phase, 'conversion');
+      assert.equal(repairAudits[0]?.details.recovery_retained, false);
+      assert.equal(repairAudits[0]?.details.proxy_id, proxyId);
+      assert.equal(repairAudits[0]?.details.reason, 'gateway_policy_drift_before_conversion');
+
+      // While auth remains disabled, restore refuses to clear repair_required.
+      const stillBroken = await harness.authed(provider, {
+        method: 'POST',
+        url: `/api/apis/${id}/restore-gateway`,
+      });
+      assert.equal(stillBroken.statusCode, 409, stillBroken.body);
+      assert.equal((await harness.store.apis.findById(id))?.gateway_state, 'repair_required');
+
+      // Once auth is re-enabled on Edge, restore validates the deployment and
+      // returns it to deployed without rebuilding the proxy.
+      authConfig.enabled = true;
+      const restored = await harness.authed(provider, {
+        method: 'POST',
+        url: `/api/apis/${id}/restore-gateway`,
+      });
+      assert.equal(restored.statusCode, 200, restored.body);
+      assert.equal((await harness.store.apis.findById(id))?.gateway_state, 'deployed');
+      assert.equal((await harness.store.apis.findById(id))?.ferrum_proxy_id, proxyId);
     });
 
     it('refuses conversion + CORS enable when an operator attaches CORS before conversion reads', async () => {
