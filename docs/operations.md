@@ -1546,13 +1546,17 @@ migrations before it stay applied and recorded.
   run step 5 again. The servers refuse to start until it succeeds.
 - **MySQL, MongoDB:** if a migration fails **after** starting to apply changes
   (on MySQL, after preflight validation passes), earlier statements may have
-  committed and the migration stays recorded in progress, so no other release
-  will open the database. Fix the cause and run step 5 again with the same
-  release: it resumes the migration, skipping what already landed. On MySQL, a
-  preflight refusal (for example an unsupported statement or a `CREATE TABLE`
-  target that already exists) exits before inserting an `in_progress` row and
-  before running any DDL. A column, index or constraint that exists with
-  another definition is refused; restore the backup.
+  committed and the migration usually stays recorded in progress, so no other
+  release will open the database. If the final ledger update committed on the
+  server before its acknowledgement was lost, the command reports failure even
+  though the ledger row already says `applied`. Fix the cause and run step 5
+  again with the same release: it is safe to re-run, and will either resume an
+  `in_progress` migration (skipping what already landed) or find the schema
+  already current. On MySQL, a preflight refusal (for example an unsupported
+  statement or a `CREATE TABLE` target that already exists) exits before
+  inserting an `in_progress` row and before running any DDL. A column, index or
+  constraint that exists with another definition is refused; restore the
+  backup.
 - **A failure that repeats** is a release defect. Restore the backup and run the
   previous release, and report it.
 

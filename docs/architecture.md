@@ -578,31 +578,25 @@ is not the portal's to rewrite:
 - a recorded id no longer on the proxy means an operator removed it; the next
   change creates a fresh config rather than adopting another of that name.
 
-**Defensive recovery when ownership rows are absent.** Normal publishing
-records all four roles, so every API on the 1.0 baseline carries ownership
-rows; if an API ever lacks a row (for example after partial recovery or manual
-database repair), its configs are recognised role by role, conservatively. A
-config counts as the portal's only if the API uses that role and the config
-still holds what the portal wrote (the empty auth config, its ACL group, its
-quota, its CORS origins). An auth config with settings of its own is never
-adopted or deleted. The outcomes:
+**When ownership rows are absent.** Normal publishing records all four roles,
+so every API on the 1.0 baseline carries ownership rows; if an API ever lacks a
+row (for example after partial recovery or manual database repair), Nexus never
+guesses ownership from plugin settings and requires a recorded config id before
+replacing or deleting any config:
 
-| Situation                                                    | Result                                                                                         |
-| ------------------------------------------------------------ | ---------------------------------------------------------------------------------------------- |
-| One matching config                                          | Adopted and recorded on the first successful change.                                           |
-| Role not used by the API                                     | Recorded as owning nothing (`NULL`).                                                           |
-| Two candidates, or an unmatched auth/`access_control`/`cors` | Ambiguous or unrecognised. A `PATCH` touching that role gets `409 CONFLICT` naming the plugin. |
-| Unmatched `rate_limiting`                                    | Left to the operator; the portal creates its own beside it.                                    |
+| Situation                                             | Result                                                                                           |
+| ----------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| Role not used by the API, or no same-name config live | Settled as owning nothing (`NULL`) on the first successful change.                               |
+| Existing `auth`, `access_control`, or `cors` config   | Left unrecorded. A `PATCH` touching that role gets `409 CONFLICT` naming the plugin and ids.     |
+| Existing `rate_limit` config                          | Left to the operator; the portal records `NULL` and creates its own limiter beside it on change. |
 
-The operator resolves a `409` by removing the config or bringing it back in
-line (for auth, the empty default config). Configs left beside the portal's are
-listed on the audit row under `unowned_same_name_configs`. An auth swap that
-leaves an outgoing auth config attached lists it under
-`outgoing_auth_configs_remaining` and records
-`existing_credentials_invalidated: false`, rather than claiming the old
+The operator resolves a `409` by removing the unrecorded config or restoring
+the ownership record. Configs left beside the portal's are listed on the audit
+row under `unowned_same_name_configs`. An auth swap that leaves an outgoing
+auth config attached lists it under `outgoing_auth_configs_remaining` and
+records `existing_credentials_invalidated: false`, rather than claiming the old
 credentials stopped working. Once a role is recorded, the record alone governs
-it. Schema notes:
-[`operations.md`](operations.md#schema-and-upgrades).
+it. Schema notes: [`operations.md`](operations.md#schema-and-upgrades).
 
 ### 5.4 One consumer per identity per namespace
 

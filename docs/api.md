@@ -2451,12 +2451,10 @@ Errors:
 - `409 ACCESS_DISRUPTION_CONFIRMATION_REQUIRED` — see above.
 - `409 CONFLICT` —
   - a gateway field on an API with no deployment (`details.fields`);
-  - a change to `auth_plugin`, `requestable`, `rate_limit` or `cors` on an API
-    with no recorded plugin ownership for the affected role, whose proxy has
-    two configs the portal could have created, or (for `auth_plugin`,
-    `requestable`, `cors`) one that no longer matches the API's settings
-    (`details.plugin_names`, and `details.plugin_config_ids` in the second
-    case);
+  - a change to `auth_plugin`, `requestable` or `cors` on an API with no
+    recorded plugin ownership for the affected role, whose proxy carries
+    existing configs of that plugin name (`details.plugin_names`,
+    `details.plugin_config_ids`);
   - the proxy changed while the request waited for the lease (reload and
     retry).
 - `502 EDGE_ERROR`.

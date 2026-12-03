@@ -1167,60 +1167,55 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
    * whatever else is there.
    *
    * A role with **no** row has no recorded ownership (for example after
-   * partial recovery or manual database repair).
-   * Its configs are recognised conservatively: a config counts as the portal's
-   * only when the API currently uses that role *and* the config carries what
-   * the portal wrote for it — the empty auth config, its ACL group, its quota,
-   * its CORS origins — so an operator's differently-tuned config is never
-   * adopted. A role the API does not use is settled as owning nothing. Two
-   * candidates for one role are `ambiguous`; for `access_control`, `cors` and
-   * the auth plugin, a config of the role's name with no candidate at all is
-   * `unrecognised` — most likely the portal's own, edited by hand, and a
-   * second policy beside it would leave the gateway enforcing one the portal
-   * no longer shows, or an outgoing auth plugin accepting the credentials a
-   * swap tells grantees are no longer valid. `update` refuses to touch either
-   * rather than guess, and leaves them unrecorded; every other role is
-   * recorded by the first successful change, and governed by its record from
-   * then on.
+   * partial recovery or manual database repair). Nexus never guesses ownership
+   * from plugin settings and never replaces or deletes an unrecorded plugin
+   * config:
+   *
+   * - If the API does not use that role, or the proxy carries no config of
+   *   that plugin name, the role is settled as owning nothing (`null`), and
+   *   any same-name configs on an unused role are recorded as `unowned`.
+   * - If the API uses `auth`, `access_control` or `cors` and the proxy already
+   *   carries a config of that name, the role is `unrecorded`: `update` refuses
+   *   to touch it rather than delete or duplicate an operator's config, and
+   *   leaves it unrecorded until the operator resolves it.
+   * - If the API uses `rate_limit` and the proxy carries existing limiters,
+   *   they are treated as `unowned` (`ids.rate_limit = null`) so Nexus creates
+   *   its own recorded limiter beside them without modifying or deleting them.
    */
   interface FirstClassOwnership {
     /** What `api_gateway_plugins` holds now: recorded roles only. */
     stored: ApiGatewayPluginIds;
     /**
-     * {@link stored} plus every unrecorded role this reading could attribute —
-     * its recognised id, or `null` for none — which is what a successful
-     * change records.
+     * {@link stored} plus every unrecorded role this reading settled as `null`
+     * (owning none), which is what a successful change records.
      */
     ids: ApiGatewayPluginIds;
-    /** The owned config on the proxy for each role, when it is still there. */
+    /** The owned config on the proxy for each recorded role, when it is still there. */
     live: Partial<Record<ApiGatewayPluginRole, EdgePluginConfig>>;
-    /** Unrecorded roles the proxy carries more than one candidate config for. */
-    ambiguous: ApiGatewayPluginRole[];
     /**
      * Unrecorded roles in use whose proxy carries configs of the role's plugin
-     * name and no candidate, with those configs' ids. Only `rate_limit` among
-     * them is attributed (as `null`) in {@link ids}.
+     * name and must not be replaced, deleted or duplicated without a recorded
+     * id, mapped to those configs' ids.
      */
-    unrecognised: Partial<Record<ApiGatewayPluginRole, string[]>>;
+    unrecorded: Partial<Record<ApiGatewayPluginRole, string[]>>;
     /**
      * Same-name configs on the proxy that an unrecorded role this reading
-     * attributes is settled beside: the {@link unrecognised} ones, every config
-     * named for a role the API does not use, and the non-candidates next to a
-     * recognised candidate. The first change that records the role settles
-     * them as an operator's, so its audit row names them.
+     * settles as `null` leaves beside the portal's own (on an unused role or
+     * `rate_limit`). The first change that records the role settles them as an
+     * operator's, so its audit row names them.
      */
     unowned: Partial<Record<ApiGatewayPluginRole, string[]>>;
   }
 
   /**
-   * Roles whose unrecognised legacy config blocks a change rather than having
+   * Roles whose unrecorded existing config blocks a change rather than having
    * the portal's own created beside it: two CORS policies or two ACL gates
    * would each show the provider one setting while the gateway enforces
    * another, and an auth swap that leaves the outgoing flavour's config
    * attached keeps accepting the credentials the portal tells grantees to
    * replace. A second limiter only ever tightens, so `rate_limit` is not here.
    */
-  const REFUSED_WHEN_UNRECOGNISED: readonly ApiGatewayPluginRole[] = [
+  const REFUSED_WHEN_UNRECORDED: readonly ApiGatewayPluginRole[] = [
     'auth',
     'access_control',
     'cors',
@@ -1255,41 +1250,6 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
     return api.cors !== null;
   }
 
-  /**
-   * Whether an unrecorded API's config carries what the portal wrote for this
-   * role. Only the portal-owned keys are compared, so a config whose extra
-   * keys an operator tuned is still recognised; one whose portal keys differ
-   * is somebody else's. The auth plugin's portal config is the whole config —
-   * `authPluginConfig` writes Edge's defaults as `{}` — so an auth config with
-   * any setting of its own is an operator's, never the portal's to delete.
-   */
-  function recognisedAsPortals(
-    api: ApiRecord,
-    role: ApiGatewayPluginRole,
-    plugin: EdgePluginConfig,
-  ): boolean {
-    const settings = plugin.config ?? {};
-    if (role === 'auth') return isDeepStrictEqual(settings, authPluginConfig(api.auth_plugin));
-    if (role === 'access_control') {
-      return isDeepStrictEqual(settings.allowed_groups, [aclGroupForApi(api.id)]);
-    }
-    if (role === 'rate_limit') {
-      if (api.rate_limit === null) return false;
-      const expected: Record<string, unknown> = {
-        ...rateLimitConfig(api.rate_limit, config.edge.rateLimit),
-      };
-      return (
-        settings.limit_by === expected.limit_by &&
-        isDeepStrictEqual(settings.limits, expected.limits)
-      );
-    }
-    if (api.cors === null) return false;
-    return (
-      isDeepStrictEqual(settings.allowed_origins, api.cors.allowed_origins) &&
-      settings.allow_credentials === api.cors.allow_credentials
-    );
-  }
-
   /** See {@link FirstClassOwnership}. */
   async function firstClassOwnership(
     api: ApiRecord,
@@ -1298,8 +1258,7 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
     const stored: ApiGatewayPluginIds = {};
     const ids: ApiGatewayPluginIds = {};
     const live: FirstClassOwnership['live'] = {};
-    const ambiguous: ApiGatewayPluginRole[] = [];
-    const unrecognised: FirstClassOwnership['unrecognised'] = {};
+    const unrecorded: FirstClassOwnership['unrecorded'] = {};
     const unowned: FirstClassOwnership['unowned'] = {};
     for (const row of await store.apiGatewayPlugins.listByApi(api.id)) {
       stored[row.role] = row.ferrum_plugin_config_id;
@@ -1314,36 +1273,23 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
         if (found && found.plugin_name === name) live[role] = found;
         continue;
       }
-      // Unrecorded: defensive recovery if an API's ownership row is absent.
+      // Unrecorded: never guess ownership from plugin settings or adopt a
+      // live config without a recorded config id.
       const sameName = plugins.filter((plugin) => plugin.plugin_name === name);
-      if (!firstClassRoleInUse(api, role)) {
+      if (!firstClassRoleInUse(api, role) || sameName.length === 0) {
         ids[role] = null;
         if (sameName.length > 0) unowned[role] = sameName.map((plugin) => plugin.id);
         continue;
       }
-      const candidates = sameName.filter((plugin) => recognisedAsPortals(api, role, plugin));
-      if (candidates.length > 1) {
-        ambiguous.push(role);
+      const configIds = sameName.map((plugin) => plugin.id);
+      if (REFUSED_WHEN_UNRECORDED.includes(role)) {
+        unrecorded[role] = configIds;
         continue;
       }
-      const [candidate] = candidates;
-      if (candidate) {
-        ids[role] = candidate.id;
-        live[role] = candidate;
-        // A tuned config beside the recognised one is an operator's from the
-        // moment the role is recorded, exactly like an unrecognised limiter.
-        const others = sameName.filter((plugin) => plugin.id !== candidate.id);
-        if (others.length > 0) unowned[role] = others.map((plugin) => plugin.id);
-        continue;
-      }
-      if (sameName.length > 0) {
-        unrecognised[role] = sameName.map((plugin) => plugin.id);
-        if (REFUSED_WHEN_UNRECOGNISED.includes(role)) continue;
-        unowned[role] = unrecognised[role];
-      }
+      unowned[role] = configIds;
       ids[role] = null;
     }
-    return { stored, ids, live, ambiguous, unrecognised, unowned };
+    return { stored, ids, live, unrecorded, unowned };
   }
 
   function associatedIds(proxy: EdgeProxy): string[] {
@@ -1955,7 +1901,6 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
     const plugins = await binder.listByProxy(live.id);
     const running = new Set(associatedIds(live));
     const owned = await firstClassOwnership(api, plugins);
-    if (owned.ambiguous.length > 0) return false;
     const expected: Partial<Record<ApiGatewayPluginRole, EdgePluginSettings>> = {
       auth: authPluginConfig(api.auth_plugin),
       ...(api.requestable ? { access_control: accessControlConfig(api.id) } : {}),
@@ -3686,54 +3631,42 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
             touched.add('cors');
           }
         }
-        const ambiguousTouched = owned.ambiguous.filter((role) => touched.has(role));
-        if (ambiguousTouched.length > 0) {
-          const names = ambiguousTouched.map((role) => firstClassPluginName(api, role));
-          throw conflict(
-            `This API has no recorded gateway plugin ownership for ${names.join(', ')} and its ` +
-              'proxy carries more than one configuration the portal could have created; ' +
-              'ask the gateway operator to remove the duplicate, then retry',
-            { api_id: api.id, plugin_names: names },
-          );
-        }
-        // An auth swap beside an auth config the portal cannot recognise as
-        // its own would leave that config attached: the proxy would go on
-        // accepting the outgoing flavour's credentials while the portal records
-        // them as invalidated and tells every grantee to issue a new one.
-        const unrecognisedAuth = touched.has('auth') ? owned.unrecognised.auth : undefined;
-        if (unrecognisedAuth !== undefined) {
+        // An auth swap beside an unrecorded auth config would either delete an
+        // operator's config or leave it attached, still accepting the outgoing
+        // flavour's credentials while the portal tells grantees to replace them.
+        const unrecordedAuth = touched.has('auth') ? owned.unrecorded.auth : undefined;
+        if (unrecordedAuth !== undefined) {
           const credentialType = CREDENTIAL_TYPE_FOR_PLUGIN[api.auth_plugin];
           throw conflict(
             `This API has no recorded gateway plugin ownership for ${api.auth_plugin} and its ` +
-              `proxy carries a ${api.auth_plugin} configuration with settings the portal never ` +
-              'writes, so the portal cannot tell whether it is its own. Changing the ' +
-              `authentication plugin would leave it attached, still accepting ${credentialType} ` +
-              'credentials for this API; ask the gateway operator to remove it or reset it to ' +
-              'the default configuration, then retry',
+              `proxy carries existing ${api.auth_plugin} configuration, so the portal refuses to ` +
+              'replace or delete it without a recorded config id. Changing the authentication ' +
+              `plugin would leave it attached, still accepting ${credentialType} credentials for ` +
+              'this API; ask the gateway operator to remove it or restore the ownership record, ' +
+              'then retry',
             {
               api_id: api.id,
               plugin_names: [api.auth_plugin],
-              plugin_config_ids: unrecognisedAuth,
+              plugin_config_ids: unrecordedAuth,
             },
           );
         }
-        // A policy the portal cannot recognise as its own, where a second one
-        // beside it would make the setting the provider sees diverge from the
-        // one the gateway enforces — see `REFUSED_WHEN_UNRECOGNISED`. `auth` is
-        // in that list but never reaches this branch: the auth-specific refusal
-        // above already threw for every touched, unrecognised auth role.
-        const unrecognisedTouched = REFUSED_WHEN_UNRECOGNISED.filter(
-          (role) => touched.has(role) && owned.unrecognised[role] !== undefined,
+        // A policy with no recorded ownership row, where a second one beside
+        // it would make the setting the provider sees diverge from the one the
+        // gateway enforces — see `REFUSED_WHEN_UNRECORDED`. `auth` is in that
+        // list but never reaches this branch: the auth-specific refusal above
+        // already threw for every touched, unrecorded auth role.
+        const unrecordedTouched = REFUSED_WHEN_UNRECORDED.filter(
+          (role) => touched.has(role) && owned.unrecorded[role] !== undefined,
         );
-        if (unrecognisedTouched.length > 0) {
-          const names = unrecognisedTouched.map((role) => firstClassPluginName(api, role));
-          const configIds = unrecognisedTouched.flatMap((role) => owned.unrecognised[role] ?? []);
+        if (unrecordedTouched.length > 0) {
+          const names = unrecordedTouched.map((role) => firstClassPluginName(api, role));
+          const configIds = unrecordedTouched.flatMap((role) => owned.unrecorded[role] ?? []);
           throw conflict(
             `This API has no recorded gateway plugin ownership for ${names.join(', ')} and its ` +
-              `proxy carries a ${names.join(', ')} configuration that does not match the ` +
-              'settings the portal shows, so the portal cannot tell whether it is its own; ask ' +
-              "the gateway operator to remove it or bring it back in line with the API's " +
-              'settings, then retry',
+              `proxy carries existing ${names.join(', ')} configuration, so the portal refuses ` +
+              'to replace or delete it without a recorded config id; ask the gateway operator ' +
+              'to remove it or restore the ownership record, then retry',
             { api_id: api.id, plugin_names: names, plugin_config_ids: configIds },
           );
         }
@@ -4385,10 +4318,9 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
           // The ownership record moves with the row, in one transaction and
           // still inside the compensated block: a config this PATCH created
           // that the record does not name would be one no later change could
-          // touch. An unrecorded API's attributable roles are recorded here
-          // too — including the ones it owns nothing in, so recognition does
-          // not run again for them — while an ambiguous or unrecognised role
-          // stays unrecorded until the operator resolves it.
+          // touch. Any unrecorded role settled as owning nothing (`null`) is
+          // recorded here too, while an unrecorded role with existing live
+          // configs stays unrecorded until the operator resolves it.
           const recordOwnership = proxyId !== null && !isDeepStrictEqual(nextOwned, owned.stored);
           if (recordOwnership) {
             // Same-name configs an unrecorded role is being settled beside,
