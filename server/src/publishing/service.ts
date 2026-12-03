@@ -294,6 +294,7 @@ import {
   conflict,
   edgeError,
   forbidden,
+  isNexusError,
   notFound,
   quotaExceeded,
   specInvalid,
@@ -2252,31 +2253,99 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
     });
   }
 
+  function normalizeHeaderLocation(raw: unknown): string | null {
+    if (typeof raw !== 'string' || raw.length === 0 || raw.trim() !== raw) return null;
+    if (!raw.startsWith('header:')) return null;
+    const name = raw.slice('header:'.length);
+    if (name.length === 0) return null;
+    return `header:${name.toLowerCase()}`;
+  }
+
+  function effectiveHideCredentials(
+    authPlugin: AuthPluginType,
+    configValue: EdgePluginSettings | null | undefined,
+  ): boolean {
+    const cfg = (configValue ?? {}) as Record<string, unknown>;
+    if (typeof cfg.hide_credentials === 'boolean') return cfg.hide_credentials;
+    return authPlugin !== 'jwt_auth';
+  }
+
   /**
    * Whether a live auth plugin's effective settings match the defaults Nexus
-   * promises for `authPlugin`. Operator `hide_credentials` overrides remain
-   * allowed (e.g. legacy upstreams needing the Basic password), while changing
-   * how Edge locates or validates credentials (`key_location`, `token_lookup`,
-   * `consumer_claim_field`, `require_exp`, `algorithm`) is treated as policy
-   * drift.
+   * promises for `authPlugin`, following Ferrum Edge's normalization rules
+   * (case-insensitive HTTP header names, single-element or deduplicated
+   * `key_location` arrays, trimmed `consumer_claim_field`). Operator
+   * `hide_credentials` overrides and unrelated extra keys remain allowed
+   * (matching how {@link deploymentMatches} checks first-class roles), while
+   * changing credential lookup or JWT validation (`key_location`,
+   * `token_lookup`, `consumer_claim_field`, `require_exp`, `require_nbf`,
+   * `expected_issuer`/`expected_issuers`, `audiences`, `leeway_secs`,
+   * `algorithm`) is treated as policy drift.
    */
   function authPolicyMatches(
     authPlugin: AuthPluginType,
     configValue: EdgePluginSettings | null | undefined,
   ): boolean {
+    if (configValue !== undefined && configValue !== null) {
+      if (typeof configValue !== 'object' || Array.isArray(configValue)) return false;
+    }
     const cfg = (configValue ?? {}) as Record<string, unknown>;
+    if (cfg.hide_credentials !== undefined && typeof cfg.hide_credentials !== 'boolean') {
+      return false;
+    }
     switch (authPlugin) {
-      case 'key_auth':
-        return cfg.key_location === undefined || cfg.key_location === 'header:X-API-Key';
+      case 'key_auth': {
+        if (cfg.key_location === undefined) return true;
+        if (typeof cfg.key_location === 'string') {
+          return normalizeHeaderLocation(cfg.key_location) === 'header:x-api-key';
+        }
+        if (Array.isArray(cfg.key_location)) {
+          if (cfg.key_location.length === 0 || cfg.key_location.length > 8) return false;
+          const unique = new Set<string>();
+          for (const entry of cfg.key_location) {
+            const normalized = normalizeHeaderLocation(entry);
+            if (!normalized) return false;
+            unique.add(normalized);
+          }
+          return unique.size === 1 && unique.has('header:x-api-key');
+        }
+        return false;
+      }
       case 'basic_auth':
         return true;
-      case 'jwt_auth':
-        return (
-          (cfg.token_lookup === undefined || cfg.token_lookup === 'header:Authorization') &&
-          (cfg.consumer_claim_field === undefined || cfg.consumer_claim_field === 'sub') &&
-          (cfg.require_exp === undefined || cfg.require_exp === true) &&
-          (cfg.algorithm === undefined || cfg.algorithm === 'HS256')
-        );
+      case 'jwt_auth': {
+        if (
+          cfg.token_lookup !== undefined &&
+          normalizeHeaderLocation(cfg.token_lookup) !== 'header:authorization'
+        ) {
+          return false;
+        }
+        if (
+          cfg.consumer_claim_field !== undefined &&
+          (typeof cfg.consumer_claim_field !== 'string' ||
+            cfg.consumer_claim_field.trim() !== 'sub')
+        ) {
+          return false;
+        }
+        if (cfg.require_exp !== undefined && cfg.require_exp !== true) return false;
+        if (cfg.require_nbf !== undefined && cfg.require_nbf !== false) return false;
+        if (cfg.expected_issuer !== undefined) return false;
+        if (
+          cfg.expected_issuers !== undefined &&
+          (!Array.isArray(cfg.expected_issuers) || cfg.expected_issuers.length > 0)
+        ) {
+          return false;
+        }
+        if (
+          cfg.audiences !== undefined &&
+          (!Array.isArray(cfg.audiences) || cfg.audiences.length > 0)
+        ) {
+          return false;
+        }
+        if (cfg.leeway_secs !== undefined && cfg.leeway_secs !== 0) return false;
+        if (cfg.algorithm !== undefined && cfg.algorithm !== 'HS256') return false;
+        return true;
+      }
     }
   }
 
@@ -2286,9 +2355,9 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
    * palette plugins, spec document, and route validator enforcement/matchers),
    * excluding only optional `rate_limit` drift so a pre-teardown abort on a
    * detached limiter can still return `deployed` and let the provider recover
-   * the quota via ordinary `PATCH`. Any concurrent config change on a recorded
-   * required first-class role (`auth`, `access_control`, `cors`) between
-   * preflight and snapshot is also treated as drift.
+   * the quota via ordinary `PATCH`. Any concurrent semantic change on a
+   * recorded required first-class role (`auth`, `access_control`, `cors`)
+   * between preflight and snapshot is also treated as drift.
    */
   async function snapshotRequiredPoliciesIntact(
     api: ApiRecord,
@@ -2306,7 +2375,17 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
     }
     const beforeOwned = await firstClassOwnership(api, beforePlugins);
     const snapshotOwned = await firstClassOwnership(api, target.plugins);
-    for (const role of ['auth', 'access_control', 'cors'] as const) {
+    const priorAuth = beforeOwned.live.auth;
+    const currentAuth = snapshotOwned.live.auth;
+    if (
+      !priorAuth ||
+      !currentAuth ||
+      effectiveHideCredentials(api.auth_plugin, currentAuth.config) !==
+        effectiveHideCredentials(api.auth_plugin, priorAuth.config)
+    ) {
+      return false;
+    }
+    for (const role of ['access_control', 'cors'] as const) {
       const prior = beforeOwned.live[role];
       const current = snapshotOwned.live[role];
       if (!prior && !current) continue;
@@ -2334,6 +2413,47 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
       document,
       ignoreRateLimit: true,
     });
+  }
+
+  function preTeardownSnapshotError(
+    api: ApiRecord,
+    proxyId: string,
+    original: EdgeDeploymentSnapshot,
+    snapshotDrift: unknown,
+    proxyConfirmedAbsent: boolean,
+  ): unknown {
+    if (proxyConfirmedAbsent) {
+      return conflict(
+        'The gateway proxy for this API no longer exists; restore the gateway deployment before converting',
+        {
+          api_id: api.id,
+          proxy_id: proxyId,
+          reason: 'confirmed_missing_before_conversion',
+        },
+      );
+    }
+    const isInvalidAuthority =
+      isNexusError(snapshotDrift) &&
+      (snapshotDrift.details as { kind?: unknown } | undefined)?.kind ===
+        'deployment_authority_invalid';
+    if (!isInvalidAuthority) return snapshotDrift;
+    let detail = 'The gateway deployment could not be validated from its authoritative snapshot';
+    if (isDeploymentSnapshot(original)) {
+      try {
+        const target = deploymentTarget(original, proxyId);
+        if (target.spec) deploymentSpecDocument(original, target.spec);
+      } catch (cause) {
+        detail = errorMessage(cause);
+      }
+    }
+    return conflict(
+      `${detail}; no conversion journal was retained, so reconcile the gateway deployment and run gateway restore`,
+      {
+        api_id: api.id,
+        proxy_id: proxyId,
+        reason: 'gateway_policy_drift_before_conversion',
+      },
+    );
   }
 
   function recoveryPluginShape(plugin: EdgePluginConfig): Record<string, unknown> {
@@ -7021,17 +7141,13 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
             proxyId,
             beforePlugins,
           );
-          const missingProxyError = proxyConfirmedAbsent
-            ? conflict(
-                'The gateway proxy for this API no longer exists; restore the gateway deployment before converting',
-                {
-                  api_id: api.id,
-                  proxy_id: proxyId,
-                  reason: 'confirmed_missing_before_conversion',
-                },
-              )
-            : null;
-          const responseError = missingProxyError ?? snapshotDrift;
+          const responseError = preTeardownSnapshotError(
+            api,
+            proxyId,
+            originalAuthority,
+            snapshotDrift,
+            proxyConfirmedAbsent,
+          );
           const repairDetails = policiesIntact
             ? null
             : {

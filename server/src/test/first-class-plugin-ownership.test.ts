@@ -1101,6 +1101,140 @@ describe('first-class plugin ownership', () => {
       assert.equal((await harness.store.apis.findById(id))?.ferrum_proxy_id, proxyId);
     });
 
+    it('accepts Edge-equivalent auth settings on conversion and refuses JWT issuer/audience/nbf/leeway drift on restore', async () => {
+      // 1. Equivalent key_auth location spelling (array + lowercase header name) converts cleanly.
+      const keyCase = await publish({ auth_plugin: 'key_auth' });
+      const keyAuthId = (await recordOf(keyCase.id)).auth;
+      assert.ok(keyAuthId);
+      const keyAuth = stored(keyAuthId);
+      assert.ok(keyAuth);
+      keyAuth.config = { key_location: ['header:x-api-key'] };
+      const keyConverted = await patch(keyCase.id, { spec_enforcement: 'routes' });
+      assert.equal(keyConverted.statusCode, 200, keyConverted.body);
+      assert.equal((await harness.store.apis.findById(keyCase.id))?.gateway_state, 'deployed');
+      assert.equal(await harness.store.settings.get(`gateway_recovery:nexus:${keyCase.id}`), null);
+
+      // 2. Equivalent jwt_auth token_lookup spelling (lowercase header name) converts cleanly.
+      const jwtCase = await publish({ auth_plugin: 'jwt_auth' });
+      const jwtAuthId = (await recordOf(jwtCase.id)).auth;
+      assert.ok(jwtAuthId);
+      const jwtAuth = stored(jwtAuthId);
+      assert.ok(jwtAuth);
+      jwtAuth.config = { token_lookup: 'header:authorization' };
+      const jwtConverted = await patch(jwtCase.id, { spec_enforcement: 'routes' });
+      assert.equal(jwtConverted.statusCode, 200, jwtConverted.body);
+      assert.equal((await harness.store.apis.findById(jwtCase.id))?.gateway_state, 'deployed');
+
+      // 3. Drifting expected_issuer, audiences, require_nbf, or leeway_secs before
+      // snapshot capture preserves repair_required AND keeps restore-gateway
+      // refusing until every non-default validation constraint is cleared.
+      const rebuiltJwtAuth = stored(jwtAuthId);
+      assert.ok(rebuiltJwtAuth);
+      const snapshot = harness.edgeClient.deployments.snapshot;
+      let mutatedIssuer = false;
+      harness.edgeClient.deployments.snapshot = async (...args) => {
+        if (!mutatedIssuer) {
+          mutatedIssuer = true;
+          rebuiltJwtAuth.config = { expected_issuer: 'https://issuer.example.test' };
+        }
+        return snapshot(...args);
+      };
+      try {
+        const refused = await patch(jwtCase.id, { spec_enforcement: 'docs_only' });
+        assert.equal(refused.statusCode, 409, refused.body);
+      } finally {
+        harness.edgeClient.deployments.snapshot = snapshot;
+      }
+      assert.equal(
+        (await harness.store.apis.findById(jwtCase.id))?.gateway_state,
+        'repair_required',
+      );
+      assert.equal(await harness.store.settings.get(`gateway_recovery:nexus:${jwtCase.id}`), null);
+
+      for (const driftedConfig of [
+        { expected_issuer: 'https://issuer.example.test' },
+        { expected_issuers: ['https://issuer.example.test'] },
+        { audiences: ['https://aud.example.test'] },
+        { require_nbf: true },
+        { leeway_secs: 30 },
+      ]) {
+        rebuiltJwtAuth.config = driftedConfig;
+        const stillDrifted = await harness.authed(provider, {
+          method: 'POST',
+          url: `/api/apis/${jwtCase.id}/restore-gateway`,
+        });
+        assert.equal(stillDrifted.statusCode, 409, JSON.stringify(driftedConfig));
+        assert.equal(
+          (await harness.store.apis.findById(jwtCase.id))?.gateway_state,
+          'repair_required',
+        );
+      }
+
+      // Clearing the extra JWT constraints allows restore-gateway to succeed.
+      rebuiltJwtAuth.config = {
+        token_lookup: 'header:authorization',
+        leeway_secs: 0,
+        require_nbf: false,
+      };
+      const restored = await harness.authed(provider, {
+        method: 'POST',
+        url: `/api/apis/${jwtCase.id}/restore-gateway`,
+      });
+      assert.equal(restored.statusCode, 200, restored.body);
+      assert.equal((await harness.store.apis.findById(jwtCase.id))?.gateway_state, 'deployed');
+    });
+
+    it('reports no retained journal when pre-teardown snapshot validation refuses a proxy_group association', async () => {
+      const { id, proxyId } = await publish();
+      const groupConfigId = 'op-proxy-group-plugin';
+      const snapshot = harness.edgeClient.deployments.snapshot;
+      let attachedGroup = false;
+      harness.edgeClient.deployments.snapshot = async (...args) => {
+        if (!attachedGroup) {
+          attachedGroup = true;
+          harness.edge.pluginConfigs.set(`nexus/${groupConfigId}`, {
+            id: groupConfigId,
+            namespace: 'nexus',
+            plugin_name: 'cors',
+            scope: 'proxy_group',
+            enabled: true,
+            config: { allowed_origins: ['https://ops.example.com'] },
+          });
+          const proxy = harness.edge.proxies.get(`nexus/${proxyId}`);
+          assert.ok(proxy);
+          proxy.plugins = [...associatedIds(proxyId), groupConfigId].map((plugin_config_id) => ({
+            plugin_config_id,
+          }));
+        }
+        return snapshot(...args);
+      };
+
+      try {
+        const refused = await patch(id, { spec_enforcement: 'routes' });
+        assert.equal(refused.statusCode, 409, refused.body);
+        const body = refused.json<ApiErrorBody>().error;
+        assert.match(body.message, /unrepresentable plugin ownership or associations/);
+        assert.match(body.message, /no conversion journal was retained/);
+        assert.doesNotMatch(body.message, /retain the journal/i);
+        assert.deepEqual(body.details, {
+          api_id: id,
+          proxy_id: proxyId,
+          reason: 'gateway_policy_drift_before_conversion',
+        });
+      } finally {
+        harness.edgeClient.deployments.snapshot = snapshot;
+      }
+
+      assert.equal((await harness.store.apis.findById(id))?.gateway_state, 'repair_required');
+      assert.equal(await harness.store.settings.get(`gateway_recovery:nexus:${id}`), null);
+      const repairAudits = (await harness.auditRows('api.gateway_repair_required')).filter(
+        (row) => row.target_id === id,
+      );
+      assert.equal(repairAudits.length, 1);
+      assert.equal(repairAudits[0]?.details.recovery_retained, false);
+      assert.equal(repairAudits[0]?.details.reason, 'gateway_policy_drift_before_conversion');
+    });
+
     it('refuses conversion + CORS enable when an operator attaches CORS before conversion reads', async () => {
       const { id, proxyId } = await publish();
       const existingRecord = await recordOf(id);
