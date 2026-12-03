@@ -435,6 +435,64 @@ describe('first-class plugin ownership', () => {
       assert.ok(effectiveIds(proxyId).includes(replacement));
     });
 
+    it('keeps auth unrecorded and refuses switching into an unrecorded incoming auth config', async () => {
+      const { id, proxyId } = await publish();
+      const portal = String(configsNamed(proxyId, 'key_auth')[0]?.id);
+      await forgetRecord(id);
+      removeByHand(proxyId, portal);
+      const operatorJwt = seedOperatorConfig(proxyId, 'jwt_auth', 'op-incoming-jwt', {});
+      const createsBefore = harness.edge.callsTo('POST', '/plugins/config').length;
+
+      // An unrelated edit must not settle `auth: null` while an unrecorded auth
+      // plugin of another flavour is live on the proxy.
+      const renamed = await patch(id, { description: 'Renamed beside unrecorded jwt_auth' });
+      assert.equal(renamed.statusCode, 200, renamed.body);
+      assert.equal('auth' in (await recordOf(id)), false);
+      assertUntouched(proxyId, operatorJwt);
+
+      // Switching to jwt_auth is refused with 409 rather than duplicating it.
+      const refused = await patch(id, { auth_plugin: 'jwt_auth' });
+      assert.equal(refused.statusCode, 409, refused.body);
+      assert.equal(refused.json<ApiErrorBody>().error.code, 'CONFLICT');
+      const details = refusalDetails(refused.body);
+      assert.deepEqual(details.plugin_names, ['jwt_auth']);
+      assert.deepEqual(details.plugin_config_ids, ['op-incoming-jwt']);
+      assert.equal(harness.edge.callsTo('POST', '/plugins/config').length, createsBefore);
+      assert.equal(configsNamed(proxyId, 'jwt_auth').length, 1);
+      assertUntouched(proxyId, operatorJwt);
+      assert.equal((await harness.store.apis.findById(id))?.auth_plugin, 'key_auth');
+    });
+
+    it('refuses enforcement conversion with missing ownership rows without stranding the deployment', async () => {
+      const { id, proxyId } = await publish();
+      const portal = configsNamed(proxyId, 'key_auth')[0];
+      assert.ok(portal);
+      const portalSnapshot = structuredClone(portal);
+      await forgetRecord(id);
+      const createsBefore = harness.edge.callsTo('POST', '/plugins/config').length;
+      const deletesBefore = harness.edge.callsTo('DELETE', '/plugins/config').length;
+
+      const refused = await patch(id, { spec_enforcement: 'routes' });
+      assert.equal(refused.statusCode, 409, refused.body);
+      assert.equal(refused.json<ApiErrorBody>().error.code, 'CONFLICT');
+      const details = refusalDetails(refused.body);
+      assert.deepEqual(details.plugin_names, ['key_auth']);
+      assert.deepEqual(details.plugin_config_ids, [String(portalSnapshot.id)]);
+
+      const api = await harness.store.apis.findById(id);
+      assert.equal(api?.gateway_state, 'deployed', 'healthy deployment stays deployed');
+      assert.equal(api?.spec_enforcement, 'docs_only');
+      assert.equal(api?.ferrum_proxy_id, proxyId);
+      assert.equal(
+        await harness.store.settings.get(`gateway_recovery:nexus:${id}`),
+        null,
+        'no recovery journal is written',
+      );
+      assert.equal(harness.edge.callsTo('POST', '/plugins/config').length, createsBefore);
+      assert.equal(harness.edge.callsTo('DELETE', '/plugins/config').length, deletesBefore);
+      assert.deepEqual(stored(String(portalSnapshot.id)), portalSnapshot);
+    });
+
     it('refuses a CORS change beside any unrecorded CORS policy, even a matching one', async () => {
       const cors = { allowed_origins: ['https://app.example.com'], allow_credentials: false };
       const { id, proxyId } = await publish({ cors });

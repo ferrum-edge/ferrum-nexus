@@ -1242,6 +1242,8 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
     return CORS_PLUGIN;
   }
 
+  const AUTH_PLUGIN_NAMES = new Set<string>(Object.keys(CREDENTIAL_TYPE_FOR_PLUGIN));
+
   /** See {@link FirstClassOwnership}. */
   async function firstClassOwnership(
     api: ApiRecord,
@@ -1266,8 +1268,13 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
         continue;
       }
       // Unrecorded: never guess ownership from plugin settings or adopt a
-      // live config without a recorded config id.
-      const sameName = plugins.filter((plugin) => plugin.plugin_name === name);
+      // live config without a recorded config id. For `auth`, check every auth
+      // plugin flavour so an unrecorded incoming auth config cannot be
+      // bypassed by settling `auth: null` on an unrelated edit.
+      const sameName =
+        role === 'auth'
+          ? plugins.filter((plugin) => AUTH_PLUGIN_NAMES.has(plugin.plugin_name))
+          : plugins.filter((plugin) => plugin.plugin_name === name);
       if (sameName.length === 0) {
         ids[role] = null;
         continue;
@@ -3593,6 +3600,9 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
         const owned = await firstClassOwnership(api, plugins);
         const touched = new Set<ApiGatewayPluginRole>();
         if (proxyId) {
+          if (enforcementMoved) {
+            for (const role of REFUSED_WHEN_UNRECORDED) touched.add(role);
+          }
           if (patch.auth_plugin !== undefined && patch.auth_plugin !== api.auth_plugin) {
             touched.add('auth');
           }
@@ -3614,22 +3624,31 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
             touched.add('cors');
           }
         }
-        // An auth swap beside an unrecorded auth config would either delete an
-        // operator's config or leave it attached, still accepting the outgoing
-        // flavour's credentials while the portal tells grantees to replace them.
+        // An auth swap or conversion beside an unrecorded auth config would
+        // either delete, duplicate, or leave an operator's config attached.
         const unrecordedAuth = touched.has('auth') ? owned.unrecorded.auth : undefined;
         if (unrecordedAuth !== undefined) {
+          const unrecordedAuthConfigs = plugins.filter((plugin) =>
+            unrecordedAuth.includes(plugin.id),
+          );
+          const authNames = [
+            ...new Set(unrecordedAuthConfigs.map((plugin) => plugin.plugin_name)),
+          ].sort();
+          const outgoingPresent = authNames.includes(api.auth_plugin);
           const credentialType = CREDENTIAL_TYPE_FOR_PLUGIN[api.auth_plugin];
           throw conflict(
-            `This API has no recorded gateway plugin ownership for ${api.auth_plugin} and its ` +
-              `proxy carries existing ${api.auth_plugin} configuration, so the portal refuses to ` +
-              'replace or delete it without a recorded config id. Changing the authentication ' +
-              `plugin would leave it attached, still accepting ${credentialType} credentials for ` +
-              'this API; ask the gateway operator to remove it or restore the ownership record, ' +
-              'then retry',
+            `This API has no recorded gateway plugin ownership for ${authNames.join(', ')} and ` +
+              `its proxy carries existing ${authNames.join(', ')} configuration, so the portal ` +
+              'refuses to replace, delete or duplicate it without a recorded config id.' +
+              (outgoingPresent &&
+              patch.auth_plugin !== undefined &&
+              patch.auth_plugin !== api.auth_plugin
+                ? ` Changing the authentication plugin would leave it attached, still accepting ${credentialType} credentials for this API;`
+                : '') +
+              ' ask the gateway operator to remove it or restore the ownership record, then retry',
             {
               api_id: api.id,
-              plugin_names: [api.auth_plugin],
+              plugin_names: authNames,
               plugin_config_ids: unrecordedAuth,
             },
           );
@@ -3681,10 +3700,9 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
         const impact: AuthSwapImpact = swappedAuthPlugin
           ? await authSwapImpact(api)
           : { grantees: [], apiOwned: [] };
-        // Configs of the outgoing auth flavour the swap leaves running: an
-        // operator's, or one an unrecorded API's recognition settled as theirs.
-        // Read here, before the refusal, so the refusal and the swap report the
-        // same list.
+        // Configs of the outgoing auth flavour outside the portal's ownership
+        // record that the swap leaves running. Read here, before the refusal,
+        // so the refusal and the swap report the same list.
         const outgoingAuthRemaining =
           swappedAuthPlugin && proxyId
             ? await outgoingAuthConfigsRemaining(proxyId, api.auth_plugin, plugins, owned.live.auth)
@@ -6654,6 +6672,9 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
     const beforePlugins = await binder.listByProxy(proxyId);
     const originalSpec = await store.apiSpecs.findCurrentByApi(api.id);
     if (!originalSpec) throw conflict('This API has no stored specification revision to recover');
+    if (!(await deploymentMatches(api, originalSpec, before))) {
+      throw conflict('The original gateway deployment does not match its catalog revision');
+    }
     const originalSpecDocument = await edge.apiSpecs.documentByProxy(proxyId);
     const recovery: ConversionRecovery = {
       apiId: api.id,
