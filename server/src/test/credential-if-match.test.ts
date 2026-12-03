@@ -12,11 +12,10 @@
  * So a `keyauth` or `jwt` delete is decided from a credential-complete read
  * that locates the target by its material, and carries that read's consumer
  * `ETag` as `If-Match`. Edge v0.9.21 (ferrum-edge#7393) refuses a changed
- * consumer with `412`. An older Edge refuses the header itself with `400`;
- * Nexus treats that as a definite non-write naming the release it requires
- * and never sends the delete without the tag. A refusal is never resent; the
- * row follows what a fresh read shows, and a retry locates the entry afresh.
- * `credential-interleaving.test.ts` explores every interleaving.
+ * consumer with `412`. Nexus never sends the delete without the tag and never
+ * resends a refusal; the row follows what a fresh read shows, and a retry
+ * locates the entry afresh. `credential-interleaving.test.ts` explores every
+ * interleaving.
  *
  * Secrets are compared by label, never printed.
  */

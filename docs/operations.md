@@ -836,12 +836,17 @@ acknowledgement shape. What changes for Nexus:
   on v0.9.21: an Edge restore that carries it is refused, and Nexus's own
   rebuilds (a gateway restore, a conversion, a CORS edit) are refused when they
   write it. A new policy with that pair is refused by the gateway when it
-  is saved. Find stored ones with
-  `SELECT id, slug FROM apis WHERE cors_json LIKE '%amba.host%'` (SQL
-  backends; on MongoDB,
-  `db.apis.find({ 'cors.allowed_origins': /amba\.host/i }, { slug: 1 })`)
-  and, on the old pairing, change each through Nexus to exact origins or
-  `allow_credentials: false` (see [`CorsConfig`](api.md)).
+  is saved. List every API with a stored wildcard CORS policy —
+  `SELECT id, slug, cors_json FROM apis WHERE cors_json LIKE '%*%'` on SQL
+  backends, or
+  `db.apis.find({ 'cors.allow_credentials': true, 'cors.allowed_origins': /\*/ }, { slug: 1, cors: 1 })`
+  on MongoDB — and inspect each `allow_credentials: true` entry using Edge's
+  hostname normalization (case folding, IDNA/Punycode, and Unicode dot
+  separators such as `。`/`．`/`｡`, so variants like `*.AMBA.HOST` and
+  `*.amba。host` are caught alongside `*.amba.host`). On the old pairing, change
+  each affected API through Nexus to exact origins or `allow_credentials: false`
+  (see [`CorsConfig`](api.md)); the scratch Edge v0.9.21 restore in step 3 then
+  confirms none remain.
 - **Clients.** Every JWT verifier (`jwt_auth` included) refuses a token whose
   header declares a `crit` extension other than `b64`, and a request that sends
   `Content-Type` twice or lists two media types is refused with `400`.
@@ -1306,8 +1311,11 @@ collection on MongoDB) in two places:
 | a migration id this release does not know                       | refuses: a newer release upgraded the database                            | the same                               |
 | a migration whose recorded checksum differs from this release's | refuses: the release or the ledger was modified                           | the same                               |
 
-Every refusal exits non-zero **before anything is written**, so the database is
-left exactly as it was. Both also refuse to run when this release's migrations
+Every refusal exits non-zero **before any schema or data change is written**,
+so tables, indexes, ledger rows and application data are left exactly as they
+were (on SQLite, opening a file-backed database still sets `journal_mode = WAL`
+before the schema check runs, which updates the SQLite file header if the file
+was in `DELETE` mode). Both also refuse to run when this release's migrations
 are missing or altered: the server compiles in the list of migrations it ships,
 with their checksums (`server/src/db/migration-manifest.ts`), and checks the
 packaged SQL files and the MongoDB steps against it, so an incomplete image
@@ -2013,8 +2021,8 @@ rotated in that window ([§12](#12-the-credential-mirror)).
   stop Nexus, take a fresh paired backup, upgrade Edge, run the new release's
   migrate command, and start the new release (when Edge stays on the same
   release, run the migrate command directly while Nexus is still stopped and
-  then start the new release; the later release's server refuses to start until
-  the migrate command has run; see [schema and upgrades](#schema-and-upgrades)).
+  then start the new release; the later release's server refuses to start while
+  migrations are pending; see [schema and upgrades](#schema-and-upgrades)).
   For a `v0.6.0` backup (on MongoDB or SQL), restore both halves into `v0.6.0`
   on Edge `v0.9.20` first, then follow
   [Upgrading to Edge v0.9.21](#upgrading-to-edge-v0921) so Edge's `v0.9.21`
@@ -2060,7 +2068,7 @@ It is the only way to keep issued credentials working.
      every Nexus instance stopped, run the target release's migrate command
      against the restored database ([upgrading Nexus](#upgrading-nexus), step
      5), and then start the target Nexus release (its server refuses to start
-     until the migrate command has run).
+     while migrations are pending).
    - **1.0+ backup moving to a later release paired with a newer Edge
      version:** start the original Nexus release on the restored Edge pairing
      first to complete the preflight of every intervening Edge release
