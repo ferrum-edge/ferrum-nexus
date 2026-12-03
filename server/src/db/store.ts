@@ -2076,9 +2076,9 @@ export interface NexusStore {
    * one lacks, under an exclusive lock a second migrator is refused. In
    * `'startup'` mode (server startup): create an empty database the same way,
    * but only verify an existing one, refusing to start while migrations are
-   * pending. Both refuse, changing nothing, a database created before v0.6.0,
-   * one a newer release upgraded (downgrade), and one whose recorded migration
-   * checksums differ from this build's. Idempotent.
+   * pending. Both refuse, changing nothing, a database missing the expected
+   * baseline, one a newer release upgraded (downgrade), and one whose recorded
+   * migration checksums differ from this build's. Idempotent.
    */
   migrate(options?: SchemaOptions): Promise<void>;
   /** Close pools/handles. Safe to call more than once. */

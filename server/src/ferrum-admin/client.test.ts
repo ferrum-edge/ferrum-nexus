@@ -667,49 +667,7 @@ describe('ferrum admin client', () => {
       assert.deepEqual(keysOf(id), []);
     });
 
-    it('refuses an Edge older than v0.9.21 as a definite non-write, never resent without the tag', async () => {
-      // Edge v0.9.20 and earlier refuse `If-Match` on credential routes from
-      // their router, before acting.
-      edge.setCredentialIfMatch('unsupported');
-      const id = 'too-old';
-      const etag = await twoKeys(id);
-      const tooOld = (error: unknown): boolean => {
-        assert.ok(isNexusError(error));
-        assert.equal(error.code, 'EDGE_ERROR');
-        assert.match(error.message, /requires Ferrum Edge v0\.9\.21 or later/);
-        assert.deepEqual(error.details, { status: 400, kind: 'if_match_unsupported' });
-        assert.equal(consumerPreconditionFailed(error), false);
-        assert.ok(credentialWriteNotApplied(error), 'nothing was written');
-        return true;
-      };
-      await assert.rejects(
-        () => client.consumers.deleteCredentialAt(id, 'keyauth', 1, undefined, etag),
-        tooOld,
-      );
-      const entry = { secret: 'jwt-secret' };
-      await assert.rejects(
-        () => client.consumers.addCredential(id, 'jwt', entry, undefined, etag),
-        tooOld,
-      );
-      await assert.rejects(
-        () => client.consumers.deleteCredentialType(id, 'keyauth', undefined, etag),
-        tooOld,
-      );
-      const writes = edge.requests.filter(
-        (request) =>
-          request.method !== 'GET' && request.path.includes(`/consumers/${id}/credentials`),
-      );
-      assert.equal(writes.length, 3, 'one conditional attempt each');
-      assert.ok(
-        writes.every((request) => request.ifMatch === etag),
-        'never sent without the tag',
-      );
-      assert.equal(edge.callsTo('GET', `/consumers/${id}`).length, 1, 'no re-read');
-      assert.equal(keysOf(id).length, 2);
-      assert.equal(edge.consumers.get(`nexus/${id}`)?.credentials.jwt, undefined);
-    });
-
-    it('treats any other 400 as a refusal, not a missing capability', async () => {
+    it('treats a 400 on a conditional credential write as a refusal without fallback', async () => {
       const etag = await twoKeys('other-400');
       edge.queueFailure(400, { error: 'Invalid credential index' }, '/credentials/', 'DELETE');
       await assert.rejects(

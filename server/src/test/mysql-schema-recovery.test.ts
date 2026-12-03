@@ -245,7 +245,7 @@ describe('MySQL base schema recovery', { skip: !adminUrl, timeout: 600_000 }, ()
       const creator = mysql.createPool({ uri: url, connectionLimit: 1 });
       const operations = [
         'CREATE TABLE',
-        'SELECT id, checksum, state FROM schema_migrations',
+        'SELECT id, applied_at, checksum, state FROM schema_migrations',
         'INSERT INTO schema_migrations',
       ];
       const observed = new Set<string>();

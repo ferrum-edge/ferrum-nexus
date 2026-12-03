@@ -107,21 +107,20 @@ CIDR allowlist.
 Gateway-origin detection runs at write time only: re-pointing DNS after a
 publish, or moving the gateway, is invisible to Nexus. That gap is covered at
 request time by Ferrum Edge's own egress screening (`FERRUM_BACKEND_ALLOW_IPS`)
-and, from Edge v0.9.17, its `X-Ferrum-Hops` hop budget (`FERRUM_MAX_PROXY_HOPS`;
-see [Upgrading to Edge v0.9.17](operations.md#upgrading-to-edge-v0917)).
+and its `X-Ferrum-Hops` hop budget (`FERRUM_MAX_PROXY_HOPS`).
 
-**Gateway egress admission.** Since `v0.4.0` the public-upstream profile
+**Gateway egress admission.** The public-upstream profile
 requires a fresh, authenticated, namespace-matched `GET /backend-egress-policy`
-(schema 2, Edge v0.9.13 and later) before every proxy or spec create or
+(schema 2) before every proxy or spec create or
 replacement, including staging, rebuilds, plugin association writes and
 compensation. Only two answers authorize a public-profile write:
 `enforcement_scope=local-data-plane` with `public_only_guaranteed=true`, or a
-control plane whose data-plane attestation (Edge v0.9.14 and later) proves every
+control plane whose data-plane attestation proves every
 connected data plane public-only with at least `NEXUS_EXPECTED_DATA_PLANES`
 settled data planes (`node_id`) connected. Missing, stale, unreadable or weaker
 metadata, default `both` mode (the dangerous-range baseline alone) and any
 allow-CIDR override refuse the mutation; a refused compensation is reported as
-repair-required and never bypasses the policy. Schema 1 is refused, not
+repair-required and never bypasses the policy. Other schema versions are refused, not
 reinterpreted. Health reports the verdict to admins as
 `edge.public_egress_guaranteed`. The mechanics, timing constants and full pairing
 table are in
@@ -131,7 +130,7 @@ and [CP/DP pairings and data-plane attestation](operations.md#cpdp-pairings-and-
 One opt-out relaxes these checks. `NEXUS_ALLOW_PRIVATE_UPSTREAMS=true` skips
 Nexus's DNS admission and permits internal or unresolvable upstreams; Edge
 decides reachability, so any recognized, consistent policy is accepted. A CP/DP
-pairing without the attestation (Edge v0.9.13) publishes only under it. Under
+pairing without a qualifying attestation publishes only under it. Under
 the opt-out, unreadable metadata still refuses backend writes, the
 pairing is never represented as public-only, startup logs a warning naming the
 variable, and each publish, update and restore audit row records its

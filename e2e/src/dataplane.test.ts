@@ -25,7 +25,6 @@ import {
   API_SPEC_NOT_FOUND,
   CONSUMER_NOT_FOUND,
   EDGE_MAX_PAGE_SIZE,
-  IF_MATCH_UNSUPPORTED,
   PLUGIN_CONFIG_NOT_FOUND,
   PROXY_NOT_FOUND,
   SPEC_PARSE_FAILED,
@@ -2671,8 +2670,9 @@ describe('packaged Nexus against a real Ferrum Edge', { concurrency: false }, ()
       assert.equal(body.error, message, path);
     }
 
-    // `If-Match` on a route that does not evaluate it is refused before
+    // Edge refuses `If-Match` on mutating routes that do not evaluate it before
     // dispatch; the empty body would be refused anyway, so nothing is written.
+    const IF_MATCH_UNSUPPORTED = 'If-Match is only supported on';
     const ifMatch = { 'if-match': '"nexus-parity"' };
     const conditional = await gatewayAdmin('POST', '/proxies', {}, ifMatch);
     assert.equal(conditional.status, 400);

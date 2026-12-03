@@ -9,10 +9,11 @@
  * and asserts it comes out of each API settings change **byte for byte** as it
  * went in, whether it is listed before or after the portal's own config.
  *
- * The last block covers APIs published before the ownership record existed:
- * their configs are recognised once, conservatively, and anything ambiguous —
- * or, for CORS and the ACL gate, a policy that no longer matches the API's
- * settings — is refused rather than guessed at.
+ * The last block covers APIs whose ownership record is absent: Nexus never
+ * guesses ownership from plugin settings and requires a recorded config id
+ * before replacing or deleting any config, refusing changes to `auth`,
+ * `access_control`, or `cors` when unrecorded configs are live and leaving
+ * unrecorded `rate_limiting` configs untouched beside a newly created one.
  */
 
 import assert from 'node:assert/strict';
@@ -25,6 +26,7 @@ import {
 } from '@ferrum-nexus/shared';
 
 import type { ApiGatewayPluginIds } from '../db/store.js';
+import { readRecoveryJournal, writeRecoveryJournal } from '../publishing/recovery-storage.js';
 import { SAMPLE_SPEC_YAML, buildTestApp, type TestApp, type TestSession } from './helpers.js';
 
 /** An operator's own brake: one request a minute, per consumer. */
@@ -382,32 +384,1024 @@ describe('first-class plugin ownership', () => {
     assert.deepEqual(await harness.store.apiGatewayPlugins.listByApi(id), []);
   });
 
-  /* ── APIs published before the record existed ─────────────────────────── */
+  /* ── Missing ownership records ────────────────────────────────────────── */
 
   describe('an API with no ownership record', () => {
-    /** Make `apiId` look like an API a release before the record published. */
+    /** Remove all ownership rows for `apiId` to simulate an absent record. */
     async function forgetRecord(apiId: string): Promise<void> {
       await harness.store.apiGatewayPlugins.replace(apiId, {});
       assert.deepEqual(await harness.store.apiGatewayPlugins.listByApi(apiId), []);
     }
 
-    it('recognises its own limiter and leaves a differently tuned one alone', async () => {
-      const { id, proxyId } = await publish({ rate_limit: { limit: 100, window_seconds: 60 } });
-      const portal = String(configsNamed(proxyId, 'rate_limiting')[0]?.id);
+    it('never deletes an unrecorded auth config even when its settings match defaults', async () => {
+      const { id, proxyId } = await publish();
+      const portal = String(configsNamed(proxyId, 'key_auth')[0]?.id);
       await forgetRecord(id);
-      const operator = seedOperatorConfig(proxyId, 'rate_limiting', 'op-legacy', OPERATOR_LIMIT);
+      removeByHand(proxyId, portal);
+      const operator = seedOperatorConfig(proxyId, 'key_auth', 'op-default-key-auth', {});
+      const createsBefore = harness.edge.callsTo('POST', '/plugins/config').length;
+      const deletesBefore = harness.edge.callsTo('DELETE', '/plugins/config').length;
+
+      const refused = await patch(id, { auth_plugin: 'jwt_auth', confirm_access_disruption: true });
+      assert.equal(refused.statusCode, 409, refused.body);
+      assert.equal(refused.json<ApiErrorBody>().error.code, 'CONFLICT');
+      const details = refusalDetails(refused.body);
+      assert.deepEqual(details.plugin_names, ['key_auth']);
+      assert.deepEqual(details.plugin_config_ids, ['op-default-key-auth']);
+      assert.equal(harness.edge.callsTo('POST', '/plugins/config').length, createsBefore);
+      assert.equal(harness.edge.callsTo('DELETE', '/plugins/config').length, deletesBefore);
+      assert.deepEqual(configsNamed(proxyId, 'jwt_auth'), []);
+      assertUntouched(proxyId, operator);
+      assert.equal((await harness.store.apis.findById(id))?.auth_plugin, 'key_auth');
+      assert.equal(
+        (await harness.auditRows('api.update')).some((row) => row.target_id === id),
+        false,
+        'nothing is recorded as changed',
+      );
+
+      // Unrelated edits still succeed while leaving the auth role unrecorded.
+      const renamed = await patch(id, { description: 'Renamed beside an unrecorded auth config' });
+      assert.equal(renamed.statusCode, 200, renamed.body);
+      assert.equal('auth' in (await recordOf(id)), false);
+      assertUntouched(proxyId, operator);
+
+      // When the unrecorded outgoing auth config is disabled, the swap is still
+      // refused without claiming it would keep accepting credentials.
+      const liveOp = stored('op-default-key-auth');
+      assert.ok(liveOp);
+      liveOp.enabled = false;
+      const disabledRefused = await patch(id, { auth_plugin: 'jwt_auth' });
+      assert.equal(disabledRefused.statusCode, 409, disabledRefused.body);
+      assert.doesNotMatch(
+        disabledRefused.json<ApiErrorBody>().error.message,
+        /still accepting .* credentials/i,
+      );
+
+      // Once the operator removes the unrecorded config, the swap succeeds and
+      // records the new jwt_auth config id.
+      removeByHand(proxyId, 'op-default-key-auth');
+      const swapped = await patch(id, { auth_plugin: 'jwt_auth' });
+      assert.equal(swapped.statusCode, 200, swapped.body);
+      const replacement = (await recordOf(id)).auth;
+      assert.ok(replacement);
+      assert.equal(stored(replacement)?.plugin_name, 'jwt_auth');
+      assert.ok(effectiveIds(proxyId).includes(replacement));
+    });
+
+    it('recovers a retained conversion journal via restore-gateway using recorded ownership without guessing', async () => {
+      // 1. Journal recorded by 1.0 (carrying ownership ids) recovers cleanly
+      // even when api_gateway_plugins rows were removed afterward.
+      const first = await publish();
+      const firstAuthId = (await recordOf(first.id)).auth;
+      assert.ok(firstAuthId);
+      harness.edge.queueFailure(
+        503,
+        { error: 'snapshot_unavailable' },
+        '/deployment-snapshot',
+        'GET',
+      );
+      const failed = await patch(first.id, { spec_enforcement: 'routes' });
+      assert.equal(failed.statusCode, 502, failed.body);
+      assert.equal((await harness.store.apis.findById(first.id))?.gateway_state, 'repair_required');
+      assert.ok(await harness.store.settings.get(`gateway_recovery:nexus:${first.id}`));
+
+      await forgetRecord(first.id);
+      assert.equal('auth' in (await recordOf(first.id)), false);
+
+      const restored = await harness.authed(provider, {
+        method: 'POST',
+        url: `/api/apis/${first.id}/restore-gateway`,
+      });
+      assert.equal(restored.statusCode, 200, restored.body);
+      assert.equal((await harness.store.apis.findById(first.id))?.gateway_state, 'deployed');
+      assert.equal(await harness.store.settings.get(`gateway_recovery:nexus:${first.id}`), null);
+      assert.equal((await recordOf(first.id)).auth, firstAuthId);
+
+      // 2. Journal without `ownership` recovers cleanly when api_gateway_plugins
+      // still holds the recorded ownership rows.
+      const second = await publish();
+      const secondAuthId = (await recordOf(second.id)).auth;
+      assert.ok(secondAuthId);
+      harness.edge.queueFailure(
+        503,
+        { error: 'snapshot_unavailable' },
+        '/deployment-snapshot',
+        'GET',
+      );
+      const failedSecond = await patch(second.id, { spec_enforcement: 'routes' });
+      assert.equal(failedSecond.statusCode, 502, failedSecond.body);
+      const secondJournalKey = `gateway_recovery:nexus:${second.id}`;
+      const secondJournal = await readRecoveryJournal<Record<string, unknown>>(
+        harness.store,
+        harness.app.nexus.crypto,
+        secondJournalKey,
+      );
+      assert.ok(secondJournal);
+      delete secondJournal.ownership;
+      await writeRecoveryJournal(
+        harness.store,
+        harness.app.nexus.crypto,
+        secondJournalKey,
+        secondJournal,
+      );
+
+      const restoredWithStored = await harness.authed(provider, {
+        method: 'POST',
+        url: `/api/apis/${second.id}/restore-gateway`,
+      });
+      assert.equal(restoredWithStored.statusCode, 200, restoredWithStored.body);
+      assert.equal((await harness.store.apis.findById(second.id))?.gateway_state, 'deployed');
+      assert.equal(await harness.store.settings.get(secondJournalKey), null);
+      assert.equal((await recordOf(second.id)).auth, secondAuthId);
+
+      // 3. When BOTH api_gateway_plugins and journal `ownership` are absent,
+      // restore-gateway never infers ownership from plugin settings.
+      const third = await publish();
+      const thirdAuthId = (await recordOf(third.id)).auth;
+      assert.ok(thirdAuthId);
+      const thirdAuthSnapshot = structuredClone(stored(thirdAuthId));
+      assert.ok(thirdAuthSnapshot);
+      harness.edge.queueFailure(
+        503,
+        { error: 'snapshot_unavailable' },
+        '/deployment-snapshot',
+        'GET',
+      );
+      const failedThird = await patch(third.id, { spec_enforcement: 'routes' });
+      assert.equal(failedThird.statusCode, 502, failedThird.body);
+      const thirdJournalKey = `gateway_recovery:nexus:${third.id}`;
+      const thirdJournal = await readRecoveryJournal<Record<string, unknown>>(
+        harness.store,
+        harness.app.nexus.crypto,
+        thirdJournalKey,
+      );
+      assert.ok(thirdJournal);
+      delete thirdJournal.ownership;
+      await writeRecoveryJournal(
+        harness.store,
+        harness.app.nexus.crypto,
+        thirdJournalKey,
+        thirdJournal,
+      );
+
+      await forgetRecord(third.id);
+      const refusedUnrecorded = await harness.authed(provider, {
+        method: 'POST',
+        url: `/api/apis/${third.id}/restore-gateway`,
+      });
+      assert.equal(refusedUnrecorded.statusCode, 409, refusedUnrecorded.body);
+      assert.equal((await harness.store.apis.findById(third.id))?.gateway_state, 'repair_required');
+      assert.ok(await harness.store.settings.get(thirdJournalKey));
+      assert.equal('auth' in (await recordOf(third.id)), false);
+      assertUntouched(third.proxyId, thirdAuthSnapshot);
+
+      // 4. Even with recorded ownership, a conditional auth config carrying an
+      // execution trigger is never accepted as a matching deployment.
+      const fourth = await publish();
+      const fourthAuthId = (await recordOf(fourth.id)).auth;
+      assert.ok(fourthAuthId);
+      harness.edge.queueFailure(
+        503,
+        { error: 'snapshot_unavailable' },
+        '/deployment-snapshot',
+        'GET',
+      );
+      const failedFourth = await patch(fourth.id, { spec_enforcement: 'routes' });
+      assert.equal(failedFourth.statusCode, 502, failedFourth.body);
+      const liveTriggered = stored(fourthAuthId);
+      assert.ok(liveTriggered);
+      liveTriggered.trigger = { when: { match: { method: ['POST'] } } };
+
+      const refusedTriggered = await harness.authed(provider, {
+        method: 'POST',
+        url: `/api/apis/${fourth.id}/restore-gateway`,
+      });
+      assert.equal(refusedTriggered.statusCode, 409, refusedTriggered.body);
+      assert.equal(
+        (await harness.store.apis.findById(fourth.id))?.gateway_state,
+        'repair_required',
+      );
+      assert.ok(await harness.store.settings.get(`gateway_recovery:nexus:${fourth.id}`));
+    });
+
+    it('recovers a deleted proxy via staged rebuild when ownership rows are missing', async () => {
+      const { id, proxyId } = await publish();
+      const authId = (await recordOf(id)).auth;
+      assert.ok(authId);
+
+      // Fail forward routes creation after the original proxy is removed, and
+      // fail the automatic rollback recreate so restore-gateway must run a
+      // staged rebuild against the retained 1.0 journal.
+      harness.edge.queueFailure(503, { error: 'spec_create_failed' }, '/api-specs', 'POST');
+      harness.edge.queueFailure(503, { error: 'proxy_recreate_failed' }, '/proxies', 'POST');
+      const failed = await patch(id, { spec_enforcement: 'routes' });
+      assert.equal(failed.statusCode, 502, failed.body);
+      assert.equal((await harness.store.apis.findById(id))?.gateway_state, 'repair_required');
+      assert.equal(harness.edge.proxies.has(`nexus/${proxyId}`), false);
+      assert.ok(await harness.store.settings.get(`gateway_recovery:nexus:${id}`));
+
+      await forgetRecord(id);
+      assert.equal('auth' in (await recordOf(id)), false);
+      const createsBefore = harness.edge.callsTo('POST', '/proxies').length;
+
+      const restored = await harness.authed(provider, {
+        method: 'POST',
+        url: `/api/apis/${id}/restore-gateway`,
+      });
+      assert.equal(restored.statusCode, 200, restored.body);
+      const body = restored.json<{ proxy_id: string }>();
+      assert.equal(body.proxy_id, proxyId);
+      assert.equal(harness.edge.callsTo('POST', '/proxies').length, createsBefore + 1);
+      assert.equal((await harness.store.apis.findById(id))?.gateway_state, 'deployed');
+      assert.equal(await harness.store.settings.get(`gateway_recovery:nexus:${id}`), null);
+      assert.equal(harness.edge.proxies.has(`nexus/${proxyId}`), true);
+      assert.equal((await recordOf(id)).auth, authId);
+    });
+
+    it('reports recorded auth and required ACL drift during conversion via repair_required and audit alert', async () => {
+      const assertPlainRepairConflict = async (
+        apiId: string,
+        response: Awaited<ReturnType<typeof patch>>,
+        label: string,
+      ) => {
+        assert.equal(response.statusCode, 409, `${label}: ${response.body}`);
+        const body = response.json<ApiErrorBody>();
+        assert.equal(body.error.code, 'CONFLICT', label);
+        assert.equal(body.error.details, undefined, `${label}: plain conflict has no details`);
+        assert.equal(
+          (await harness.store.apis.findById(apiId))?.gateway_state,
+          'repair_required',
+          label,
+        );
+        const audits = await harness.store.auditLogs.list({
+          action: 'api.gateway_repair_required',
+          target_id: apiId,
+        });
+        assert.ok(audits.total >= 1, `${label}: emits api.gateway_repair_required`);
+      };
+
+      // 1. Disabled recorded auth config transitions to repair_required with alert.
+      const first = await publish();
+      const authId = (await recordOf(first.id)).auth;
+      assert.ok(authId);
+      const liveAuth = stored(authId);
+      assert.ok(liveAuth);
+      liveAuth.enabled = false;
+      await assertPlainRepairConflict(
+        first.id,
+        await patch(first.id, { spec_enforcement: 'routes' }),
+        'disabled recorded auth',
+      );
+
+      // 2. Missing recorded access_control config on a requestable API transitions
+      // to repair_required with alert.
+      const second = await publish({ requestable: true });
+      const aclId = (await recordOf(second.id)).access_control;
+      assert.ok(aclId);
+      removeByHand(second.proxyId, aclId);
+      await assertPlainRepairConflict(
+        second.id,
+        await patch(second.id, { spec_enforcement: 'routes' }),
+        'missing recorded ACL',
+      );
+
+      // 3. Simultaneous disabled ACL and disabled rate_limit must not let the
+      // optional preflight suppress repair_required or its alert.
+      const third = await publish({
+        requestable: true,
+        rate_limit: { limit: 100, window_seconds: 60 },
+      });
+      const thirdRecord = await recordOf(third.id);
+      assert.ok(thirdRecord.access_control);
+      assert.ok(thirdRecord.rate_limit);
+      const thirdAcl = stored(thirdRecord.access_control);
+      const thirdLimiter = stored(thirdRecord.rate_limit);
+      assert.ok(thirdAcl);
+      assert.ok(thirdLimiter);
+      thirdAcl.enabled = false;
+      thirdLimiter.enabled = false;
+      await assertPlainRepairConflict(
+        third.id,
+        await patch(third.id, { spec_enforcement: 'routes' }),
+        'disabled ACL + disabled limiter',
+      );
+
+      // 4. Enabled, associated ACL whose allowed_groups drifted beside a
+      // disabled limiter must still enter repair_required with an alert.
+      const fourth = await publish({
+        requestable: true,
+        rate_limit: { limit: 100, window_seconds: 60 },
+      });
+      const fourthRecord = await recordOf(fourth.id);
+      assert.ok(fourthRecord.access_control);
+      assert.ok(fourthRecord.rate_limit);
+      const fourthAcl = stored(fourthRecord.access_control);
+      const fourthLimiter = stored(fourthRecord.rate_limit);
+      assert.ok(fourthAcl);
+      assert.ok(fourthLimiter);
+      fourthAcl.config = { allowed_groups: ['wrong-group'] };
+      fourthLimiter.enabled = false;
+      await assertPlainRepairConflict(
+        fourth.id,
+        await patch(fourth.id, { spec_enforcement: 'routes' }),
+        'drifted ACL allowed_groups + disabled limiter',
+      );
+
+      // 5. Disabled recorded auth beside an unrecorded CORS config must not let
+      // the optional CORS ownership check suppress repair_required or its alert.
+      const fifth = await publish();
+      const fifthRecord = await recordOf(fifth.id);
+      assert.ok(fifthRecord.auth);
+      const fifthAuth = stored(fifthRecord.auth);
+      assert.ok(fifthAuth);
+      fifthAuth.enabled = false;
+      const { cors: _droppedCors, ...withoutCors } = fifthRecord;
+      await harness.store.apiGatewayPlugins.replace(fifth.id, withoutCors);
+      seedOperatorConfig(fifth.proxyId, 'cors', 'op-unrecorded-cors', {
+        allowed_origins: ['https://example.test'],
+        allow_credentials: false,
+      });
+      await assertPlainRepairConflict(
+        fifth.id,
+        await patch(fifth.id, { spec_enforcement: 'routes' }),
+        'disabled auth + unrecorded CORS',
+      );
+
+      // 6. A combined conversion + CORS edit with disabled recorded auth and
+      // unrecorded CORS must also report the gating drift via repair_required.
+      const sixth = await publish();
+      const sixthRecord = await recordOf(sixth.id);
+      assert.ok(sixthRecord.auth);
+      const sixthAuth = stored(sixthRecord.auth);
+      assert.ok(sixthAuth);
+      sixthAuth.enabled = false;
+      const { cors: _droppedSixthCors, ...withoutSixthCors } = sixthRecord;
+      await harness.store.apiGatewayPlugins.replace(sixth.id, withoutSixthCors);
+      seedOperatorConfig(sixth.proxyId, 'cors', 'op-unrecorded-combined-cors', {
+        allowed_origins: ['https://example.test'],
+        allow_credentials: false,
+      });
+      await assertPlainRepairConflict(
+        sixth.id,
+        await patch(sixth.id, {
+          spec_enforcement: 'routes',
+          cors: { allowed_origins: ['https://app.example.test'], allow_credentials: false },
+        }),
+        'combined conversion + CORS edit with disabled auth + unrecorded CORS',
+      );
+
+      // 7. Disabled recorded auth beside a missing required ACL ownership row
+      // (even in a combined conversion + requestable=false PATCH) must still
+      // report the known auth drift via repair_required and alert.
+      const seventh = await publish({ requestable: true });
+      const seventhRecord = await recordOf(seventh.id);
+      assert.ok(seventhRecord.auth);
+      const seventhAuth = stored(seventhRecord.auth);
+      assert.ok(seventhAuth);
+      seventhAuth.enabled = false;
+      const { access_control: _droppedAcl, ...withoutAcl } = seventhRecord;
+      await harness.store.apiGatewayPlugins.replace(seventh.id, withoutAcl);
+      await assertPlainRepairConflict(
+        seventh.id,
+        await patch(seventh.id, { spec_enforcement: 'routes', requestable: false }),
+        'disabled recorded auth + unrecorded required ACL with requestable=false',
+      );
+
+      // 8. Disabled recorded required ACL beside a missing auth ownership row
+      // must also report the known ACL drift via repair_required and alert.
+      const eighth = await publish({ requestable: true });
+      const eighthRecord = await recordOf(eighth.id);
+      assert.ok(eighthRecord.access_control);
+      const eighthAcl = stored(eighthRecord.access_control);
+      assert.ok(eighthAcl);
+      eighthAcl.enabled = false;
+      const { auth: _droppedAuth, ...withoutAuth } = eighthRecord;
+      await harness.store.apiGatewayPlugins.replace(eighth.id, withoutAuth);
+      await assertPlainRepairConflict(
+        eighth.id,
+        await patch(eighth.id, { spec_enforcement: 'routes' }),
+        'disabled recorded ACL + unrecorded auth',
+      );
+
+      // 9. Disabled auth config with a missing auth ownership row still reports
+      // the ungated proxy via repair_required and alert rather than masking it
+      // behind an ownership conflict.
+      const ninth = await publish();
+      const ninthAuthId = (await recordOf(ninth.id)).auth;
+      assert.ok(ninthAuthId);
+      const ninthAuth = stored(ninthAuthId);
+      assert.ok(ninthAuth);
+      ninthAuth.enabled = false;
+      await forgetRecord(ninth.id);
+      await assertPlainRepairConflict(
+        ninth.id,
+        await patch(ninth.id, { spec_enforcement: 'routes' }),
+        'disabled unrecorded auth',
+      );
+    });
+
+    it('preserves access-disruption confirmation precedence when conversion sees a missing proxy', async () => {
+      const { id, proxyId } = await publish({ requestable: true });
+      const consumer = await harness.registerUser({
+        email: 'ownership-missing-proxy-consumer@example.test',
+        role: 'client',
+      });
+      const requested = await harness.authed(consumer, {
+        method: 'POST',
+        url: '/api/access-requests',
+        payload: { api_id: id, justification: 'Need access before swap' },
+      });
+      assert.equal(requested.statusCode, 201, requested.body);
+      const requestId = requested.json<{ access_request: { id: string } }>().access_request.id;
+      const approved = await harness.authed(provider, {
+        method: 'POST',
+        url: `/api/access-requests/${requestId}/approve`,
+      });
+      assert.equal(approved.statusCode, 200, approved.body);
+      const issued = await harness.authed(consumer, {
+        method: 'POST',
+        url: '/api/credentials',
+        payload: { credential_type: 'keyauth' },
+      });
+      assert.equal(issued.statusCode, 201, issued.body);
+
+      harness.edge.proxies.delete(`nexus/${proxyId}`);
+      const response = await patch(id, {
+        spec_enforcement: 'routes',
+        auth_plugin: 'jwt_auth',
+      });
+      assert.equal(response.statusCode, 409, response.body);
+      assert.equal(
+        response.json<ApiErrorBody>().error.code,
+        'ACCESS_DISRUPTION_CONFIRMATION_REQUIRED',
+      );
+
+      // Concurrent proxy deletion right after listing an enabled unowned
+      // outgoing auth config must also return ACCESS_DISRUPTION_CONFIRMATION_REQUIRED
+      // rather than 404 NOT_FOUND.
+      const second = await publish({ requestable: true });
+      const secondReq = await harness.authed(consumer, {
+        method: 'POST',
+        url: '/api/access-requests',
+        payload: { api_id: second.id, justification: 'Need access before concurrent delete' },
+      });
+      assert.equal(secondReq.statusCode, 201, secondReq.body);
+      const secondReqId = secondReq.json<{ access_request: { id: string } }>().access_request.id;
+      const secondApproved = await harness.authed(provider, {
+        method: 'POST',
+        url: `/api/access-requests/${secondReqId}/approve`,
+      });
+      assert.equal(secondApproved.statusCode, 200, secondApproved.body);
+      seedOperatorConfig(second.proxyId, 'key_auth', 'op-concurrent-delete-auth', {});
+
+      const listByProxy = harness.edgeClient.pluginConfigs.listByProxy;
+      let deletedOnRead = false;
+      harness.edgeClient.pluginConfigs.listByProxy = async (targetProxyId) => {
+        const result = await listByProxy(targetProxyId);
+        if (targetProxyId === second.proxyId && !deletedOnRead) {
+          deletedOnRead = true;
+          harness.edge.proxies.delete(`nexus/${second.proxyId}`);
+        }
+        return result;
+      };
+      try {
+        const concurrent = await patch(second.id, {
+          spec_enforcement: 'routes',
+          auth_plugin: 'jwt_auth',
+        });
+        assert.equal(concurrent.statusCode, 409, concurrent.body);
+        assert.equal(
+          concurrent.json<ApiErrorBody>().error.code,
+          'ACCESS_DISRUPTION_CONFIRMATION_REQUIRED',
+        );
+      } finally {
+        harness.edgeClient.pluginConfigs.listByProxy = listByProxy;
+      }
+
+      // Confirmed auth-only swap under the same concurrent proxy deletion must
+      // fail fast with 404 NOT_FOUND before any plugin create or repair alert.
+      const third = await publish({ requestable: true });
+      const thirdReq = await harness.authed(consumer, {
+        method: 'POST',
+        url: '/api/access-requests',
+        payload: { api_id: third.id, justification: 'Need access before confirmed delete' },
+      });
+      assert.equal(thirdReq.statusCode, 201, thirdReq.body);
+      const thirdReqId = thirdReq.json<{ access_request: { id: string } }>().access_request.id;
+      const thirdApproved = await harness.authed(provider, {
+        method: 'POST',
+        url: `/api/access-requests/${thirdReqId}/approve`,
+      });
+      assert.equal(thirdApproved.statusCode, 200, thirdApproved.body);
+      seedOperatorConfig(third.proxyId, 'key_auth', 'op-confirmed-delete-auth', {});
+
+      const createsBefore = harness.edge.callsTo('POST', '/plugins/config').length;
+      let deletedThirdOnRead = false;
+      harness.edgeClient.pluginConfigs.listByProxy = async (targetProxyId) => {
+        const result = await listByProxy(targetProxyId);
+        if (targetProxyId === third.proxyId && !deletedThirdOnRead) {
+          deletedThirdOnRead = true;
+          harness.edge.proxies.delete(`nexus/${third.proxyId}`);
+        }
+        return result;
+      };
+      try {
+        const confirmedMissing = await patch(third.id, {
+          auth_plugin: 'jwt_auth',
+          confirm_access_disruption: true,
+        });
+        assert.equal(confirmedMissing.statusCode, 404, confirmedMissing.body);
+        assert.equal(confirmedMissing.json<ApiErrorBody>().error.code, 'NOT_FOUND');
+        assert.equal(harness.edge.callsTo('POST', '/plugins/config').length, createsBefore);
+        const repairAudits = await harness.store.auditLogs.list({
+          action: 'api.gateway_repair_required',
+          target_id: third.id,
+        });
+        assert.equal(repairAudits.total, 0);
+      } finally {
+        harness.edgeClient.pluginConfigs.listByProxy = listByProxy;
+      }
+
+      // Same fail-fast 404 guarantee on an ordinary deployment with zero
+      // unowned outgoing auth configs when the proxy vanishes concurrently.
+      const fourth = await publish();
+      const createsBeforeFourth = harness.edge.callsTo('POST', '/plugins/config').length;
+      let deletedFourthOnRead = false;
+      harness.edgeClient.pluginConfigs.listByProxy = async (targetProxyId) => {
+        const result = await listByProxy(targetProxyId);
+        if (targetProxyId === fourth.proxyId && !deletedFourthOnRead) {
+          deletedFourthOnRead = true;
+          harness.edge.proxies.delete(`nexus/${fourth.proxyId}`);
+        }
+        return result;
+      };
+      try {
+        const ordinaryMissing = await patch(fourth.id, { auth_plugin: 'jwt_auth' });
+        assert.equal(ordinaryMissing.statusCode, 404, ordinaryMissing.body);
+        assert.equal(ordinaryMissing.json<ApiErrorBody>().error.code, 'NOT_FOUND');
+        assert.equal(harness.edge.callsTo('POST', '/plugins/config').length, createsBeforeFourth);
+        const fourthAudits = await harness.store.auditLogs.list({
+          action: 'api.gateway_repair_required',
+          target_id: fourth.id,
+        });
+        assert.equal(fourthAudits.total, 0);
+      } finally {
+        harness.edgeClient.pluginConfigs.listByProxy = listByProxy;
+      }
+
+      // Even when the auth ownership row is missing, concurrent proxy deletion
+      // after listing the outgoing auth config must still yield
+      // ACCESS_DISRUPTION_CONFIRMATION_REQUIRED before confirmation and
+      // 404 NOT_FOUND after confirmation, with no plugin create or repair alert.
+      const fifth = await publish({ requestable: true });
+      const fifthReq = await harness.authed(consumer, {
+        method: 'POST',
+        url: '/api/access-requests',
+        payload: { api_id: fifth.id, justification: 'Need access before unrecorded delete' },
+      });
+      assert.equal(fifthReq.statusCode, 201, fifthReq.body);
+      const fifthReqId = fifthReq.json<{ access_request: { id: string } }>().access_request.id;
+      const fifthApproved = await harness.authed(provider, {
+        method: 'POST',
+        url: `/api/access-requests/${fifthReqId}/approve`,
+      });
+      assert.equal(fifthApproved.statusCode, 200, fifthApproved.body);
+      await forgetRecord(fifth.id);
+
+      const savedFifthProxy = structuredClone(harness.edge.proxies.get(`nexus/${fifth.proxyId}`));
+      assert.ok(savedFifthProxy);
+      const createsBeforeFifth = harness.edge.callsTo('POST', '/plugins/config').length;
+      const runWithConcurrentDelete = async (payload: Record<string, unknown>) => {
+        harness.edge.proxies.set(`nexus/${fifth.proxyId}`, structuredClone(savedFifthProxy));
+        let deleted = false;
+        harness.edgeClient.pluginConfigs.listByProxy = async (targetProxyId) => {
+          const result = await listByProxy(targetProxyId);
+          if (targetProxyId === fifth.proxyId && !deleted) {
+            deleted = true;
+            harness.edge.proxies.delete(`nexus/${fifth.proxyId}`);
+          }
+          return result;
+        };
+        try {
+          return await patch(fifth.id, payload);
+        } finally {
+          harness.edgeClient.pluginConfigs.listByProxy = listByProxy;
+        }
+      };
+
+      const unconfirmedUnrecorded = await runWithConcurrentDelete({ auth_plugin: 'jwt_auth' });
+      assert.equal(unconfirmedUnrecorded.statusCode, 409, unconfirmedUnrecorded.body);
+      assert.equal(
+        unconfirmedUnrecorded.json<ApiErrorBody>().error.code,
+        'ACCESS_DISRUPTION_CONFIRMATION_REQUIRED',
+      );
+
+      const confirmedUnrecorded = await runWithConcurrentDelete({
+        auth_plugin: 'jwt_auth',
+        confirm_access_disruption: true,
+      });
+      assert.equal(confirmedUnrecorded.statusCode, 404, confirmedUnrecorded.body);
+      assert.equal(confirmedUnrecorded.json<ApiErrorBody>().error.code, 'NOT_FOUND');
+      assert.equal(harness.edge.callsTo('POST', '/plugins/config').length, createsBeforeFifth);
+      const fifthAudits = await harness.store.auditLogs.list({
+        action: 'api.gateway_repair_required',
+        target_id: fifth.id,
+      });
+      assert.equal(fifthAudits.total, 0);
+
+      // Even if the proxy reappears after the first missing read caused the
+      // ownership check to yield, the confirmed swap must still fail with
+      // 404 NOT_FOUND rather than attaching a second auth config beside the
+      // unrecorded one.
+      harness.edge.proxies.set(`nexus/${fifth.proxyId}`, structuredClone(savedFifthProxy));
+      const originalGetProxy = harness.edgeClient.proxies.get;
+      let fakedOneMissingRead = false;
+      harness.edgeClient.proxies.get = async (targetProxyId) => {
+        if (targetProxyId === fifth.proxyId && !fakedOneMissingRead) {
+          fakedOneMissingRead = true;
+          return null;
+        }
+        return originalGetProxy(targetProxyId);
+      };
+      try {
+        const reappeared = await patch(fifth.id, {
+          auth_plugin: 'jwt_auth',
+          confirm_access_disruption: true,
+        });
+        assert.equal(reappeared.statusCode, 404, reappeared.body);
+        assert.equal(reappeared.json<ApiErrorBody>().error.code, 'NOT_FOUND');
+        assert.equal(harness.edge.callsTo('POST', '/plugins/config').length, createsBeforeFifth);
+        assert.equal(configsNamed(fifth.proxyId, 'jwt_auth').length, 0);
+      } finally {
+        harness.edgeClient.proxies.get = originalGetProxy;
+      }
+    });
+
+    it('keeps a retained conversion recoverable after a catalog-only PATCH with missing ownership rows', async () => {
+      // 1. Intact proxy with missing active rate_limit row: a description edit
+      // during repair_required must not materialize `rate_limit: null`.
+      const first = await publish({ rate_limit: { limit: 100, window_seconds: 60 } });
+      const firstRecord = await recordOf(first.id);
+      const nexusLimiterId = firstRecord.rate_limit;
+      assert.ok(nexusLimiterId);
+      harness.edge.queueFailure(
+        503,
+        { error: 'snapshot_unavailable' },
+        '/deployment-snapshot',
+        'GET',
+      );
+      const failedFirst = await patch(first.id, { spec_enforcement: 'routes' });
+      assert.equal(failedFirst.statusCode, 502, failedFirst.body);
+      const { rate_limit: _dropped, ...withoutRateLimit } = firstRecord;
+      await harness.store.apiGatewayPlugins.replace(first.id, withoutRateLimit);
+
+      const editedFirst = await patch(first.id, { description: 'Edited while awaiting repair' });
+      assert.equal(editedFirst.statusCode, 200, editedFirst.body);
+      assert.equal('rate_limit' in (await recordOf(first.id)), false);
+
+      const restoredFirst = await harness.authed(provider, {
+        method: 'POST',
+        url: `/api/apis/${first.id}/restore-gateway`,
+      });
+      assert.equal(restoredFirst.statusCode, 200, restoredFirst.body);
+      assert.equal((await harness.store.apis.findById(first.id))?.gateway_state, 'deployed');
+      assert.equal(await harness.store.settings.get(`gateway_recovery:nexus:${first.id}`), null);
+      assert.equal((await recordOf(first.id)).rate_limit, nexusLimiterId);
+
+      // 2. Deleted proxy with missing auth row: a description edit during
+      // repair_required must not materialize `auth: null` before staged rebuild.
+      const second = await publish();
+      const secondAuthId = (await recordOf(second.id)).auth;
+      assert.ok(secondAuthId);
+      harness.edge.queueFailure(503, { error: 'spec_create_failed' }, '/api-specs', 'POST');
+      harness.edge.queueFailure(503, { error: 'proxy_recreate_failed' }, '/proxies', 'POST');
+      const failedSecond = await patch(second.id, { spec_enforcement: 'routes' });
+      assert.equal(failedSecond.statusCode, 502, failedSecond.body);
+      assert.equal(harness.edge.proxies.has(`nexus/${second.proxyId}`), false);
+      await forgetRecord(second.id);
+
+      const editedSecond = await patch(second.id, { description: 'Edited while proxy is absent' });
+      assert.equal(editedSecond.statusCode, 200, editedSecond.body);
+      assert.equal('auth' in (await recordOf(second.id)), false);
+
+      const restoredSecond = await harness.authed(provider, {
+        method: 'POST',
+        url: `/api/apis/${second.id}/restore-gateway`,
+      });
+      assert.equal(restoredSecond.statusCode, 200, restoredSecond.body);
+      assert.equal((await harness.store.apis.findById(second.id))?.gateway_state, 'deployed');
+      assert.equal(await harness.store.settings.get(`gateway_recovery:nexus:${second.id}`), null);
+      assert.equal((await recordOf(second.id)).auth, secondAuthId);
+    });
+
+    it('keeps auth unrecorded and refuses switching into an unrecorded incoming auth config', async () => {
+      const { id, proxyId } = await publish();
+      const portal = String(configsNamed(proxyId, 'key_auth')[0]?.id);
+      await forgetRecord(id);
+      removeByHand(proxyId, portal);
+      const operatorJwt = seedOperatorConfig(proxyId, 'jwt_auth', 'op-incoming-jwt', {});
+      const createsBefore = harness.edge.callsTo('POST', '/plugins/config').length;
+
+      // An unrelated edit must not settle `auth: null` while an unrecorded auth
+      // plugin of another flavour is live on the proxy.
+      const renamed = await patch(id, { description: 'Renamed beside unrecorded jwt_auth' });
+      assert.equal(renamed.statusCode, 200, renamed.body);
+      assert.equal('auth' in (await recordOf(id)), false);
+      assertUntouched(proxyId, operatorJwt);
+
+      // Switching to jwt_auth is refused with 409 rather than duplicating it.
+      const refused = await patch(id, { auth_plugin: 'jwt_auth' });
+      assert.equal(refused.statusCode, 409, refused.body);
+      assert.equal(refused.json<ApiErrorBody>().error.code, 'CONFLICT');
+      const details = refusalDetails(refused.body);
+      assert.deepEqual(details.plugin_names, ['jwt_auth']);
+      assert.deepEqual(details.plugin_config_ids, ['op-incoming-jwt']);
+      assert.equal(harness.edge.callsTo('POST', '/plugins/config').length, createsBefore);
+      assert.equal(configsNamed(proxyId, 'jwt_auth').length, 1);
+      assertUntouched(proxyId, operatorJwt);
+      assert.equal((await harness.store.apis.findById(id))?.auth_plugin, 'key_auth');
+    });
+
+    it('refuses enforcement conversion with missing ownership rows without stranding the deployment', async () => {
+      const { id, proxyId } = await publish();
+      const portal = configsNamed(proxyId, 'key_auth')[0];
+      assert.ok(portal);
+      const portalSnapshot = structuredClone(portal);
+      await forgetRecord(id);
+      const createsBefore = harness.edge.callsTo('POST', '/plugins/config').length;
+      const deletesBefore = harness.edge.callsTo('DELETE', '/plugins/config').length;
+
+      const refused = await patch(id, { spec_enforcement: 'routes' });
+      assert.equal(refused.statusCode, 409, refused.body);
+      assert.equal(refused.json<ApiErrorBody>().error.code, 'CONFLICT');
+      const details = refusalDetails(refused.body);
+      assert.deepEqual(details.plugin_names, ['key_auth']);
+      assert.deepEqual(details.plugin_config_ids, [String(portalSnapshot.id)]);
+
+      const api = await harness.store.apis.findById(id);
+      assert.equal(api?.gateway_state, 'deployed', 'healthy deployment stays deployed');
+      assert.equal(api?.spec_enforcement, 'docs_only');
+      assert.equal(api?.ferrum_proxy_id, proxyId);
+      assert.equal(
+        await harness.store.settings.get(`gateway_recovery:nexus:${id}`),
+        null,
+        'no recovery journal is written',
+      );
+      assert.equal(harness.edge.callsTo('POST', '/plugins/config').length, createsBefore);
+      assert.equal(harness.edge.callsTo('DELETE', '/plugins/config').length, deletesBefore);
+      assert.deepEqual(stored(String(portalSnapshot.id)), portalSnapshot);
+    });
+
+    it('refuses enforcement conversion when an active rate_limit has no live recorded config', async () => {
+      const { id, proxyId } = await publish({ rate_limit: { limit: 100, window_seconds: 60 } });
+      const limiter = configsNamed(proxyId, 'rate_limiting')[0];
+      assert.ok(limiter);
+      const limiterSnapshot = structuredClone(limiter);
+      const existingRecord = await recordOf(id);
+      const { rate_limit: _dropped, ...withoutRateLimit } = existingRecord;
+      await harness.store.apiGatewayPlugins.replace(id, withoutRateLimit);
+      assert.equal('rate_limit' in (await recordOf(id)), false);
+      assert.ok((await recordOf(id)).auth, 'auth ownership row stays recorded');
+
+      const assertRefusedCleanly = async (expectedIds?: string[]) => {
+        const createsBefore = harness.edge.callsTo('POST', '/plugins/config').length;
+        const deletesBefore = harness.edge.callsTo('DELETE', '/plugins/config').length;
+        const refused = await patch(id, { spec_enforcement: 'routes' });
+        assert.equal(refused.statusCode, 409, refused.body);
+        assert.equal(refused.json<ApiErrorBody>().error.code, 'CONFLICT');
+        const details = refusalDetails(refused.body);
+        assert.deepEqual(details.plugin_names, ['rate_limiting']);
+        if (expectedIds) {
+          assert.deepEqual(details.plugin_config_ids, expectedIds);
+        } else {
+          assert.equal('plugin_config_ids' in details, false);
+        }
+        const api = await harness.store.apis.findById(id);
+        assert.equal(api?.gateway_state, 'deployed', 'healthy deployment stays deployed');
+        assert.equal(api?.spec_enforcement, 'docs_only');
+        assert.equal(api?.ferrum_proxy_id, proxyId);
+        assert.equal(
+          await harness.store.settings.get(`gateway_recovery:nexus:${id}`),
+          null,
+          'no recovery journal is written',
+        );
+        assert.equal(harness.edge.callsTo('POST', '/plugins/config').length, createsBefore);
+        assert.equal(harness.edge.callsTo('DELETE', '/plugins/config').length, deletesBefore);
+      };
+
+      // 1. Immediate conversion with the row absent.
+      await assertRefusedCleanly([String(limiterSnapshot.id)]);
+      assert.deepEqual(stored(String(limiterSnapshot.id)), limiterSnapshot);
+
+      // 2. After a metadata-only PATCH settles `rate_limit: null`.
+      const metadata = await patch(id, { description: 'Only updating the description' });
+      assert.equal(metadata.statusCode, 200, metadata.body);
+      assert.equal((await recordOf(id)).rate_limit, null);
+      await assertRefusedCleanly([String(limiterSnapshot.id)]);
+      assert.deepEqual(stored(String(limiterSnapshot.id)), limiterSnapshot);
+
+      // 3. After removing the unrecorded limiter from Edge.
+      removeByHand(proxyId, String(limiterSnapshot.id));
+      await assertRefusedCleanly();
+
+      // Re-applying the quota in a separate PATCH creates a live recorded limiter,
+      // unblocking conversion.
+      const reapplied = await patch(id, { rate_limit: { limit: 101, window_seconds: 60 } });
+      assert.equal(reapplied.statusCode, 200, reapplied.body);
+      assert.ok((await recordOf(id)).rate_limit);
+      const converted = await patch(id, { spec_enforcement: 'routes' });
+      assert.equal(converted.statusCode, 200, converted.body);
+      assert.equal((await harness.store.apis.findById(id))?.spec_enforcement, 'routes');
+    });
+
+    it('refuses enforcement conversion cleanly when a recorded limiter is disabled or removed concurrently', async () => {
+      const { id, proxyId } = await publish({
+        requestable: true,
+        rate_limit: { limit: 100, window_seconds: 60 },
+      });
+      const limiterId = (await recordOf(id)).rate_limit;
+      assert.ok(limiterId);
+      const limiter = stored(limiterId);
+      assert.ok(limiter);
+
+      // 1. Disabled recorded limiter: refused before journaling with actionable
+      // re-enable advice, API stays deployed.
+      limiter.enabled = false;
+      const disabledRefused = await patch(id, { spec_enforcement: 'routes' });
+      assert.equal(disabledRefused.statusCode, 409, disabledRefused.body);
+      assert.match(disabledRefused.json<ApiErrorBody>().error.message, /re-enable it in Edge/);
+      assert.deepEqual(refusalDetails(disabledRefused.body).plugin_names, ['rate_limiting']);
+      assert.deepEqual(refusalDetails(disabledRefused.body).plugin_config_ids, [limiterId]);
+      assert.equal((await harness.store.apis.findById(id))?.gateway_state, 'deployed');
+      assert.equal(await harness.store.settings.get(`gateway_recovery:nexus:${id}`), null);
+
+      // 2. Association-only detach between conversion's plugin list read and
+      // its proxy read: because conversion reads the proxy after the plugin list,
+      // the detached association is caught before journaling and the API stays deployed.
+      limiter.enabled = true;
+      const listByProxy = harness.edgeClient.pluginConfigs.listByProxy;
+      let detachReads = 0;
+      harness.edgeClient.pluginConfigs.listByProxy = async (targetProxyId) => {
+        const result = await listByProxy(targetProxyId);
+        detachReads += 1;
+        if (detachReads === 2 && targetProxyId === proxyId) {
+          const proxy = harness.edge.proxies.get(`nexus/${proxyId}`);
+          assert.ok(proxy);
+          proxy.plugins = associatedIds(proxyId)
+            .filter((pluginId) => pluginId !== limiterId)
+            .map((plugin_config_id) => ({ plugin_config_id }));
+        }
+        return result;
+      };
+      try {
+        const detachedRefused = await patch(id, { spec_enforcement: 'routes' });
+        assert.equal(detachedRefused.statusCode, 409, detachedRefused.body);
+        assert.deepEqual(refusalDetails(detachedRefused.body).plugin_names, ['rate_limiting']);
+        assert.equal((await harness.store.apis.findById(id))?.gateway_state, 'deployed');
+        assert.equal(await harness.store.settings.get(`gateway_recovery:nexus:${id}`), null);
+      } finally {
+        harness.edgeClient.pluginConfigs.listByProxy = listByProxy;
+      }
+
+      // 3. Re-attach limiter, then test concurrent removal between update()'s
+      // preflight and convertEnforcementLocked()'s read.
+      const proxy = harness.edge.proxies.get(`nexus/${proxyId}`);
+      assert.ok(proxy);
+      proxy.plugins = [...associatedIds(proxyId), limiterId].map((plugin_config_id) => ({
+        plugin_config_id,
+      }));
+      let removeReads = 0;
+      harness.edgeClient.pluginConfigs.listByProxy = async (targetProxyId) => {
+        removeReads += 1;
+        if (removeReads === 2 && targetProxyId === proxyId) {
+          removeByHand(proxyId, limiterId);
+        }
+        return listByProxy(targetProxyId);
+      };
+      try {
+        const concurrentRefused = await patch(id, { spec_enforcement: 'routes' });
+        assert.equal(concurrentRefused.statusCode, 409, concurrentRefused.body);
+        assert.deepEqual(refusalDetails(concurrentRefused.body).plugin_names, ['rate_limiting']);
+        assert.equal((await harness.store.apis.findById(id))?.gateway_state, 'deployed');
+        assert.equal(await harness.store.settings.get(`gateway_recovery:nexus:${id}`), null);
+      } finally {
+        harness.edgeClient.pluginConfigs.listByProxy = listByProxy;
+      }
+    });
+
+    it('refuses conversion + CORS enable when an operator attaches CORS before conversion reads', async () => {
+      const { id, proxyId } = await publish();
+      const existingRecord = await recordOf(id);
+      const { cors: _dropped, ...withoutCors } = existingRecord;
+      await harness.store.apiGatewayPlugins.replace(id, withoutCors);
+      assert.equal('cors' in (await recordOf(id)), false);
+
+      const listByProxy = harness.edgeClient.pluginConfigs.listByProxy;
+      let reads = 0;
+      let operatorCors: Record<string, unknown> | undefined;
+      harness.edgeClient.pluginConfigs.listByProxy = async (targetProxyId) => {
+        reads += 1;
+        if (reads === 2 && targetProxyId === proxyId) {
+          operatorCors = seedOperatorConfig(proxyId, 'cors', 'op-raced-cors', {
+            allowed_origins: ['https://ops.example.com'],
+            allow_credentials: false,
+          });
+        }
+        return listByProxy(targetProxyId);
+      };
+      try {
+        const refused = await patch(id, {
+          spec_enforcement: 'routes',
+          cors: { allowed_origins: ['https://app.example.com'], allow_credentials: false },
+        });
+        assert.equal(refused.statusCode, 409, refused.body);
+        const details = refusalDetails(refused.body);
+        assert.deepEqual(details.plugin_names, ['cors']);
+        assert.deepEqual(details.plugin_config_ids, ['op-raced-cors']);
+        assert.equal((await harness.store.apis.findById(id))?.gateway_state, 'deployed');
+        assert.equal((await harness.store.apis.findById(id))?.spec_enforcement, 'docs_only');
+        assert.equal((await harness.store.apis.findById(id))?.cors, null);
+        assert.equal(await harness.store.settings.get(`gateway_recovery:nexus:${id}`), null);
+        assert.equal(configsNamed(proxyId, 'cors').length, 1);
+        assert.ok(operatorCors);
+        assertUntouched(proxyId, operatorCors);
+      } finally {
+        harness.edgeClient.pluginConfigs.listByProxy = listByProxy;
+      }
+    });
+
+    it('refuses a CORS change beside any unrecorded CORS policy, even a matching one', async () => {
+      const cors = { allowed_origins: ['https://app.example.com'], allow_credentials: false };
+      const { id, proxyId } = await publish({ cors });
+      const existing = configsNamed(proxyId, 'cors')[0];
+      assert.ok(existing);
+      const snapshot = structuredClone(existing);
+      await forgetRecord(id);
+      const writesBefore = harness.edge.callsTo('PUT', '/plugins/config').length;
+      const createsBefore = harness.edge.callsTo('POST', '/plugins/config').length;
+
+      const refused = await patch(id, {
+        cors: { allowed_origins: ['https://new.example.com'], allow_credentials: false },
+      });
+      assert.equal(refused.statusCode, 409, refused.body);
+      assert.equal(refused.json<ApiErrorBody>().error.code, 'CONFLICT');
+      const details = refusalDetails(refused.body);
+      assert.deepEqual(details.plugin_names, ['cors']);
+      assert.deepEqual(details.plugin_config_ids, [String(snapshot.id)]);
+      assert.equal(harness.edge.callsTo('PUT', '/plugins/config').length, writesBefore);
+      assert.equal(harness.edge.callsTo('POST', '/plugins/config').length, createsBefore);
+      assert.deepEqual(stored(String(snapshot.id)), snapshot);
+      assert.deepEqual((await harness.store.apis.findById(id))?.cors?.allowed_origins, [
+        'https://app.example.com',
+      ]);
+
+      // Unrelated edits still go through and leave cors unrecorded.
+      const renamed = await patch(id, { description: 'Renamed beside an unrecorded policy' });
+      assert.equal(renamed.statusCode, 200, renamed.body);
+      assert.equal('cors' in (await recordOf(id)), false);
+      assert.deepEqual(stored(String(snapshot.id)), snapshot);
+    });
+
+    it('refuses to drop any unrecorded ACL gate, even one matching the API group', async () => {
+      const { id, proxyId } = await publish({ requestable: true });
+      const existing = configsNamed(proxyId, 'access_control')[0];
+      assert.ok(existing);
+      const snapshot = structuredClone(existing);
+      await forgetRecord(id);
+
+      const refused = await patch(id, { requestable: false });
+      assert.equal(refused.statusCode, 409, refused.body);
+      const details = refusalDetails(refused.body);
+      assert.deepEqual(details.plugin_names, ['access_control']);
+      assert.deepEqual(details.plugin_config_ids, [String(snapshot.id)]);
+      assert.deepEqual(stored(String(snapshot.id)), snapshot);
+      assert.ok(effectiveIds(proxyId).includes(String(snapshot.id)));
+      assert.equal((await harness.store.apis.findById(id))?.requestable, true);
+    });
+
+    it('never mutates an unrecorded limiter even with matching quota, creating its own beside it', async () => {
+      const { id, proxyId } = await publish({ rate_limit: { limit: 100, window_seconds: 60 } });
+      const existing = configsNamed(proxyId, 'rate_limiting')[0];
+      assert.ok(existing);
+      const snapshot = structuredClone(existing);
+      await forgetRecord(id);
 
       const changed = await patch(id, { rate_limit: { limit: 500, window_seconds: 60 } });
       assert.equal(changed.statusCode, 200, changed.body);
-      assertUntouched(proxyId, operator);
-      assert.deepEqual((stored(portal)?.config as { limits?: unknown }).limits, [
+      assert.deepEqual(
+        stored(String(snapshot.id)),
+        snapshot,
+        'the unrecorded limiter is untouched',
+      );
+      const owned = (await recordOf(id)).rate_limit;
+      assert.ok(owned);
+      assert.notEqual(owned, String(snapshot.id));
+      assert.deepEqual((stored(owned)?.config as { limits?: unknown }).limits, [
         { scope: 'default', window_seconds: 60, max_requests: 500 },
       ]);
-      // The recognised ids are recorded, so the API is governed by its record
-      // from now on.
-      const recorded = await ownedIds(id);
-      assert.equal(recorded.rate_limit, portal);
-      assert.ok(recorded.auth);
+      assert.deepEqual(await unownedIn(id), [
+        { plugin_name: 'rate_limiting', plugin_config_id: String(snapshot.id) },
+      ]);
     });
 
     it('never adopts an operator limiter for a quota the API does not have', async () => {
@@ -423,319 +1417,61 @@ describe('first-class plugin ownership', () => {
       assert.notEqual(owned, 'op-unset');
     });
 
-    it('refuses to guess between two limiters that both look like its own', async () => {
-      const { id, proxyId } = await publish({ rate_limit: { limit: 100, window_seconds: 60 } });
-      const portal = configsNamed(proxyId, 'rate_limiting')[0];
-      assert.ok(portal);
-      const portalSnapshot = structuredClone(portal);
-      await forgetRecord(id);
-      const operator = seedOperatorConfig(proxyId, 'rate_limiting', 'op-lookalike', {
-        limit_by: 'consumer',
-        expose_headers: true,
-        limits: [{ scope: 'default', window_seconds: 60, max_requests: 100 }],
-      });
-      const writesBefore = harness.edge.callsTo('PUT', '/plugins/config').length;
-
-      const refused = await patch(id, { rate_limit: { limit: 500, window_seconds: 60 } });
-      assert.equal(refused.statusCode, 409, refused.body);
-      assert.equal(refused.json<ApiErrorBody>().error.code, 'CONFLICT');
-      assert.equal(harness.edge.callsTo('PUT', '/plugins/config').length, writesBefore);
-      assertUntouched(proxyId, operator);
-      assert.deepEqual(stored(String(portalSnapshot.id)), portalSnapshot);
-      assert.deepEqual(await ownedIds(id), {}, 'nothing is recorded from a guess');
-      assert.deepEqual(
-        (await harness.store.apis.findById(id))?.rate_limit,
-        { limit: 100, window_seconds: 60 },
-        'and the portal still describes what it had',
-      );
-
-      // A save that does not change the ambiguous setting still goes through —
-      // including the SPA's, which replays the whole settings block.
-      const renamed = await patch(id, {
-        description: 'Renamed while ambiguous',
-        rate_limit: { limit: 100, window_seconds: 60 },
-      });
-      assert.equal(renamed.statusCode, 200, renamed.body);
-      assert.equal(harness.edge.callsTo('PUT', '/plugins/config').length, writesBefore);
-      assertUntouched(proxyId, operator);
-      // That save records every role it could attribute and leaves the
-      // ambiguous one unrecorded, so it is recognised again next time.
-      const record = await recordOf(id);
-      assert.ok(record.auth, 'the recognised auth config is recorded');
-      assert.equal(record.cors, null, 'a role the API does not use is recorded as owning none');
-      assert.equal('rate_limit' in record, false, 'the ambiguous role stays unrecorded');
-    });
-
-    it('refuses to guess between two auth configs that both look like its own', async () => {
-      const { id, proxyId } = await publish();
-      const portal = configsNamed(proxyId, 'key_auth')[0];
-      assert.ok(portal);
-      const portalSnapshot = structuredClone(portal);
-      await forgetRecord(id);
-      const operator = seedOperatorConfig(proxyId, 'key_auth', 'op-lookalike-auth', {});
-      const createsBefore = harness.edge.callsTo('POST', '/plugins/config').length;
-
-      const refused = await patch(id, { auth_plugin: 'jwt_auth' });
-      assert.equal(refused.statusCode, 409, refused.body);
-      assert.equal(refused.json<ApiErrorBody>().error.code, 'CONFLICT');
-      assert.deepEqual(refusalDetails(refused.body).plugin_names, ['key_auth']);
-      assert.equal(harness.edge.callsTo('POST', '/plugins/config').length, createsBefore);
-      assert.deepEqual(configsNamed(proxyId, 'jwt_auth'), []);
-      assertUntouched(proxyId, operator);
-      assert.deepEqual(stored(String(portalSnapshot.id)), portalSnapshot);
-      assert.equal((await harness.store.apis.findById(id))?.auth_plugin, 'key_auth');
-      assert.deepEqual(await recordOf(id), {});
-    });
-
-    it('refuses an auth swap beside an auth config with settings of its own', async () => {
-      const { id, proxyId } = await publish();
-      const portal = String(configsNamed(proxyId, 'key_auth')[0]?.id);
-      await forgetRecord(id);
-      // The portal's own `{}` config is gone; what is left is an operator's,
-      // tuned to a header of their own — or the portal's, edited by hand.
-      removeByHand(proxyId, portal);
-      const operator = seedOperatorConfig(proxyId, 'key_auth', 'op-tuned-key-auth', {
-        key_location: 'header:X-Ops-Key',
-      });
-      const createsBefore = harness.edge.callsTo('POST', '/plugins/config').length;
-      const deletesBefore = harness.edge.callsTo('DELETE', '/plugins/config').length;
-
-      // Swapped beside it, the proxy would go on accepting key-auth keys while
-      // the portal told every grantee theirs had stopped working here.
-      const refused = await patch(id, { auth_plugin: 'jwt_auth', confirm_access_disruption: true });
-      assert.equal(refused.statusCode, 409, refused.body);
-      assert.equal(refused.json<ApiErrorBody>().error.code, 'CONFLICT');
-      const details = refusalDetails(refused.body);
-      assert.deepEqual(details.plugin_names, ['key_auth']);
-      assert.deepEqual(details.plugin_config_ids, ['op-tuned-key-auth']);
-      assert.equal(harness.edge.callsTo('POST', '/plugins/config').length, createsBefore);
-      assert.equal(harness.edge.callsTo('DELETE', '/plugins/config').length, deletesBefore);
-      assert.deepEqual(configsNamed(proxyId, 'jwt_auth'), []);
-      assertUntouched(proxyId, operator);
-      assert.equal((await harness.store.apis.findById(id))?.auth_plugin, 'key_auth');
-      assert.equal(
-        (await harness.auditRows('api.update')).some((row) => row.target_id === id),
-        false,
-        'nothing is recorded as changed',
-      );
-
-      // Other changes still go through, and leave the auth role unrecorded.
-      const renamed = await patch(id, { description: 'Renamed beside a tuned auth config' });
-      assert.equal(renamed.statusCode, 200, renamed.body);
-      assert.equal('auth' in (await recordOf(id)), false);
-      assertUntouched(proxyId, operator);
-
-      // Reset to the configuration the portal writes, it is recognised as the
-      // portal's own and swapped out like one.
-      (stored('op-tuned-key-auth') as { config: Record<string, unknown> }).config = {};
-      const swapped = await patch(id, { auth_plugin: 'jwt_auth' });
-      assert.equal(swapped.statusCode, 200, swapped.body);
-      assert.equal(stored('op-tuned-key-auth'), undefined);
-      const replacement = (await recordOf(id)).auth;
-      assert.ok(replacement);
-      assert.equal(stored(replacement)?.plugin_name, 'jwt_auth');
-      assert.ok(effectiveIds(proxyId).includes(replacement));
-    });
-
-    it('swaps its own auth config out beside a tuned one, and reports the tuned one', async () => {
-      const { id, proxyId } = await publish();
-      const portal = String(configsNamed(proxyId, 'key_auth')[0]?.id);
-      await forgetRecord(id);
-      // Beside the portal's recognisable `{}` config, an operator's tuned one.
-      const operator = seedOperatorConfig(proxyId, 'key_auth', 'op-beside-key-auth', {
-        key_location: 'header:X-Ops-Key',
-      });
-
-      const swapped = await patch(id, { auth_plugin: 'jwt_auth' });
-      assert.equal(swapped.statusCode, 200, swapped.body);
-      assert.equal(stored(portal), undefined, 'the recognised portal config is swapped out');
-      assertUntouched(proxyId, operator);
-      assert.deepEqual(swapped.json<UpdateApiResponse>().outgoing_auth_configs_remaining, [
-        'op-beside-key-auth',
-      ]);
-      const update = await lastUpdate(id);
-      assert.equal(update.existing_credentials_invalidated, false);
-      assert.deepEqual(update.outgoing_auth_configs_remaining, ['op-beside-key-auth']);
-      // Settled as the operator's when the role was recorded, and named so.
-      assert.deepEqual(await unownedIn(id), [
-        { plugin_name: 'key_auth', plugin_config_id: 'op-beside-key-auth' },
-      ]);
-    });
-
-    it('names same-name configs of a role the API does not use when it records it', async () => {
+    it('refuses enabling CORS or access control beside an unrecorded config and keeps the role unrecorded', async () => {
       const { id, proxyId } = await publish();
       await forgetRecord(id);
-      seedOperatorConfig(proxyId, 'cors', 'op-unused-cors', {
+      const operatorCors = seedOperatorConfig(proxyId, 'cors', 'op-unrecorded-cors', {
         allowed_origins: ['https://ops.example.com'],
         allow_credentials: false,
       });
-
-      const renamed = await patch(id, { description: 'Recorded beside an operator policy' });
-      assert.equal(renamed.statusCode, 200, renamed.body);
-      assert.equal((await recordOf(id)).cors, null);
-      assert.deepEqual(await unownedIn(id), [
-        { plugin_name: 'cors', plugin_config_id: 'op-unused-cors' },
-      ]);
-    });
-
-    it('recognises its own ACL gate and leaves an operator’s alone', async () => {
-      const { id, proxyId } = await publish({ requestable: true });
-      const portal = String(configsNamed(proxyId, 'access_control')[0]?.id);
-      await forgetRecord(id);
-      const operator = seedOperatorConfig(proxyId, 'access_control', 'op-legacy-acl', {
+      const operatorAcl = seedOperatorConfig(proxyId, 'access_control', 'op-unrecorded-acl', {
         allowed_groups: ['operators'],
       });
-
-      const off = await patch(id, { requestable: false });
-      assert.equal(off.statusCode, 200, off.body);
-      assertUntouched(proxyId, operator);
-      assert.equal(stored(portal), undefined, 'the recognised gate is the one removed');
-      assert.equal((await recordOf(id)).access_control, null);
-    });
-
-    it('recognises its own CORS policy and leaves an operator’s alone', async () => {
-      const cors = { allowed_origins: ['https://app.example.com'], allow_credentials: false };
-      const { id, proxyId } = await publish({ cors });
-      const portal = String(configsNamed(proxyId, 'cors')[0]?.id);
-      await forgetRecord(id);
-      const operator = seedOperatorConfig(proxyId, 'cors', 'op-legacy-cors', {
-        allowed_origins: ['https://ops.example.com'],
-        allow_credentials: false,
-        allowed_headers: ['Accept'],
-        allowed_methods: ['GET'],
-      });
-
-      const changed = await patch(id, {
-        cors: { allowed_origins: ['https://new.example.com'], allow_credentials: false },
-      });
-      assert.equal(changed.statusCode, 200, changed.body);
-      assertUntouched(proxyId, operator);
-      assert.deepEqual((stored(portal)?.config as { allowed_origins?: unknown }).allowed_origins, [
-        'https://new.example.com',
-      ]);
-      assert.equal((await recordOf(id)).cors, portal);
-    });
-
-    it('refuses to guess between two CORS policies that both look like its own', async () => {
-      const cors = { allowed_origins: ['https://app.example.com'], allow_credentials: false };
-      const { id, proxyId } = await publish({ cors });
-      await forgetRecord(id);
-      const operator = seedOperatorConfig(proxyId, 'cors', 'op-lookalike-cors', {
-        ...cors,
-        allowed_headers: ['Accept'],
-      });
-      const writesBefore = harness.edge.callsTo('PUT', '/plugins/config').length;
       const createsBefore = harness.edge.callsTo('POST', '/plugins/config').length;
 
-      const refused = await patch(id, {
-        cors: { allowed_origins: ['https://new.example.com'], allow_credentials: false },
-      });
-      assert.equal(refused.statusCode, 409, refused.body);
-      assert.deepEqual(refusalDetails(refused.body).plugin_names, ['cors']);
-      assert.equal(harness.edge.callsTo('PUT', '/plugins/config').length, writesBefore);
-      assert.equal(harness.edge.callsTo('POST', '/plugins/config').length, createsBefore);
-      assertUntouched(proxyId, operator);
-      assert.deepEqual((await harness.store.apis.findById(id))?.cors?.allowed_origins, [
-        'https://app.example.com',
-      ]);
-    });
-
-    it('refuses a CORS change beside policies that no longer match its settings', async () => {
-      const cors = { allowed_origins: ['https://app.example.com'], allow_credentials: false };
-      const { id, proxyId } = await publish({ cors });
-      const portal = configsNamed(proxyId, 'cors')[0];
-      assert.ok(portal);
-      await forgetRecord(id);
-      // The portal's policy was edited by hand, and an operator added one of
-      // their own: neither carries the origins the portal shows, so a new
-      // policy beside them would leave the gateway enforcing ones it does not.
-      (portal.config as { allowed_origins: string[] }).allowed_origins = [
-        'https://edited.example.com',
-      ];
-      const edited = structuredClone(portal);
-      const operator = seedOperatorConfig(proxyId, 'cors', 'op-other-cors', {
-        allowed_origins: ['https://ops.example.com'],
-        allow_credentials: false,
-      });
-      const createsBefore = harness.edge.callsTo('POST', '/plugins/config').length;
-
-      const refused = await patch(id, {
-        cors: { allowed_origins: ['https://new.example.com'], allow_credentials: false },
-      });
-      assert.equal(refused.statusCode, 409, refused.body);
-      assert.equal(refused.json<ApiErrorBody>().error.code, 'CONFLICT');
-      const details = refusalDetails(refused.body);
-      assert.deepEqual(details.plugin_names, ['cors']);
-      assert.deepEqual([...(details.plugin_config_ids as string[])].sort(), [
-        String(edited.id),
-        'op-other-cors',
-      ]);
-      assert.equal(harness.edge.callsTo('POST', '/plugins/config').length, createsBefore);
-      assert.equal(configsNamed(proxyId, 'cors').length, 2);
-      assert.deepEqual(stored(String(edited.id)), edited);
-      assertUntouched(proxyId, operator);
-
-      // Other changes still go through, and record every other role — but
-      // CORS stays unrecorded while it cannot be attributed.
-      const renamed = await patch(id, { description: 'Renamed beside an edited policy' });
+      // An unrelated edit leaves both unrecorded roles unrecorded rather than
+      // settling them as `null`.
+      const renamed = await patch(id, { description: 'Renamed beside unrecorded cors and acl' });
       assert.equal(renamed.statusCode, 200, renamed.body);
       const record = await recordOf(id);
-      assert.ok(record.auth);
       assert.equal('cors' in record, false);
+      assert.equal('access_control' in record, false);
+      assertUntouched(proxyId, operatorCors);
+      assertUntouched(proxyId, operatorAcl);
 
-      // Brought back in line, the policy is recognised and the change lands.
-      (stored(String(edited.id))?.config as { allowed_origins: string[] }).allowed_origins = [
-        'https://app.example.com',
-      ];
-      const changed = await patch(id, {
-        cors: { allowed_origins: ['https://new.example.com'], allow_credentials: false },
+      // Enabling CORS or requestable still gets 409 CONFLICT and creates nothing.
+      const refusedCors = await patch(id, {
+        cors: { allowed_origins: ['https://app.example.com'], allow_credentials: false },
       });
-      assert.equal(changed.statusCode, 200, changed.body);
-      assert.equal((await recordOf(id)).cors, String(edited.id));
-      assertUntouched(proxyId, operator);
+      assert.equal(refusedCors.statusCode, 409, refusedCors.body);
+      assert.deepEqual(refusalDetails(refusedCors.body).plugin_names, ['cors']);
+      assert.deepEqual(refusalDetails(refusedCors.body).plugin_config_ids, ['op-unrecorded-cors']);
+      assert.equal(configsNamed(proxyId, 'cors').length, 1);
+      assertUntouched(proxyId, operatorCors);
+
+      const refusedAcl = await patch(id, { requestable: true });
+      assert.equal(refusedAcl.statusCode, 409, refusedAcl.body);
+      assert.deepEqual(refusalDetails(refusedAcl.body).plugin_names, ['access_control']);
+      assert.deepEqual(refusalDetails(refusedAcl.body).plugin_config_ids, ['op-unrecorded-acl']);
+      assert.equal(configsNamed(proxyId, 'access_control').length, 1);
+      assertUntouched(proxyId, operatorAcl);
+      assert.equal(harness.edge.callsTo('POST', '/plugins/config').length, createsBefore);
     });
 
-    it('refuses to drop an ACL gate that no longer matches its API', async () => {
-      const { id, proxyId } = await publish({ requestable: true });
-      const portal = configsNamed(proxyId, 'access_control')[0];
-      assert.ok(portal);
+    it('names an unrecorded operator limiter when settling an unused rate_limit role', async () => {
+      const { id, proxyId } = await publish();
       await forgetRecord(id);
-      (portal.config as { allowed_groups: string[] }).allowed_groups = ['edited-by-hand'];
-      const edited = structuredClone(portal);
+      seedOperatorConfig(proxyId, 'rate_limiting', 'op-unused-limiter', OPERATOR_LIMIT);
 
-      const refused = await patch(id, { requestable: false });
-      assert.equal(refused.statusCode, 409, refused.body);
-      const details = refusalDetails(refused.body);
-      assert.deepEqual(details.plugin_names, ['access_control']);
-      assert.deepEqual(details.plugin_config_ids, [String(edited.id)]);
-      assert.deepEqual(stored(String(edited.id)), edited);
-      assert.ok(effectiveIds(proxyId).includes(String(edited.id)));
-      assert.equal((await harness.store.apis.findById(id))?.requestable, true);
-    });
-
-    it('sets its own quota beside a hand-edited limiter and audits it', async () => {
-      const { id, proxyId } = await publish({ rate_limit: { limit: 100, window_seconds: 60 } });
-      const portal = configsNamed(proxyId, 'rate_limiting')[0];
-      assert.ok(portal);
-      await forgetRecord(id);
-      (portal.config as { limits: { max_requests: number }[] }).limits[0]!.max_requests = 7;
-      const edited = structuredClone(portal);
-
-      const changed = await patch(id, { rate_limit: { limit: 500, window_seconds: 60 } });
-      assert.equal(changed.statusCode, 200, changed.body);
-      assert.deepEqual(stored(String(edited.id)), edited, 'the edited limiter is left alone');
-      const owned = (await recordOf(id)).rate_limit;
-      assert.ok(owned);
-      assert.notEqual(owned, String(edited.id));
-      assert.deepEqual((stored(owned)?.config as { limits?: unknown }).limits, [
-        { scope: 'default', window_seconds: 60, max_requests: 500 },
-      ]);
+      const renamed = await patch(id, { description: 'Recorded beside an operator limiter' });
+      assert.equal(renamed.statusCode, 200, renamed.body);
+      assert.equal((await recordOf(id)).rate_limit, null);
       assert.deepEqual(await unownedIn(id), [
-        { plugin_name: 'rate_limiting', plugin_config_id: String(edited.id) },
+        { plugin_name: 'rate_limiting', plugin_config_id: 'op-unused-limiter' },
       ]);
     });
 
-    it('records a role it owns nothing in, so recognition does not run again', async () => {
+    it('records null when no same-name config exists, never adopting configs added later', async () => {
       const { id, proxyId } = await publish();
       const portal = String(configsNamed(proxyId, 'key_auth')[0]?.id);
       await forgetRecord(id);
@@ -750,8 +1486,8 @@ describe('first-class plugin ownership', () => {
         cors: null,
       });
 
-      // An auth config that turns up later is not the portal's: it was not
-      // there to be recognised, and the record says the portal owns none.
+      // An auth config that turns up later is not the portal's: the record says
+      // the portal owns none.
       const operator = seedOperatorConfig(proxyId, 'key_auth', 'op-later-key-auth', {});
       const swapped = await patch(id, { auth_plugin: 'jwt_auth' });
       assert.equal(swapped.statusCode, 200, swapped.body);

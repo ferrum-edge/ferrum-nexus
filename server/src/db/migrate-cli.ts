@@ -13,9 +13,9 @@
  * migrator left behind (MongoDB only; the other backends' locks end with
  * their session): use it only after confirming no migrator is running.
  *
- * A database this build cannot run against — created before v0.6.0, upgraded
- * by a newer release, or recording a migration whose checksum differs from
- * this build's — is refused unchanged with an error saying what to do
+ * A database this build cannot run against — missing the expected baseline,
+ * upgraded by a newer release, or recording a migration whose checksum differs
+ * from this build's — is refused unchanged with an error saying what to do
  * (`migrate.ts`; docs/operations.md, "Schema and upgrades").
  */
 

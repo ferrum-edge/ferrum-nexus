@@ -26,16 +26,13 @@ import { NexusError } from '../lib/errors.js';
 const CRLF = /\r\n/g;
 
 /**
- * Name of the bookkeeping table/collection every adapter maintains. The
- * pre-0.6 migration runner used the same name, so a database an earlier
- * release created is recognised by its migration ids and refused.
+ * Name of the bookkeeping table/collection every adapter maintains.
  */
 export const SCHEMA_LEDGER_TABLE = 'schema_migrations';
 
 /**
- * The ledger id of the frozen baseline. v0.6.0 first recorded it, and the
- * baseline has not changed since, so Nexus 1.0 opens a database v0.6.0
- * created. **Never change it**: a schema change is a forward migration.
+ * The ledger id of the frozen baseline. **Never change it**: a schema change
+ * is a forward migration.
  */
 export const BASE_SCHEMA_ID = '000_base_v0_6';
 

@@ -58,7 +58,6 @@ import {
   API_SPEC_NOT_FOUND,
   CONSUMER_NOT_FOUND,
   EDGE_MAX_PAGE_SIZE,
-  IF_MATCH_UNSUPPORTED,
   PLUGIN_CONFIG_NOT_FOUND,
   PROXY_NOT_FOUND,
   SPEC_PARSE_FAILED,
@@ -243,11 +242,11 @@ export interface FerrumAdminClient {
   live(): Promise<boolean>;
   /**
    * Best-effort version probe. Edge has **no `/version` endpoint** (none in its
-   * `docs/admin_api.md`), so this returns `null` on a 404 rather than
-   * failing; take the real version from your deployment metadata. Edge v0.9.17
-   * answers an unknown global path `403` to a token with an `ns` claim, which is
-   * the same "no endpoint" and also reads `null`; because a `403` can also be a
-   * refused credential, it is logged distinctly (once per transition).
+   * `docs/admin_api.md`), so this returns `null` on `404`/`405` or `403` (Edge
+   * answers an unknown global path `403` to a namespace-scoped token) rather
+   * than failing; take the real version from your deployment metadata. Because
+   * a `403` can also be a refused credential, it is logged distinctly (once per
+   * transition).
    */
   version(): Promise<string | null>;
   /** Combined reachability probe for `GET /api/health`; never throws. */
@@ -282,8 +281,8 @@ export interface FerrumAdminClient {
   };
 
   /**
-   * `GET /namespaces` — a list of name strings. Edge v0.9.17 lists only the
-   * namespaces the token's `ns` claim names, so for this portal at most its own.
+   * `GET /namespaces` — a list of name strings. Edge lists only the namespaces
+   * the token's `ns` claim names, so for this portal at most its own.
    */
   listNamespaces(): Promise<string[]>;
   /**
@@ -529,7 +528,7 @@ export interface FerrumAdminClient {
    * on a provider's overview card, and a gateway hiccup must not turn that page
    * into an error.
    *
-   * Both endpoints are fleet-global, so Edge v0.9.17 refuses the portal's
+   * Both endpoints are fleet-global, so Edge refuses the portal's
    * namespace-scoped admin token on them with `403`. Each therefore has its own
    * optional credential, and a refusal reads as unavailable with the cause,
    * never as "no traffic" or "no circuit breakers".
@@ -625,20 +624,6 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-/** What an Edge older than v0.9.21 is told when it refuses a conditional credential write. */
-const EDGE_TOO_OLD_FOR_CREDENTIAL_WRITES =
-  'The gateway refused If-Match on a consumer credential change, so nothing was changed. ' +
-  'Nexus requires Ferrum Edge v0.9.21 or later, which evaluates it (ferrum-edge#7393)';
-
-/** Edge's router refusal of `If-Match` on a route that does not evaluate it. */
-function isIfMatchUnsupportedRefusal(parsed: unknown): boolean {
-  return (
-    isRecord(parsed) &&
-    typeof parsed.error === 'string' &&
-    parsed.error.startsWith(IF_MATCH_UNSUPPORTED)
-  );
-}
-
 /** Errors of a conditional credential write that certainly wrote nothing. */
 const CREDENTIAL_WRITE_NOT_APPLIED = new WeakSet<object>();
 
@@ -672,9 +657,8 @@ export function consumerPreconditionFailed(error: unknown): boolean {
 /**
  * Whether a conditional credential write certainly wrote nothing: a refused
  * precondition ({@link consumerPreconditionFailed}), or a failure before the
- * write was sent — an unusable tag — or refused by an Edge older than v0.9.21,
- * whose router turns `If-Match` on credential routes away before acting. Any
- * other failure may still have applied and is an unknown outcome.
+ * write was sent (an unusable tag). Any other failure may still have applied
+ * and is an unknown outcome.
  *
  * It proves only that this write did not run. A `412` means another writer
  * changed the consumer, possibly by removing the very entry the write was
@@ -1022,10 +1006,10 @@ function refusedReason(what: string): string {
 /**
  * Why a non-2xx `GET /metrics` answer yielded nothing.
  *
- * A `403` to the admin JWT is Edge v0.9.17 refusing a token with an `ns` claim
- * on a fleet-global route, and the log says so, because the fix is a setting
- * on the portal: the gateway's metrics bearer token. With that token
- * configured, a `401`/`403` means the two sides disagree about it.
+ * A `403` to the admin JWT is Edge refusing a token with an `ns` claim on a
+ * fleet-global route, and the log says so, because the fix is a setting on the
+ * portal: the gateway's metrics bearer token. With that token configured, a
+ * `401`/`403` means the two sides disagree about it.
  */
 export function metricsScrapeFailure(status: number, bearerConfigured: boolean): ScrapeFailure {
   if ((status === 401 || status === 403) && bearerConfigured) {
@@ -1042,7 +1026,7 @@ export function metricsScrapeFailure(status: number, bearerConfigured: boolean):
       code: 'refused',
       reason: refusedReason('request metrics'),
       hint:
-        "Ferrum Edge v0.9.17 and later refuse the portal's namespace-scoped admin token on " +
+        "Ferrum Edge refuses the portal's namespace-scoped admin token on " +
         "GET /metrics. Set FERRUM_METRICS_BEARER_TOKEN on the portal to the gateway's.",
     };
   }
@@ -1084,7 +1068,7 @@ export function backendStateFailure(
     return {
       reason: refusedReason('runtime metrics'),
       hint:
-        "Ferrum Edge v0.9.17 and later refuse the portal's namespace-scoped admin token on " +
+        "Ferrum Edge refuses the portal's namespace-scoped admin token on " +
         'GET /admin/metrics. FERRUM_ADMIN_FLEET_READ_JWT_SECRET restores the read; see the ' +
         'operations guide for what that key can read.',
     };
@@ -1445,11 +1429,11 @@ export function createFerrumAdminClient(
   /**
    * Notice a `GET /health` answer that carries neither `mode` nor
    * `admin_writes_enabled`: the minimal tier, which Edge serves a caller it
-   * does not trust with detail. Edge v0.9.17 serves the portal's
-   * namespace-scoped token its bounded tenant tier instead, which keeps both
-   * fields; a gateway that pairs the token bound with no tenant tier leaves the
-   * portal blind to its mode, write state and namespace routing, and says so
-   * once rather than on every probe.
+   * does not trust with detail. Edge serves the portal's namespace-scoped token
+   * its bounded tenant tier instead, which keeps both fields; a gateway that
+   * pairs the token bound with no tenant tier leaves the portal blind to its
+   * mode, write state and namespace routing, and says so once rather than on
+   * every probe.
    */
   function noteHealthTier(health: EdgeHealth): void {
     const minimal = health.mode === undefined && health.admin_writes_enabled === undefined;
@@ -1466,15 +1450,11 @@ export function createFerrumAdminClient(
   /** Whether the last `GET /version` was refused with `403`; logged once per transition. */
   let versionRefused = false;
 
-  /** Whether this client logged an Edge older than v0.9.21 refusing credential `If-Match`. */
-  let ifMatchUnsupportedLogged = false;
-
   /**
    * `GET /version`, best effort. Edge has no such endpoint and answers `404`
-   * (or `405`), which reads `null`. Edge v0.9.17 answers an unknown global path
-   * `403` to a token with an `ns` claim, so a `403` reads `null` too. But a
-   * `403` is also what a refused admin credential looks like on an earlier
-   * gateway, so it is logged on its own, once per transition, rather than
+   * (or `405`), or `403` for an unknown global path to a token with an `ns`
+   * claim; all three read `null`. Because a `403` can also mean a refused
+   * credential, it is logged on its own, once per transition, rather than
    * folded in silently.
    */
   async function readVersion(signal?: AbortSignal): Promise<string | null> {
@@ -1492,9 +1472,8 @@ export function createFerrumAdminClient(
       if (!versionRefused) {
         logger.warn(
           { path: '/version', status: 403 },
-          'Ferrum Edge refused GET /version. Edge v0.9.17 and later refuse it to the ' +
-            "portal's namespace-scoped admin token, which is expected; on an earlier gateway " +
-            'it means the admin credential itself was refused',
+          'Ferrum Edge refused GET /version to the portal namespace-scoped admin token ' +
+            '(expected when global routes are denied; otherwise check the admin credential)',
         );
       }
       versionRefused = true;
@@ -1656,31 +1635,6 @@ export function createFerrumAdminClient(
     } catch {
       // Only error-status classification may inspect an absent JSON body.
     }
-    if (
-      statusCode === 400 &&
-      options.ifMatch !== undefined &&
-      CONSUMER_CREDENTIALS_PATH.test(path) &&
-      isIfMatchUnsupportedRefusal(parsed)
-    ) {
-      // An Edge older than v0.9.21 (ferrum-edge#7393). Its router refused the
-      // header before acting, so nothing was written; Nexus never resends the
-      // write without it, since only Edge's precondition pins the entries the
-      // caller decided from. Logged once: it is a deployment problem.
-      if (!ifMatchUnsupportedLogged) {
-        ifMatchUnsupportedLogged = true;
-        logger.error(
-          { path: '/consumers/{id}/credentials', status: statusCode },
-          'Ferrum Edge does not evaluate If-Match on consumer credential writes; ' +
-            'upgrade the gateway to Ferrum Edge v0.9.21 or later (ferrum-edge#7393)',
-        );
-      }
-      throw notApplied(
-        edgeError(EDGE_TOO_OLD_FOR_CREDENTIAL_WRITES, {
-          status: statusCode,
-          kind: 'if_match_unsupported',
-        }),
-      );
-    }
     if (statusCode >= 400 && !contract.statuses.includes(statusCode)) {
       const quiet = options.quiet === true || (options.quiet ?? []).includes(statusCode);
       throw classify(statusCode, parsed, method, path, options.deployment, quiet);
@@ -1729,6 +1683,17 @@ export function createFerrumAdminClient(
         if (parsed.pagination.offset !== (options.query?.offset ?? 0)) {
           throw protocolError(statusCode, 'page_mismatch', method, path);
         }
+      }
+      if (
+        path === '/plugins/config' &&
+        method === 'GET' &&
+        options.query?.proxy_id !== undefined &&
+        Array.isArray(parsed.data) &&
+        parsed.data.some(
+          (item: unknown) => !isRecord(item) || item.proxy_id !== options.query?.proxy_id,
+        )
+      ) {
+        throw protocolError(statusCode, 'page_mismatch', method, path);
       }
       if (path === '/api-specs' && method === 'GET' && Array.isArray(parsed.items)) {
         if (
@@ -1824,9 +1789,9 @@ export function createFerrumAdminClient(
           { status, kind: 'namespace_snapshot_too_large' },
         );
       }
-      // A definite non-commit (Edge v0.9.14 also reports a store failure before or
-      // inside the rolled-back transaction this way). Nothing was applied, but it
-      // authorizes neither cleanup nor replay: the caller keeps its journal. Only
+      // A definite non-commit (including a store failure before or inside a
+      // rolled-back transaction). Nothing was applied, but it authorizes
+      // neither cleanup nor replay: the caller keeps its journal. Only
       // `durable: "unknown"` (a failed commit or its acknowledgement) is uncertain.
       if (isDeploymentNonCommit(parsed)) {
         return edgeError(
@@ -1850,7 +1815,7 @@ export function createFerrumAdminClient(
       }
       return edgeError('The gateway deployment authority is unavailable', { status });
     }
-    // Edge v0.9.13 answers a bare 507 when the namespace exceeds its conditional
+    // Edge answers a bare 507 when the namespace exceeds its conditional
     // snapshot bound. The verification read issued nothing; name the cause and
     // keep failing closed.
     if (status === 507 && CONSUMER_VERIFICATION_PATH.test(path)) {
@@ -1951,9 +1916,8 @@ export function createFerrumAdminClient(
         gatewayDate = gatewayDateMillis(headers.date);
       },
     });
-    // Another schema (schema 1 from Edge v0.9.12 or earlier, or a newer one) is
-    // still refused, under its own reason: the operator needs to tell a version
-    // mismatch from a malformed answer.
+    // Any schema other than the supported one is refused under its own reason:
+    // the operator needs to tell a version mismatch from a malformed answer.
     if (isUnsupportedEgressPolicySchema(value)) {
       throw protocolError(200, UNSUPPORTED_SCHEMA_REASON, 'GET', '/backend-egress-policy');
     }
@@ -2105,7 +2069,7 @@ export function createFerrumAdminClient(
 
   /**
    * A consumer credential write conditioned on the Consumer `ETag` of the read
-   * the caller decided it from (ferrum-edge#7393, Edge v0.9.21).
+   * the caller decided it from.
    *
    * Credential entries have no id, and reads redact them, so an index (or a
    * decision to empty a type) names the right entries only in the array that
@@ -2114,11 +2078,6 @@ export function createFerrumAdminClient(
    * changed; {@link classify} turns that into a `precondition_failed`
    * `CONFLICT` ({@link consumerPreconditionFailed}). Nothing is resent: the
    * caller reads again and decides again.
-   *
-   * An Edge older than v0.9.21 refuses `If-Match` on these routes with a `400`
-   * from its router, before acting. That is refused here as a definite
-   * non-write ({@link credentialWriteNotApplied}) naming the Edge release
-   * Nexus requires; the write is never sent without the header.
    */
   async function conditionalCredentialWrite<T>(
     ifMatch: string,
@@ -2140,8 +2099,8 @@ export function createFerrumAdminClient(
    *
    * Presents the gateway's metrics bearer token when one is configured and
    * the admin JWT otherwise. Edge reads either from `Authorization: Bearer`;
-   * the bearer token is the one that still works once the admin JWT's `ns`
-   * claim bounds it to namespace routes (Edge v0.9.17).
+   * the bearer token is required when the admin JWT's `ns` claim bounds it to
+   * namespace routes.
    *
    * Returns `null` rather than throwing when nothing reached the gateway, and
    * `body: null` when the gateway answered but its body could not be read; the
@@ -2699,12 +2658,7 @@ export function createFerrumAdminClient(
           EDGE_MAX_PAGE_SIZE,
           MAX_PLUGIN_CONFIG_SCAN_PAGES,
           (items) => {
-            // The gateway already filtered; the check only keeps a gateway
-            // older than the filter (which ignores the parameter and pages
-            // the whole namespace) from attributing another proxy's configs.
-            for (const config of items) {
-              if (config.proxy_id === proxyId) attached.push(config);
-            }
+            attached.push(...items);
             return true;
           },
           { proxy_id: proxyId },
