@@ -21,9 +21,16 @@ const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]']);
 const AUTH_CHOICES = ['ssl', 'serverPublicKey', 'allowPublicKeyRetrieval'];
 
 export function mysqlTestUrl(raw: string | undefined): string | undefined {
-  if (!raw) return raw;
-  const url = new URL(raw);
-  if (!LOOPBACK_HOSTS.has(url.hostname)) return raw;
+  if (!raw?.trim()) return raw;
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    // Leave a malformed URL for the MySQL fixtures to report, so it fails only
+    // the MySQL tests rather than every suite that imports this module.
+    return raw;
+  }
+  if (!LOOPBACK_HOSTS.has(url.hostname.toLowerCase())) return raw;
   if (AUTH_CHOICES.some((key) => url.searchParams.has(key))) return raw;
   url.searchParams.set('allowPublicKeyRetrieval', 'true');
   return url.toString();

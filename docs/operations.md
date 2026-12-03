@@ -1655,7 +1655,7 @@ NEXUS_DB_URL=mysql://nexus:secret@db.internal:3306/nexus
 MySQL 8's default account plugin, `caching_sha2_password`, needs the server's
 RSA public key to send the password when its login cache is cold (the first
 login after a server restart or a password change) and the connection has no
-TLS. mysql2, the driver Nexus uses, no longer fetches that key from the server
+TLS; `sha256_password` needs it on every such login. mysql2, the driver Nexus uses, no longer fetches that key from the server
 over a connection without TLS unless told to, because anyone on the network
 path could substitute their own key and recover the password. Such a login
 fails with `PUBLIC_KEY_RETRIEVAL_NOT_ALLOWED`. Choose one, in order of
@@ -1663,7 +1663,9 @@ preference:
 
 - **TLS:** `?ssl={"verifyIdentity":true}` verifies the server certificate
   against Node's default CAs and checks it names the URL's host (mysql2 checks
-  only the chain without `verifyIdentity`). Add a private CA with
+  only the chain without `verifyIdentity`). Use a DNS name the certificate
+  names: with an IP address in the URL, mysql2 sends no server name and the
+  check runs against `localhost`. Add a private CA with
   `NODE_EXTRA_CA_CERTS=/path/to/ca.pem`.
 - **Pin the server's key:** `?serverPublicKey=<URL-encoded PEM>`, the contents
   of the server's `public_key.pem` in its data directory.

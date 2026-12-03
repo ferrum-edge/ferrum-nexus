@@ -5,7 +5,7 @@ import { mysqlTestUrl } from './mysql-test-url.js';
 
 describe('mysqlTestUrl', () => {
   it('opts a loopback URL without TLS in to public-key retrieval', () => {
-    for (const host of ['127.0.0.1', 'localhost', '[::1]']) {
+    for (const host of ['127.0.0.1', 'localhost', 'LocalHost', '[::1]']) {
       const url = new URL(mysqlTestUrl(`mysql://root:pw@${host}:3306/mysql?flags=-FOUND_ROWS`)!);
       assert.equal(url.searchParams.get('allowPublicKeyRetrieval'), 'true');
       assert.equal(url.searchParams.get('flags'), '-FOUND_ROWS');
@@ -25,8 +25,10 @@ describe('mysqlTestUrl', () => {
     }
   });
 
-  it('passes an unset URL through', () => {
+  it('passes an unset, blank or malformed URL through', () => {
     assert.equal(mysqlTestUrl(undefined), undefined);
     assert.equal(mysqlTestUrl(''), '');
+    assert.equal(mysqlTestUrl('  '), '  ');
+    assert.equal(mysqlTestUrl('not a url'), 'not a url');
   });
 });
