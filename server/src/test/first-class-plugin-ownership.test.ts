@@ -1458,6 +1458,112 @@ describe('first-class plugin ownership', () => {
       }
     });
 
+    it('guards the confirmation snapshot against auth detach and clears the unused journal on confirmed proxy disappearance', async () => {
+      // 1. Auth detached immediately before the confirmation (2nd) snapshot on a
+      // quota-drifted API: the confirmation guard blocks unwinding to deployed.
+      const detachCase = await publish({ rate_limit: { limit: 100, window_seconds: 60 } });
+      const detachOwned = await recordOf(detachCase.id);
+      assert.ok(detachOwned.auth);
+      assert.ok(detachOwned.rate_limit);
+      const detachLimiter = stored(detachOwned.rate_limit);
+      assert.ok(detachLimiter);
+      detachLimiter.config = {
+        ...(detachLimiter.config as Record<string, unknown>),
+        limits: [{ scope: 'default', window_seconds: 60, max_requests: 42 }],
+      };
+
+      const snapshot = harness.edgeClient.deployments.snapshot;
+      let detachCalls = 0;
+      harness.edgeClient.deployments.snapshot = async (...args) => {
+        detachCalls += 1;
+        if (detachCalls === 2) {
+          const proxy = harness.edge.proxies.get(`nexus/${detachCase.proxyId}`);
+          assert.ok(proxy);
+          proxy.plugins = associatedIds(detachCase.proxyId)
+            .filter((pluginId) => pluginId !== detachOwned.auth)
+            .map((plugin_config_id) => ({ plugin_config_id }));
+        }
+        return snapshot(...args);
+      };
+      try {
+        const refused = await patch(detachCase.id, { spec_enforcement: 'routes' });
+        assert.equal(refused.statusCode, 409, refused.body);
+      } finally {
+        harness.edgeClient.deployments.snapshot = snapshot;
+      }
+      assert.equal(detachCalls, 2, 'reached the second (confirmation) snapshot');
+      assert.equal(
+        (await harness.store.apis.findById(detachCase.id))?.gateway_state,
+        'repair_required',
+      );
+      assert.ok(await harness.store.settings.get(`gateway_recovery:nexus:${detachCase.id}`));
+      const detachAudits = (await harness.auditRows('api.gateway_repair_required')).filter(
+        (row) => row.target_id === detachCase.id,
+      );
+      assert.equal(detachAudits.length, 1);
+
+      // 2. Proxy deleted immediately before the confirmation (2nd) snapshot on a
+      // quota-drifted API: clears the unused journal, emits repair alert with
+      // confirmed_missing_before_conversion, and lets restore-gateway rebuild cleanly.
+      const missingCase = await publish({ rate_limit: { limit: 100, window_seconds: 60 } });
+      const missingLimiterId = (await recordOf(missingCase.id)).rate_limit;
+      assert.ok(missingLimiterId);
+      const missingLimiter = stored(missingLimiterId);
+      assert.ok(missingLimiter);
+      missingLimiter.config = {
+        ...(missingLimiter.config as Record<string, unknown>),
+        limits: [{ scope: 'default', window_seconds: 60, max_requests: 42 }],
+      };
+
+      let missingCalls = 0;
+      harness.edgeClient.deployments.snapshot = async (...args) => {
+        missingCalls += 1;
+        if (missingCalls === 2) {
+          harness.edge.proxies.delete(`nexus/${missingCase.proxyId}`);
+        }
+        return snapshot(...args);
+      };
+      try {
+        const refused = await patch(missingCase.id, { spec_enforcement: 'routes' });
+        assert.equal(refused.statusCode, 409, refused.body);
+        const body = refused.json<ApiErrorBody>().error;
+        assert.match(body.message, /no longer exists; restore the gateway deployment/);
+        assert.deepEqual(body.details, {
+          api_id: missingCase.id,
+          proxy_id: missingCase.proxyId,
+          reason: 'confirmed_missing_before_conversion',
+        });
+      } finally {
+        harness.edgeClient.deployments.snapshot = snapshot;
+      }
+      assert.equal(missingCalls, 2, 'reached the second (confirmation) snapshot');
+      assert.equal(
+        (await harness.store.apis.findById(missingCase.id))?.gateway_state,
+        'repair_required',
+      );
+      assert.equal(
+        await harness.store.settings.get(`gateway_recovery:nexus:${missingCase.id}`),
+        null,
+      );
+      const missingAudits = (await harness.auditRows('api.gateway_repair_required')).filter(
+        (row) => row.target_id === missingCase.id,
+      );
+      assert.equal(missingAudits.length, 1);
+      assert.equal(missingAudits[0]?.details.recovery_retained, false);
+      assert.equal(missingAudits[0]?.details.reason, 'confirmed_missing_before_conversion');
+
+      // restore-gateway rebuilds cleanly from the catalog with no stranded journal.
+      const restored = await harness.authed(provider, {
+        method: 'POST',
+        url: `/api/apis/${missingCase.id}/restore-gateway`,
+      });
+      assert.equal(restored.statusCode, 200, restored.body);
+      const rebuilt = await harness.store.apis.findById(missingCase.id);
+      assert.equal(rebuilt?.gateway_state, 'deployed');
+      assert.ok(rebuilt?.ferrum_proxy_id);
+      assert.ok(harness.edge.proxies.has(`nexus/${rebuilt.ferrum_proxy_id}`));
+    });
+
     it('refuses conversion + CORS enable when an operator attaches CORS before conversion reads', async () => {
       const { id, proxyId } = await publish();
       const existingRecord = await recordOf(id);

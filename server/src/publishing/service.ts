@@ -7183,6 +7183,73 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
         ip,
       });
     let preTeardownAborted = false;
+    const abortPreTeardown = async (
+      policiesIntact: boolean,
+      proxyConfirmedAbsent: boolean,
+      responseError: unknown,
+    ): Promise<never> => {
+      const repairDetails = policiesIntact
+        ? null
+        : {
+            phase: 'conversion' as const,
+            recovery_retained: false,
+            proxy_id: proxyId,
+            plugin_names: handOwnedPlugins(beforePlugins)
+              .map((plugin) => plugin.plugin_name)
+              .sort(),
+            spec_enforcement: api.spec_enforcement,
+            attempted_spec_enforcement: target,
+            reason: proxyConfirmedAbsent
+              ? 'confirmed_missing_before_conversion'
+              : 'gateway_policy_drift_before_conversion',
+            error: errorMessage(responseError),
+          };
+      let recordedRepair = false;
+      await store.transaction(
+        async (tx) => {
+          const latest = await tx.apis.findById(api.id);
+          if (
+            policiesIntact &&
+            latest?.ferrum_proxy_id === proxyId &&
+            latest.gateway_state === 'repair_required'
+          ) {
+            await tx.apis.update(api.id, { gateway_state: 'deployed' });
+          }
+          await deleteRecoveryJournal(tx, deps.crypto, recoveryKey(api.id));
+          if (repairDetails && latest?.ferrum_proxy_id === proxyId) {
+            await tx.apis.update(api.id, { gateway_state: 'repair_required' });
+            await audit
+              .forStore(tx)
+              .record(
+                { id: actor.id, role: actor.role },
+                AuditAction.API_GATEWAY_REPAIR_REQUIRED,
+                { type: 'api', id: api.id },
+                repairDetails,
+                ip,
+              );
+            recordedRepair = true;
+          }
+        },
+        { requireAtomic: true },
+      );
+      if (repairDetails && recordedRepair) {
+        deps.log?.(
+          { api_id: api.id, ...repairDetails },
+          'the spec_enforcement conversion requires gateway operator reconciliation',
+        );
+      }
+      preTeardownAborted = true;
+      throw responseError;
+    };
+    const missingProxyBeforeConversion = () =>
+      conflict(
+        'The gateway proxy for this API no longer exists; restore the gateway deployment before converting',
+        {
+          api_id: api.id,
+          proxy_id: proxyId,
+          reason: 'confirmed_missing_before_conversion',
+        },
+      );
     try {
       // Enrollment is an acknowledged consumer mutation. It must precede the
       // namespace comparison token, never invalidate an admitted original, so
@@ -7229,63 +7296,15 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
             proxyConfirmedAbsent,
             policiesIntact,
           );
-          const repairDetails = policiesIntact
-            ? null
-            : {
-                phase: 'conversion' as const,
-                recovery_retained: false,
-                proxy_id: proxyId,
-                plugin_names: handOwnedPlugins(beforePlugins)
-                  .map((plugin) => plugin.plugin_name)
-                  .sort(),
-                spec_enforcement: api.spec_enforcement,
-                attempted_spec_enforcement: target,
-                reason: proxyConfirmedAbsent
-                  ? 'confirmed_missing_before_conversion'
-                  : 'gateway_policy_drift_before_conversion',
-                error: errorMessage(responseError),
-              };
-          let recordedRepair = false;
-          await store.transaction(
-            async (tx) => {
-              const latest = await tx.apis.findById(api.id);
-              if (
-                policiesIntact &&
-                latest?.ferrum_proxy_id === proxyId &&
-                latest.gateway_state === 'repair_required'
-              ) {
-                await tx.apis.update(api.id, { gateway_state: 'deployed' });
-              }
-              await deleteRecoveryJournal(tx, deps.crypto, recoveryKey(api.id));
-              if (repairDetails && latest?.ferrum_proxy_id === proxyId) {
-                await tx.apis.update(api.id, { gateway_state: 'repair_required' });
-                await audit
-                  .forStore(tx)
-                  .record(
-                    { id: actor.id, role: actor.role },
-                    AuditAction.API_GATEWAY_REPAIR_REQUIRED,
-                    { type: 'api', id: api.id },
-                    repairDetails,
-                    ip,
-                  );
-                recordedRepair = true;
-              }
-            },
-            { requireAtomic: true },
-          );
-          if (repairDetails && recordedRepair) {
-            deps.log?.(
-              { api_id: api.id, ...repairDetails },
-              'the spec_enforcement conversion requires gateway operator reconciliation',
-            );
-          }
-          preTeardownAborted = true;
-          throw responseError;
+          await abortPreTeardown(policiesIntact, proxyConfirmedAbsent, responseError);
         }
         throw snapshotDrift;
       }
       const livePlugins = await binder.listByProxy(before.id);
-      const liveProxy = await edge.proxies.get(before.id);
+      const liveProxy = await edge.proxies.get(before.id, { confirmedAbsence: true });
+      if (!liveProxy && !recovery.mutations?.length) {
+        await abortPreTeardown(false, true, missingProxyBeforeConversion());
+      }
       const liveSpec = await edge.apiSpecs.findByProxy(before.id);
       const liveDocument =
         api.spec_enforcement === 'routes' && liveSpec
@@ -7317,33 +7336,36 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
           }))
         ) {
           let confirmedIntact = false;
+          let confirmedAbsent = false;
           try {
             const confirmSnapshot = await edge.deployments.snapshot(actor.id);
-            confirmedIntact = await snapshotRequiredPoliciesIntact(
-              api,
-              originalSpec,
-              confirmSnapshot,
-              proxyId,
-              beforePlugins,
-            );
+            confirmedAbsent =
+              isDeploymentSnapshot(confirmSnapshot) &&
+              !confirmSnapshot.proxies.some(
+                (proxy) => proxy.id === proxyId && proxy.namespace === confirmSnapshot.namespace,
+              );
+            if (!confirmedAbsent) {
+              confirmedIntact = await snapshotRequiredPoliciesIntact(
+                api,
+                originalSpec,
+                confirmSnapshot,
+                proxyId,
+                beforePlugins,
+              );
+            }
           } catch {
             confirmedIntact = false;
+            confirmedAbsent = false;
+          }
+          if (confirmedAbsent) {
+            await abortPreTeardown(false, true, missingProxyBeforeConversion());
           }
           if (confirmedIntact) {
-            await store.transaction(
-              async (tx) => {
-                const latest = await tx.apis.findById(api.id);
-                if (
-                  latest?.ferrum_proxy_id === proxyId &&
-                  latest.gateway_state === 'repair_required'
-                ) {
-                  await tx.apis.update(api.id, { gateway_state: 'deployed' });
-                }
-                await deleteRecoveryJournal(tx, deps.crypto, recoveryKey(api.id));
-              },
-              { requireAtomic: true },
+            await abortPreTeardown(
+              true,
+              false,
+              conflict('The original gateway deployment does not match its catalog revision'),
             );
-            preTeardownAborted = true;
           }
         }
         throw conflict('The original gateway deployment does not match its catalog revision');
