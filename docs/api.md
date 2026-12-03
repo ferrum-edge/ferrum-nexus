@@ -2454,8 +2454,12 @@ Errors:
 - `409 ACCESS_DISRUPTION_CONFIRMATION_REQUIRED` — see above.
 - `409 CONFLICT` —
   - a gateway field on an API with no deployment (`details.fields`);
-  - a change to `auth_plugin`, `requestable`, `cors` or `spec_enforcement` on an
-    API with no live recorded plugin ownership for an affected role
+  - a change to `auth_plugin`, `requestable` or `cors` when an unrecorded
+    same-name plugin config exists on the proxy (`details.plugin_names`,
+    `details.plugin_config_ids`);
+  - a `spec_enforcement` conversion when an active first-class role lacks a
+    live, enabled, associated recorded plugin config, or when an unrecorded
+    `auth`, `access_control` or `cors` config exists on the proxy
     (`details.plugin_names`, and `details.plugin_config_ids` when same-name
     configs exist on the proxy);
   - the proxy changed while the request waited for the lease (reload and

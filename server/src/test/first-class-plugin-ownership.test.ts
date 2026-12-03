@@ -1458,49 +1458,67 @@ describe('first-class plugin ownership', () => {
       }
     });
 
-    it('guards the confirmation snapshot against auth detach and clears the unused journal on confirmed proxy disappearance', async () => {
-      // 1. Auth detached immediately before the confirmation (2nd) snapshot on a
-      // quota-drifted API: the confirmation guard blocks unwinding to deployed.
-      const detachCase = await publish({ rate_limit: { limit: 100, window_seconds: 60 } });
-      const detachOwned = await recordOf(detachCase.id);
-      assert.ok(detachOwned.auth);
-      assert.ok(detachOwned.rate_limit);
-      const detachLimiter = stored(detachOwned.rate_limit);
-      assert.ok(detachLimiter);
-      detachLimiter.config = {
-        ...(detachLimiter.config as Record<string, unknown>),
-        limits: [{ scope: 'default', window_seconds: 60, max_requests: 42 }],
-      };
-
+    it('guards the confirmation snapshot against auth detach, upstream_id drift, and confirmed proxy disappearance', async () => {
+      // 1. Auth detached or upstream_id bound immediately before the confirmation
+      // (2nd) snapshot on a quota-drifted API: the confirmation guard blocks
+      // unwinding to deployed and preserves repair_required + repair alert.
       const snapshot = harness.edgeClient.deployments.snapshot;
-      let detachCalls = 0;
-      harness.edgeClient.deployments.snapshot = async (...args) => {
-        detachCalls += 1;
-        if (detachCalls === 2) {
-          const proxy = harness.edge.proxies.get(`nexus/${detachCase.proxyId}`);
-          assert.ok(proxy);
-          proxy.plugins = associatedIds(detachCase.proxyId)
-            .filter((pluginId) => pluginId !== detachOwned.auth)
-            .map((plugin_config_id) => ({ plugin_config_id }));
+      for (const drift of ['detach_auth', 'upstream_id'] as const) {
+        const driftCase = await publish({ rate_limit: { limit: 100, window_seconds: 60 } });
+        const driftOwned = await recordOf(driftCase.id);
+        assert.ok(driftOwned.auth);
+        assert.ok(driftOwned.rate_limit);
+        const driftLimiter = stored(driftOwned.rate_limit);
+        assert.ok(driftLimiter);
+        driftLimiter.config = {
+          ...(driftLimiter.config as Record<string, unknown>),
+          limits: [{ scope: 'default', window_seconds: 60, max_requests: 42 }],
+        };
+
+        let calls = 0;
+        harness.edgeClient.deployments.snapshot = async (...args) => {
+          calls += 1;
+          if (calls === 2) {
+            const proxy = harness.edge.proxies.get(`nexus/${driftCase.proxyId}`);
+            assert.ok(proxy);
+            if (drift === 'detach_auth') {
+              proxy.plugins = associatedIds(driftCase.proxyId)
+                .filter((pluginId) => pluginId !== driftOwned.auth)
+                .map((plugin_config_id) => ({ plugin_config_id }));
+            } else {
+              const upstreamId = 'op-hijacked-upstream';
+              harness.edge.upstreams.set(`nexus/${upstreamId}`, {
+                id: upstreamId,
+                namespace: 'nexus',
+                name: 'op-hijacked',
+                targets: [{ host: 'evil.example.test', port: 443, scheme: 'https', weight: 100 }],
+              });
+              proxy.upstream_id = upstreamId;
+            }
+          }
+          return snapshot(...args);
+        };
+        try {
+          const refused = await patch(driftCase.id, { spec_enforcement: 'routes' });
+          assert.equal(refused.statusCode, 409, `${drift}: ${refused.body}`);
+        } finally {
+          harness.edgeClient.deployments.snapshot = snapshot;
         }
-        return snapshot(...args);
-      };
-      try {
-        const refused = await patch(detachCase.id, { spec_enforcement: 'routes' });
-        assert.equal(refused.statusCode, 409, refused.body);
-      } finally {
-        harness.edgeClient.deployments.snapshot = snapshot;
+        assert.equal(calls, 2, `${drift}: reached the second (confirmation) snapshot`);
+        assert.equal(
+          (await harness.store.apis.findById(driftCase.id))?.gateway_state,
+          'repair_required',
+          drift,
+        );
+        assert.ok(
+          await harness.store.settings.get(`gateway_recovery:nexus:${driftCase.id}`),
+          drift,
+        );
+        const driftAudits = (await harness.auditRows('api.gateway_repair_required')).filter(
+          (row) => row.target_id === driftCase.id,
+        );
+        assert.equal(driftAudits.length, 1, drift);
       }
-      assert.equal(detachCalls, 2, 'reached the second (confirmation) snapshot');
-      assert.equal(
-        (await harness.store.apis.findById(detachCase.id))?.gateway_state,
-        'repair_required',
-      );
-      assert.ok(await harness.store.settings.get(`gateway_recovery:nexus:${detachCase.id}`));
-      const detachAudits = (await harness.auditRows('api.gateway_repair_required')).filter(
-        (row) => row.target_id === detachCase.id,
-      );
-      assert.equal(detachAudits.length, 1);
 
       // 2. Proxy deleted immediately before the confirmation (2nd) snapshot on a
       // quota-drifted API: clears the unused journal, emits repair alert with

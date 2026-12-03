@@ -2423,6 +2423,15 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
     return { proxy, plugins, spec: specs[0] ?? null };
   }
 
+  function effectiveUpstreamUnchanged(beforeProxy: EdgeProxy, observedProxy: EdgeProxy): boolean {
+    const prior = beforeProxy as unknown as Record<string, unknown>;
+    const current = observedProxy as unknown as Record<string, unknown>;
+    return (
+      (current.upstream_id ?? null) === (prior.upstream_id ?? null) &&
+      isDeepStrictEqual(current.upstream_subset ?? null, prior.upstream_subset ?? null)
+    );
+  }
+
   async function requiredFirstClassRolesUnchanged(
     api: ApiRecord,
     beforePlugins: EdgePluginConfig[],
@@ -2467,10 +2476,22 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
     original: EdgeDeploymentSnapshot,
     proxyId: string,
     beforePlugins: EdgePluginConfig[],
+    beforeProxy: EdgeProxy,
+    priorAuthority?: EdgeDeploymentSnapshot,
   ): Promise<boolean> {
     if (!isDeploymentSnapshot(original)) return false;
     const target = snapshotLiveTarget(original, proxyId);
     if (!target) return false;
+    if (!effectiveUpstreamUnchanged(beforeProxy, target.proxy)) return false;
+    const upstreamId = (target.proxy as unknown as Record<string, unknown>).upstream_id;
+    if (typeof upstreamId === 'string' && upstreamId.length > 0) {
+      const currentUpstream = original.upstreams.find((entry) => entry.id === upstreamId);
+      if (!currentUpstream) return false;
+      if (priorAuthority && isDeploymentSnapshot(priorAuthority)) {
+        const priorUpstream = priorAuthority.upstreams.find((entry) => entry.id === upstreamId);
+        if (!isDeepStrictEqual(currentUpstream, priorUpstream)) return false;
+      }
+    }
     if (!(await requiredFirstClassRolesUnchanged(api, beforePlugins, target.plugins))) {
       return false;
     }
@@ -7287,6 +7308,7 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
             originalAuthority,
             proxyId,
             beforePlugins,
+            before,
           );
           const responseError = preTeardownSnapshotError(
             api,
@@ -7329,6 +7351,7 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
         if (
           liveProxy &&
           !recovery.mutations?.length &&
+          effectiveUpstreamUnchanged(before, liveProxy) &&
           (await requiredFirstClassRolesUnchanged(api, beforePlugins, livePlugins)) &&
           (await deploymentMatches(api, originalSpec, liveProxy, expectedListenPath, {
             ...liveObservation,
@@ -7351,6 +7374,8 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
                 confirmSnapshot,
                 proxyId,
                 beforePlugins,
+                before,
+                originalAuthority,
               );
             }
           } catch {
