@@ -2679,9 +2679,16 @@ Repairs:
   stranded id, so this cannot affect the provider's retry.
 - **`api.gateway_repair_required`, `phase: "conversion"` or `"rollback"`:** restore
   the API through `POST /api/apis/:id/restore-gateway` after fresh policy permits.
-  Keep its encrypted recovery setting and original proxy reference until completion.
-  If resource validation refuses, reconcile the named partial resources on Edge;
-  do not clear the flag merely because that proxy id exists.
+  When `recovery_retained: true`, keep its encrypted recovery setting and original
+  proxy reference until completion; if resource validation refuses, reconcile the
+  named partial resources on Edge and do not clear the flag merely because that
+  proxy id exists. When `recovery_retained: false` (pre-teardown snapshot refusals
+  with `reason: "confirmed_missing_before_conversion"` or
+  `"gateway_policy_drift_before_conversion"`), Nexus has already cleared the
+  unused conversion journal while leaving `repair_required` set, so
+  `POST /api/apis/:id/restore-gateway` proceeds without a conversion journal
+  (rebuilding a confirmed missing proxy or clearing `repair_required` once the
+  drifted gateway policy is reconciled).
 - **`api.gateway_repair_required`, `phase: "compensation"`:** compare the fields
   in `details.steps` with the catalog and fix the gateway, or ask the provider
   to re-submit the `PATCH`.

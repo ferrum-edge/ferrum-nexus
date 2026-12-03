@@ -872,6 +872,64 @@ describe('first-class plugin ownership', () => {
       assert.equal((await harness.store.apis.findById(id))?.ferrum_proxy_id, proxyId);
     });
 
+    it('preserves repair_required and emits a repair alert when route validator settings drift before snapshot capture', async () => {
+      const { id, proxyId } = await publish({ spec_enforcement: 'routes' });
+      const validator = configsNamed(proxyId, 'openapi_validator')[0];
+      assert.ok(validator);
+      const validatorConfig = validator.config as Record<string, unknown>;
+      assert.equal(validatorConfig.enforcement_mode, 'block');
+
+      const snapshot = harness.edgeClient.deployments.snapshot;
+      let weakenedBeforeSnapshot = false;
+      harness.edgeClient.deployments.snapshot = async (...args) => {
+        if (!weakenedBeforeSnapshot) {
+          weakenedBeforeSnapshot = true;
+          validatorConfig.enforcement_mode = 'log_only';
+        }
+        return snapshot(...args);
+      };
+
+      try {
+        const refused = await patch(id, { spec_enforcement: 'docs_only' });
+        assert.equal(refused.statusCode, 409, refused.body);
+      } finally {
+        harness.edgeClient.deployments.snapshot = snapshot;
+      }
+
+      const after = await harness.store.apis.findById(id);
+      assert.equal(after?.gateway_state, 'repair_required');
+      assert.equal(after?.ferrum_proxy_id, proxyId);
+      assert.equal(await harness.store.settings.get(`gateway_recovery:nexus:${id}`), null);
+
+      const repairAudits = (await harness.auditRows('api.gateway_repair_required')).filter(
+        (row) => row.target_id === id,
+      );
+      assert.equal(repairAudits.length, 1);
+      assert.equal(repairAudits[0]?.details.phase, 'conversion');
+      assert.equal(repairAudits[0]?.details.recovery_retained, false);
+      assert.equal(repairAudits[0]?.details.proxy_id, proxyId);
+      assert.equal(repairAudits[0]?.details.reason, 'gateway_policy_drift_before_conversion');
+
+      // While enforcement_mode remains weakened, restore refuses to clear repair_required.
+      const stillBroken = await harness.authed(provider, {
+        method: 'POST',
+        url: `/api/apis/${id}/restore-gateway`,
+      });
+      assert.equal(stillBroken.statusCode, 409, stillBroken.body);
+      assert.equal((await harness.store.apis.findById(id))?.gateway_state, 'repair_required');
+
+      // Once enforcement_mode is restored to block on Edge, restore validates
+      // the deployment and returns it to deployed without rebuilding the proxy.
+      validatorConfig.enforcement_mode = 'block';
+      const restored = await harness.authed(provider, {
+        method: 'POST',
+        url: `/api/apis/${id}/restore-gateway`,
+      });
+      assert.equal(restored.statusCode, 200, restored.body);
+      assert.equal((await harness.store.apis.findById(id))?.gateway_state, 'deployed');
+      assert.equal((await harness.store.apis.findById(id))?.ferrum_proxy_id, proxyId);
+    });
+
     it('refuses conversion + CORS enable when an operator attaches CORS before conversion reads', async () => {
       const { id, proxyId } = await publish();
       const existingRecord = await recordOf(id);

@@ -1976,6 +1976,12 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
     current: ApiSpecRecord,
     live: EdgeProxy,
     expectedPath = listenPathFor(namespace, api.slug),
+    snapshot?: {
+      plugins: EdgePluginConfig[];
+      spec: { id: string; proxy_id?: string | null } | null;
+      document: Record<string, unknown> | null;
+      ignoreRateLimit?: boolean;
+    },
   ): Promise<boolean> {
     const parsed = parseOpenApiSpec(current.raw_spec);
     const upstream = resolveUpstream(parsed, api.upstream_url ?? '');
@@ -2002,7 +2008,7 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
       }
     }
     if (Boolean(live.circuit_breaker) !== api.circuit_breaker) return false;
-    const plugins = await binder.listByProxy(live.id);
+    const plugins = snapshot ? snapshot.plugins : await binder.listByProxy(live.id);
     const running = new Set(associatedIds(live));
     const owned = await firstClassOwnership(api, plugins);
     const expected: Partial<Record<ApiGatewayPluginRole, EdgePluginSettings>> = {
@@ -2016,6 +2022,7 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
         : {}),
     };
     for (const role of API_GATEWAY_PLUGIN_ROLES) {
+      if (snapshot?.ignoreRateLimit && role === 'rate_limit') continue;
       const settings = expected[role];
       const plugin = owned.live[role];
       if (settings === undefined) {
@@ -2047,10 +2054,10 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
         return false;
       }
     }
-    const spec = await edge.apiSpecs.findByProxy(live.id);
+    const spec = snapshot ? snapshot.spec : await edge.apiSpecs.findByProxy(live.id);
     if (api.spec_enforcement !== 'routes') return !spec && !live.api_spec_id;
     if (!spec || live.api_spec_id !== spec.id || spec.proxy_id !== live.id) return false;
-    const document = await edge.apiSpecs.documentByProxy(live.id);
+    const document = snapshot ? snapshot.document : await edge.apiSpecs.documentByProxy(live.id);
     const expectedDocument = routesSpecDocument(parsed.document, {
       proxy: submittableProxyBody(live),
       ...(api.agents
@@ -2236,20 +2243,18 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
   }
 
   /**
-   * Whether an authoritative deployment snapshot still carries the proxy and
-   * its required gateway policies (routing, auth, access control, CORS,
-   * enabled palette plugins, and route validation). Optional quota drift
-   * (`rate_limit`) is intentionally excluded so a pre-teardown abort on a
+   * Whether an authoritative deployment snapshot still matches the full policy
+   * checks of {@link deploymentMatches} (routing, auth, access control, CORS,
+   * palette plugins, spec document, and route validator enforcement/matchers),
+   * excluding only optional `rate_limit` drift so a pre-teardown abort on a
    * detached limiter can still return `deployed` and let the provider recover
-   * the quota via ordinary `PATCH`, while a missing proxy or drifted security
-   * policy preserves `repair_required`.
+   * the quota via ordinary `PATCH`.
    */
   async function snapshotRequiredPoliciesIntact(
     api: ApiRecord,
     currentSpec: ApiSpecRecord,
     original: EdgeDeploymentSnapshot,
     proxyId: string,
-    expectedDocument: Record<string, unknown> | null,
   ): Promise<boolean> {
     if (!isDeploymentSnapshot(original)) return false;
     let target: ReturnType<typeof deploymentTarget>;
@@ -2258,91 +2263,26 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
     } catch {
       return false;
     }
-    const { proxy: live, plugins, spec } = target;
-    const parsed = parseOpenApiSpec(currentSpec.raw_spec);
-    const upstream = resolveUpstream(parsed, api.upstream_url ?? '');
-    if (
-      live.namespace !== namespace ||
-      live.name !== proxyNameForSlug(api.slug) ||
-      live.listen_path !== listenPathFor(namespace, api.slug) ||
-      live.backend_scheme !== upstream.scheme ||
-      live.backend_host !== upstream.host ||
-      live.backend_port !== upstream.port ||
-      (live.backend_path ?? '') !== (upstream.basePath ?? '') ||
-      live.strip_listen_path !== true ||
-      !isDeepStrictEqual(
-        live.allowed_methods ?? null,
-        proxyAllowedMethods(api.allowed_methods, api.cors),
-      ) ||
-      !isDeepStrictEqual(live.allowed_ws_origins ?? [], wsOriginsFor(api.cors)) ||
-      Boolean(live.circuit_breaker) !== api.circuit_breaker
-    ) {
-      return false;
-    }
-    if (api.timeouts !== null) {
-      for (const [field, value] of Object.entries(timeoutFields(api.timeouts))) {
-        if ((live as unknown as Record<string, unknown>)[field] !== value) return false;
-      }
-    }
-    const running = new Set(associatedIds(live));
-    const owned = await firstClassOwnership(api, plugins);
-    const requiredPolicies: Partial<Record<ApiGatewayPluginRole, EdgePluginSettings>> = {
-      auth: authPluginConfig(api.auth_plugin),
-      ...(api.requestable ? { access_control: accessControlConfig(api.id) } : {}),
-      ...(api.cors
-        ? { cors: corsPluginConfig(api.cors, api.auth_plugin, api.allowed_methods) }
-        : {}),
-    };
-    for (const [role, settings] of Object.entries(requiredPolicies) as [
-      ApiGatewayPluginRole,
-      EdgePluginSettings,
-    ][]) {
-      const plugin = owned.live[role];
-      if (!plugin || !plugin.enabled || !running.has(plugin.id) || plugin.proxy_id !== live.id) {
-        return false;
-      }
-      for (const [field, value] of Object.entries(settings)) {
-        if (!isDeepStrictEqual((plugin.config as Record<string, unknown> | null)?.[field], value)) {
-          return false;
-        }
-      }
-    }
-    for (const row of await store.apiPlugins.listByApi(api.id)) {
-      if (!row.enabled) continue;
-      const plugin = plugins.find((item) => item.id === row.ferrum_plugin_config_id);
-      if (
-        !plugin ||
-        plugin.plugin_name !== row.plugin_name ||
-        !plugin.enabled ||
-        !running.has(plugin.id) ||
-        !isDeepStrictEqual(
-          plugin.config,
-          paletteGatewaySettings(row.plugin_name, row.config, config.edge.rateLimit),
-        ) ||
-        !isDeepStrictEqual(plugin.trigger ?? null, edgeTriggerFor(row.trigger) ?? null)
-      ) {
+    let spec: { id: string; proxy_id?: string | null } | null = null;
+    let document: Record<string, unknown> | null = null;
+    if (target.spec) {
+      if (typeof target.spec.id !== 'string') return false;
+      spec = {
+        id: target.spec.id,
+        proxy_id: typeof target.spec.proxy_id === 'string' ? target.spec.proxy_id : null,
+      };
+      try {
+        document = deploymentSpecDocument(original, target.spec);
+      } catch {
         return false;
       }
     }
-    if (api.spec_enforcement !== 'routes') {
-      return !spec && !live.api_spec_id;
-    }
-    if (!spec || live.api_spec_id !== spec.id || spec.proxy_id !== live.id) return false;
-    try {
-      const snapshotDocument = deploymentSpecDocument(original, spec);
-      if (expectedDocument !== null && !isDeepStrictEqual(snapshotDocument, expectedDocument)) {
-        return false;
-      }
-    } catch {
-      return false;
-    }
-    const specOwnedValidators = plugins.filter(
-      (plugin) => plugin.api_spec_id === spec.id && plugin.plugin_name === 'openapi_validator',
-    );
-    return (
-      specOwnedValidators.length > 0 &&
-      specOwnedValidators.every((plugin) => plugin.enabled && running.has(plugin.id))
-    );
+    return deploymentMatches(api, currentSpec, target.proxy, listenPathFor(namespace, api.slug), {
+      plugins: target.plugins,
+      spec,
+      document,
+      ignoreRateLimit: true,
+    });
   }
 
   function recoveryPluginShape(plugin: EdgePluginConfig): Record<string, unknown> {
@@ -7028,7 +6968,6 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
             originalSpec,
             originalAuthority,
             proxyId,
-            originalSpecDocument,
           );
           const repairDetails = policiesIntact
             ? null
