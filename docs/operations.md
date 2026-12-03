@@ -1544,12 +1544,15 @@ migrations before it stay applied and recorded.
 - **SQLite, PostgreSQL:** the failed migration rolled back with its ledger row.
   Fix the cause (disk space, permissions, a lock held by another client) and
   run step 5 again. The servers refuse to start until it succeeds.
-- **MySQL, MongoDB:** changes before the failure may have committed, and the
-  migration stays recorded in progress, so no other release will open the
-  database. Fix the cause and run step 5 again with the same release: it
-  resumes the migration, skipping what already landed. A column, index or
-  constraint that exists with another definition is refused; restore the
-  backup.
+- **MySQL, MongoDB:** if a migration fails **after** starting to apply changes
+  (on MySQL, after preflight validation passes), earlier statements may have
+  committed and the migration stays recorded in progress, so no other release
+  will open the database. Fix the cause and run step 5 again with the same
+  release: it resumes the migration, skipping what already landed. On MySQL, a
+  preflight refusal (for example an unsupported statement or a `CREATE TABLE`
+  target that already exists) exits before inserting an `in_progress` row and
+  before running any DDL. A column, index or constraint that exists with
+  another definition is refused; restore the backup.
 - **A failure that repeats** is a release defect. Restore the backup and run the
   previous release, and report it.
 
@@ -2103,13 +2106,16 @@ It is the only way to keep issued credentials working.
      [`v0.6.0` runbook](https://github.com/ferrum-edge/ferrum-nexus/blob/v0.6.0/docs/operations.md#moving-to-a-new-release)
      (including its Edge preflight checks), and then follow
      [Upgrading to Edge v0.9.21](#upgrading-to-edge-v0921).
-5. [Verify](#verifying-a-restore) before reopening the portal. If you cut a
-   pre-1.0 SQL backup over to a fresh database via
-   [Upgrading to Edge v0.9.21](#upgrading-to-edge-v0921), run that checklist on
-   the restored original pairing before the cutover; after step 6, verify the
-   replacement portal with freshly recreated grants and newly issued
-   credentials (the empty SQL database holds none of the old portal's canary
-   grants or credentials, even if the old Edge namespace still serves them).
+5. [Verify](#verifying-a-restore) before reopening the portal. Whenever a
+   pre-1.0 cutover replaces the Nexus database with a fresh, empty one (a
+   `v0.6.0` SQL cutover in
+   [Upgrading to Edge v0.9.21](#upgrading-to-edge-v0921), or a
+   `v0.5.2`-or-earlier hop to `v0.6.0` on any driver including MongoDB), run
+   that checklist on the restored original pairing before replacing the
+   database; after the cutover, verify the replacement portal with freshly
+   recreated grants and newly issued credentials (the fresh database holds none
+   of the old portal's canary grants or credentials, even if the old Edge
+   namespace still serves them).
 
 **Without an Edge backup**, credentials cannot be recovered: Nexus stores only a
 SHA-256 fingerprint and the last four characters. Follow
