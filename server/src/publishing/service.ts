@@ -1309,8 +1309,8 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
     role: ApiGatewayPluginRole,
     plugin: EdgePluginConfig,
   ): boolean {
+    if (role === 'auth') return isDeepStrictEqual(plugin.config, authPluginConfig(api.auth_plugin));
     const settings = plugin.config ?? {};
-    if (role === 'auth') return isDeepStrictEqual(settings, authPluginConfig(api.auth_plugin));
     const expected: EdgePluginSettings | undefined =
       role === 'access_control'
         ? api.requestable
@@ -4494,7 +4494,10 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
           // touch. Any unrecorded role settled as owning nothing (`null`) is
           // recorded here too, while an unrecorded role with existing live
           // configs stays unrecorded until the operator resolves it.
-          const recordOwnership = proxyId !== null && !isDeepStrictEqual(nextOwned, owned.stored);
+          const recordOwnership =
+            proxyId !== null &&
+            api.gateway_state !== 'repair_required' &&
+            !isDeepStrictEqual(nextOwned, owned.stored);
           if (recordOwnership) {
             // Same-name configs an unrecorded role is being settled beside,
             // which the portal treats as an operator's from now on — named in
