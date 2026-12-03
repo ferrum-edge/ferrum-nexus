@@ -128,6 +128,11 @@ export NEXUS_TEST_MONGO_URL='mongodb://127.0.0.1:27017/?replicaSet=rs0'
 npm test --workspace server
 ```
 
+A MySQL URL on loopback (`127.0.0.1`, `localhost`, `[::1]`) without `ssl`, `serverPublicKey` or
+`allowPublicKeyRetrieval` gets `allowPublicKeyRetrieval=true` from `server/src/test/mysql-test-url.ts`,
+so a MySQL 8 container without TLS works as is. The server itself never adds it; see
+[operations](operations.md#authenticating-over-a-connection-without-tls).
+
 **Always do this when touching `server/src/db/`.** A new store method implemented in three adapters
 out of four typechecks fine and fails only at runtime, on whichever backend the reviewer does not
 run. CI runs this suite on all four backends: SQLite in every `checks` leg through `npm test`, and

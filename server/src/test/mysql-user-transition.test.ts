@@ -11,10 +11,11 @@ import { createStore } from '../db/index.js';
 import type { NexusStore, UserRecord } from '../db/store.js';
 import { nowIso } from '../lib/ids.js';
 import { buildTestApp, type TestApp, TEST_SECRET_KEY } from './helpers.js';
+import { MYSQL_TEST_URL } from './mysql-test-url.js';
 
 const HYPHENS = /-/g;
 
-const adminUrl = process.env.NEXUS_TEST_MYSQL_URL;
+const adminUrl = MYSQL_TEST_URL;
 
 /** Two independent pools and transaction queues, sharing only a disposable database. */
 async function fixture(

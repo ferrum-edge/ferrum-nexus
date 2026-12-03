@@ -91,6 +91,7 @@ import { runGatewayRecoveryAtomicityContract } from './gateway-recovery-atomicit
 import { testCaptchaTransport } from './helpers.js';
 import { runMcpMembershipContract } from './mcp-membership-contract.js';
 import { runMessageBudgetContract } from './message-budget-contract.js';
+import { MYSQL_TEST_URL } from './mysql-test-url.js';
 import { runMailLifecycleContract } from './mail-lifecycle-contract.js';
 import { runOutboxFencingContract } from './outbox-fencing-contract.js';
 import { runOutboxPriorityContract } from './outbox-priority-contract.js';
@@ -223,7 +224,7 @@ function testDbUrl(driver: DbDriver): string {
     case 'postgres':
       return process.env.NEXUS_TEST_POSTGRES_URL ?? '';
     case 'mysql':
-      return process.env.NEXUS_TEST_MYSQL_URL ?? '';
+      return MYSQL_TEST_URL ?? '';
     case 'mongodb':
       return process.env.NEXUS_TEST_MONGO_URL ?? '';
     default:
@@ -5816,7 +5817,7 @@ register(
   'NEXUS_TEST_POSTGRES_URL',
   postgresTarget,
 );
-register('mysql', process.env.NEXUS_TEST_MYSQL_URL, 'NEXUS_TEST_MYSQL_URL', mysqlTarget);
+register('mysql', MYSQL_TEST_URL, 'NEXUS_TEST_MYSQL_URL', mysqlTarget);
 register('mongodb', process.env.NEXUS_TEST_MONGO_URL, 'NEXUS_TEST_MONGO_URL', mongoTarget);
 
 /* ── The MongoDB replica-set rule ───────────────────────────────────────── */

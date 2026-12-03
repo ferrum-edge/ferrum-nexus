@@ -15,6 +15,18 @@ All notable changes to Ferrum Nexus are documented here. The format follows
   `NEXUS_OIDC_PROVIDERS` override) does not keep its session. A pure login
   policy switch to `local_only` keeps issuer-scoped revocation.
 
+- **MySQL over a connection without TLS may need a URL change** (mysql2 3.26).
+  The driver no longer fetches the server's RSA public key over a connection
+  without TLS unless told to, so a `caching_sha2_password` account (the MySQL 8
+  default) whose login cache is cold, such as after a server restart, fails to
+  connect with `PUBLIC_KEY_RETRIEVAL_NOT_ALLOWED`. Before upgrading, add TLS
+  (`?ssl={"verifyIdentity":true}`), pin the key (`?serverPublicKey=`), or, only
+  on a trusted path such as loopback, opt in with
+  `?allowPublicKeyRetrieval=true` to `NEXUS_DB_URL`; see
+  [MySQL](docs/operations.md#authenticating-over-a-connection-without-tls).
+  Nexus does not opt in for you. Connections that already use TLS, and
+  `mysql_native_password` accounts, are unaffected.
+
 ### Changed
 
 - Dependabot proposes `vitest` and every `@vitest/*` package (such as

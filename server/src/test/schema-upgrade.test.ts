@@ -65,6 +65,7 @@ import {
   type SchemaDialect,
 } from '../db/schema.js';
 import { isNexusError } from '../lib/errors.js';
+import { MYSQL_TEST_URL } from './mysql-test-url.js';
 
 const LEDGER_DDL: Readonly<Record<SchemaDialect, string>> = {
   sqlite:
@@ -1404,5 +1405,5 @@ registerUpgrade(
   'NEXUS_TEST_POSTGRES_URL',
   baselinePostgres,
 );
-registerUpgrade('mysql', process.env.NEXUS_TEST_MYSQL_URL, 'NEXUS_TEST_MYSQL_URL', baselineMysql);
+registerUpgrade('mysql', MYSQL_TEST_URL, 'NEXUS_TEST_MYSQL_URL', baselineMysql);
 registerUpgrade('mongodb', process.env.NEXUS_TEST_MONGO_URL, 'NEXUS_TEST_MONGO_URL', baselineMongo);
