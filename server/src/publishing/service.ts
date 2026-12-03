@@ -7285,6 +7285,7 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
         throw snapshotDrift;
       }
       const livePlugins = await binder.listByProxy(before.id);
+      const liveProxy = await edge.proxies.get(before.id);
       const liveSpec = await edge.apiSpecs.findByProxy(before.id);
       const liveDocument =
         api.spec_enforcement === 'routes' && liveSpec
@@ -7293,33 +7294,57 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
       const liveObservation = { plugins: livePlugins, spec: liveSpec, document: liveDocument };
       const expectedListenPath = listenPathFor(namespace, api.slug);
       if (
-        !(await deploymentMatches(api, originalSpec, before, expectedListenPath, liveObservation))
+        !liveProxy ||
+        !(await deploymentMatches(
+          api,
+          originalSpec,
+          liveProxy,
+          expectedListenPath,
+          liveObservation,
+        ))
       ) {
         // Classify full match and required-policy match from the exact same
-        // Edge observation: only unwind when optional quota (`rate_limit`) is
-        // the sole mismatch while every required policy remains intact.
+        // post-snapshot observation (`liveProxy` + `liveObservation`), then
+        // confirm via one atomic snapshot before unwinding so no split-read
+        // race across proxy/plugin GETs can clear `repair_required`.
         if (
+          liveProxy &&
           !recovery.mutations?.length &&
           (await requiredFirstClassRolesUnchanged(api, beforePlugins, livePlugins)) &&
-          (await deploymentMatches(api, originalSpec, before, expectedListenPath, {
+          (await deploymentMatches(api, originalSpec, liveProxy, expectedListenPath, {
             ...liveObservation,
             ignoreRateLimit: true,
           }))
         ) {
-          await store.transaction(
-            async (tx) => {
-              const latest = await tx.apis.findById(api.id);
-              if (
-                latest?.ferrum_proxy_id === proxyId &&
-                latest.gateway_state === 'repair_required'
-              ) {
-                await tx.apis.update(api.id, { gateway_state: 'deployed' });
-              }
-              await deleteRecoveryJournal(tx, deps.crypto, recoveryKey(api.id));
-            },
-            { requireAtomic: true },
-          );
-          preTeardownAborted = true;
+          let confirmedIntact = false;
+          try {
+            const confirmSnapshot = await edge.deployments.snapshot(actor.id);
+            confirmedIntact = await snapshotRequiredPoliciesIntact(
+              api,
+              originalSpec,
+              confirmSnapshot,
+              proxyId,
+              beforePlugins,
+            );
+          } catch {
+            confirmedIntact = false;
+          }
+          if (confirmedIntact) {
+            await store.transaction(
+              async (tx) => {
+                const latest = await tx.apis.findById(api.id);
+                if (
+                  latest?.ferrum_proxy_id === proxyId &&
+                  latest.gateway_state === 'repair_required'
+                ) {
+                  await tx.apis.update(api.id, { gateway_state: 'deployed' });
+                }
+                await deleteRecoveryJournal(tx, deps.crypto, recoveryKey(api.id));
+              },
+              { requireAtomic: true },
+            );
+            preTeardownAborted = true;
+          }
         }
         throw conflict('The original gateway deployment does not match its catalog revision');
       }

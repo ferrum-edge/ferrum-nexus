@@ -1403,6 +1403,61 @@ describe('first-class plugin ownership', () => {
       assert.equal(repairAudits[0]?.details.phase, 'conversion');
     });
 
+    it('preserves repair_required when quota drift coincides with post-snapshot auth detach or backend_path drift', async () => {
+      for (const drift of ['detach_auth', 'backend_path'] as const) {
+        const { id, proxyId } = await publish({
+          rate_limit: { limit: 100, window_seconds: 60 },
+        });
+        const owned = await recordOf(id);
+        assert.ok(owned.auth);
+        assert.ok(owned.rate_limit);
+        const limiter = stored(owned.rate_limit);
+        assert.ok(limiter);
+        // Existing quota drift so conversion enters the deploymentMatches mismatch path.
+        limiter.config = {
+          ...(limiter.config as Record<string, unknown>),
+          limits: [{ scope: 'default', window_seconds: 60, max_requests: 42 }],
+        };
+
+        const snapshot = harness.edgeClient.deployments.snapshot;
+        let mutatedAfterSnapshot = false;
+        harness.edgeClient.deployments.snapshot = async (...args) => {
+          const result = await snapshot(...args);
+          if (!mutatedAfterSnapshot) {
+            mutatedAfterSnapshot = true;
+            const proxy = harness.edge.proxies.get(`nexus/${proxyId}`);
+            assert.ok(proxy);
+            if (drift === 'detach_auth') {
+              // Auth config stays enabled, only its proxy association is removed.
+              proxy.plugins = associatedIds(proxyId)
+                .filter((pluginId) => pluginId !== owned.auth)
+                .map((plugin_config_id) => ({ plugin_config_id }));
+            } else {
+              proxy.backend_path = '/hijacked';
+            }
+          }
+          return result;
+        };
+
+        try {
+          const refused = await patch(id, { spec_enforcement: 'routes' });
+          assert.equal(refused.statusCode, 409, `${drift}: ${refused.body}`);
+        } finally {
+          harness.edgeClient.deployments.snapshot = snapshot;
+        }
+
+        const after = await harness.store.apis.findById(id);
+        assert.equal(after?.gateway_state, 'repair_required', drift);
+        assert.equal(after?.ferrum_proxy_id, proxyId, drift);
+        assert.ok(await harness.store.settings.get(`gateway_recovery:nexus:${id}`), drift);
+        const repairAudits = (await harness.auditRows('api.gateway_repair_required')).filter(
+          (row) => row.target_id === id,
+        );
+        assert.equal(repairAudits.length, 1, drift);
+        assert.equal(repairAudits[0]?.details.phase, 'conversion', drift);
+      }
+    });
+
     it('refuses conversion + CORS enable when an operator attaches CORS before conversion reads', async () => {
       const { id, proxyId } = await publish();
       const existingRecord = await recordOf(id);
