@@ -1316,6 +1316,22 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
       return !plugin || !plugin.enabled || !running.has(plugin.id) || plugin.proxy_id !== proxy.id;
     });
     if (missingOwned.length === 0) return;
+    const isDisabledRecorded = (role: ApiGatewayPluginRole): boolean => {
+      const plugin = owned.live[role];
+      return (
+        plugin !== undefined &&
+        !plugin.enabled &&
+        running.has(plugin.id) &&
+        plugin.proxy_id === proxy.id
+      );
+    };
+    const hasDisabled = missingOwned.some(isDisabledRecorded);
+    const allDisabled = missingOwned.every(isDisabledRecorded);
+    const remediation = allDisabled
+      ? 're-enable it in Edge (or, for an optional setting, clear and re-set it) before converting'
+      : hasDisabled
+        ? 're-enable any disabled config in Edge and restore the ownership record (or clear and re-set an optional setting) before converting'
+        : 'restore the ownership record or change the setting in a separate PATCH (or clear and re-set an optional setting) before converting';
     const names = missingOwned.map((role) => firstClassPluginName(api, role));
     const configIds = missingOwned.flatMap((role) => {
       const pluginName = firstClassPluginName(api, role);
@@ -1325,8 +1341,7 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
     });
     throw conflict(
       `This API has no live, enabled recorded gateway plugin config for ${names.join(', ')}, ` +
-        'so enforcement conversion cannot proceed; restore the ownership record or change the ' +
-        'setting in a separate PATCH before converting',
+        `so enforcement conversion cannot proceed; ${remediation}`,
       {
         api_id: api.id,
         plugin_names: names,
@@ -6717,9 +6732,9 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
     nextMethods: HttpMethod[] | null = api.allowed_methods,
   ): Promise<() => Promise<void>> {
     await edge.assertBackendEgress();
+    const beforePlugins = await binder.listByProxy(proxyId);
     const before = await edge.proxies.get(proxyId);
     if (!before) throw notFound('Proxy', proxyId);
-    const beforePlugins = await binder.listByProxy(proxyId);
     const originalSpec = await store.apiSpecs.findCurrentByApi(api.id);
     if (!originalSpec) throw conflict('This API has no stored specification revision to recover');
     assertActiveFirstClassConfigsLive(
@@ -6849,19 +6864,42 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
         restoreError,
         ip,
       });
+    let enrolled = false;
+    let preTeardownAborted = false;
     try {
       // Enrollment is an acknowledged consumer mutation. It must precede the
       // namespace comparison token, never invalidate an admitted original, so
       // a conversion that turns agents on enrolls here and its builds never do.
       if (agentsFirstEnabled(api.agents ?? null, nextAgents)) {
+        enrolled = true;
         await enrollAllToolGrantees(api.id, actor.id);
       }
       const originalAuthority = await edge.deployments.snapshot(actor.id);
-      assertSnapshotTarget(originalAuthority, {
-        proxy: before,
-        plugins: beforePlugins,
-        document: originalSpecDocument,
-      });
+      try {
+        assertSnapshotTarget(originalAuthority, {
+          proxy: before,
+          plugins: beforePlugins,
+          document: originalSpecDocument,
+        });
+      } catch (snapshotDrift) {
+        // The live gateway changed between our initial read and the snapshot
+        // before any consumer enrollment or gateway teardown ran; clear the
+        // pre-teardown recovery journal so the live deployment is not stranded.
+        if (!enrolled && !recovery.mutations?.length) {
+          await store.transaction(
+            async (tx) => {
+              const latest = await tx.apis.findById(api.id);
+              if (latest?.gateway_state === 'repair_required') {
+                await tx.apis.update(api.id, { gateway_state: 'deployed' });
+              }
+              await deleteRecoveryJournal(tx, deps.crypto, recoveryKey(api.id));
+            },
+            { requireAtomic: true },
+          );
+          preTeardownAborted = true;
+        }
+        throw snapshotDrift;
+      }
       if (!(await deploymentMatches(api, originalSpec, before))) {
         throw conflict('The original gateway deployment does not match its catalog revision');
       }
@@ -6872,6 +6910,7 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
       if (!(await store.apis.findById(api.id))) throw notFound('API', api.id);
       await rebuild(target, nextAgents, true);
     } catch (error) {
+      if (preTeardownAborted) throw error;
       try {
         // A failed conditional call retains pending original authority. Even a
         // missing proxy is not permission to overlap the owner's settling task.

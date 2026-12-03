@@ -562,17 +562,52 @@ describe('first-class plugin ownership', () => {
       const limiter = stored(limiterId);
       assert.ok(limiter);
 
-      // 1. Disabled recorded limiter: refused before journaling, API stays deployed.
+      // 1. Disabled recorded limiter: refused before journaling with actionable
+      // re-enable advice, API stays deployed.
       limiter.enabled = false;
       const disabledRefused = await patch(id, { spec_enforcement: 'routes' });
       assert.equal(disabledRefused.statusCode, 409, disabledRefused.body);
+      assert.match(disabledRefused.json<ApiErrorBody>().error.message, /re-enable it in Edge/);
       assert.deepEqual(refusalDetails(disabledRefused.body).plugin_names, ['rate_limiting']);
       assert.deepEqual(refusalDetails(disabledRefused.body).plugin_config_ids, [limiterId]);
       assert.equal((await harness.store.apis.findById(id))?.gateway_state, 'deployed');
       assert.equal(await harness.store.settings.get(`gateway_recovery:nexus:${id}`), null);
 
-      // 2. Concurrent removal between update()'s preflight and convertEnforcementLocked()'s read.
+      // 2. Association-only detach between preflight and snapshot: refused cleanly
+      // without stranding the API in `repair_required` or leaving a journal.
       limiter.enabled = true;
+      const detachLimiter = (): void => {
+        const proxy = harness.edge.proxies.get(`nexus/${proxyId}`);
+        assert.ok(proxy);
+        proxy.plugins = associatedIds(proxyId)
+          .filter((pluginId) => pluginId !== limiterId)
+          .map((plugin_config_id) => ({ plugin_config_id }));
+      };
+      const snapshot = harness.edgeClient.deployments.snapshot;
+      let detachedAtSnapshot = false;
+      harness.edgeClient.deployments.snapshot = async (...args) => {
+        if (!detachedAtSnapshot) {
+          detachedAtSnapshot = true;
+          detachLimiter();
+        }
+        return snapshot(...args);
+      };
+      try {
+        const detachedRefused = await patch(id, { spec_enforcement: 'routes' });
+        assert.equal(detachedRefused.statusCode, 409, detachedRefused.body);
+        assert.equal((await harness.store.apis.findById(id))?.gateway_state, 'deployed');
+        assert.equal(await harness.store.settings.get(`gateway_recovery:nexus:${id}`), null);
+      } finally {
+        harness.edgeClient.deployments.snapshot = snapshot;
+      }
+
+      // Re-attach limiter, then test concurrent removal between update()'s
+      // preflight and convertEnforcementLocked()'s read.
+      const proxy = harness.edge.proxies.get(`nexus/${proxyId}`);
+      assert.ok(proxy);
+      proxy.plugins = [...associatedIds(proxyId), limiterId].map((plugin_config_id) => ({
+        plugin_config_id,
+      }));
       const listByProxy = harness.edgeClient.pluginConfigs.listByProxy;
       let reads = 0;
       harness.edgeClient.pluginConfigs.listByProxy = async (targetProxyId) => {
