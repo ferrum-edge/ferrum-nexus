@@ -15,6 +15,13 @@ All notable changes to Ferrum Nexus are documented here. The format follows
   `NEXUS_OIDC_PROVIDERS` override) does not keep its session. A pure login
   policy switch to `local_only` keeps issuer-scoped revocation.
 
+### Changed
+
+- Dependabot bumps `vitest` and every `@vitest/*` package (such as
+  `@vitest/coverage-v8`, which pins `vitest` as an exact peer) together in one
+  `vitest` group PR, majors included. Separate PRs left each lockfile
+  unresolvable until both were bumped by hand.
+
 ## [0.6.0] - 2026-11-21
 
 Paired with Ferrum Edge `v0.9.20`
