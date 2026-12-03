@@ -2466,9 +2466,11 @@ Errors:
     role (`rate_limit` or `cors`) lacks a live, enabled, associated recorded
     plugin config (`details.api_id`, `details.plugin_names`, and
     `details.plugin_config_ids` when same-name configs exist on the proxy);
-    whenever required gating has drifted, conversion instead transitions the
-    API to `repair_required` with a plain `409 CONFLICT` (no `details`) and
-    emits an `api.gateway_repair_required` audit alert;
+    when required gating has drifted, first-class ownership preflight yields so
+    that — once other request preconditions (such as palette writability and
+    `confirm_access_disruption`) pass — conversion detects the drift, marks the
+    API `repair_required` with a plain `409 CONFLICT` (no `details`), and emits
+    an `api.gateway_repair_required` audit alert;
   - the proxy changed while the request waited for the lease (reload and
     retry).
 - `502 EDGE_ERROR`.
