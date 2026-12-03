@@ -2459,11 +2459,16 @@ Errors:
     and a conflicting unrecorded config exists on the proxy (any auth plugin
     flavor for `auth`, or a same-name config for `access_control` / `cors`;
     `details.plugin_names`, `details.plugin_config_ids`);
-  - a `spec_enforcement` conversion when any active first-class role lacks a
-    live, enabled, associated recorded plugin config, or when an unrecorded
-    `auth` (any auth flavor), `access_control` or `cors` config exists on the
-    proxy with no recorded ownership row (`details.plugin_names`, and
-    `details.plugin_config_ids` when same-name configs exist on the proxy);
+  - a `spec_enforcement` conversion when an unrecorded `auth` (any auth
+    flavor), `access_control`, or `cors` config exists on the proxy with no
+    recorded ownership row, or when required gating (`auth` and, if
+    `requestable`, `access_control`) is healthy while an active optional role
+    (`rate_limit` or `cors`) lacks a live, enabled, associated recorded plugin
+    config (`details.plugin_names`, and `details.plugin_config_ids` when
+    same-name configs exist on the proxy); when recorded `auth` or required
+    `access_control` has drifted, conversion instead transitions the API to
+    `repair_required` with a plain `409 CONFLICT` (no plugin details) and emits
+    an `api.gateway_repair_required` audit alert;
   - the proxy changed while the request waited for the lease (reload and
     retry).
 - `502 EDGE_ERROR`.

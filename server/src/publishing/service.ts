@@ -1450,6 +1450,19 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
     owned: FirstClassOwnership,
   ): void {
     const running = new Set(associatedIds(proxy));
+    const requiredGatingLive = (
+      ['auth', ...(api.requestable ? (['access_control'] as const) : [])] as const
+    ).every((role) => {
+      const plugin = owned.live[role];
+      return (
+        plugin !== undefined &&
+        plugin.enabled &&
+        running.has(plugin.id) &&
+        plugin.proxy_id === proxy.id &&
+        plugin.trigger == null
+      );
+    });
+    if (!requiredGatingLive) return;
     const activeRoles: ApiGatewayPluginRole[] = [
       ...(api.rate_limit !== null ? (['rate_limit'] as const) : []),
       ...(api.cors !== null ? (['cors'] as const) : []),

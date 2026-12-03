@@ -760,6 +760,34 @@ describe('first-class plugin ownership', () => {
         target_id: second.id,
       });
       assert.ok(aclAudits.total >= 1, 'recorded ACL drift emits api.gateway_repair_required');
+
+      // 3. Simultaneous required ACL drift and optional rate_limit drift must
+      // not let the optional preflight suppress repair_required or its alert.
+      const third = await publish({
+        requestable: true,
+        rate_limit: { limit: 100, window_seconds: 60 },
+      });
+      const thirdRecord = await recordOf(third.id);
+      assert.ok(thirdRecord.access_control);
+      assert.ok(thirdRecord.rate_limit);
+      const thirdAcl = stored(thirdRecord.access_control);
+      const thirdLimiter = stored(thirdRecord.rate_limit);
+      assert.ok(thirdAcl);
+      assert.ok(thirdLimiter);
+      thirdAcl.enabled = false;
+      thirdLimiter.enabled = false;
+
+      const failedBoth = await patch(third.id, { spec_enforcement: 'routes' });
+      assert.equal(failedBoth.statusCode, 409, failedBoth.body);
+      assert.equal((await harness.store.apis.findById(third.id))?.gateway_state, 'repair_required');
+      const bothAudits = await harness.store.auditLogs.list({
+        action: 'api.gateway_repair_required',
+        target_id: third.id,
+      });
+      assert.ok(
+        bothAudits.total >= 1,
+        'combined ACL + limiter drift still emits api.gateway_repair_required',
+      );
     });
 
     it('keeps a retained conversion recoverable after a catalog-only PATCH with missing ownership rows', async () => {
