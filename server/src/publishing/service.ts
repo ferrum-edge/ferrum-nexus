@@ -3690,8 +3690,8 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
         if (ambiguousTouched.length > 0) {
           const names = ambiguousTouched.map((role) => firstClassPluginName(api, role));
           throw conflict(
-            'This API has no recorded gateway plugin ownership and its proxy carries more ' +
-              `than one configuration the portal could have created for ${names.join(', ')}; ` +
+            `This API has no recorded gateway plugin ownership for ${names.join(', ')} and its ` +
+              'proxy carries more than one configuration the portal could have created; ' +
               'ask the gateway operator to remove the duplicate, then retry',
             { api_id: api.id, plugin_names: names },
           );
@@ -3704,12 +3704,12 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
         if (unrecognisedAuth !== undefined) {
           const credentialType = CREDENTIAL_TYPE_FOR_PLUGIN[api.auth_plugin];
           throw conflict(
-            'This API has no recorded gateway plugin ownership and its proxy carries a ' +
-              `${api.auth_plugin} configuration with settings the portal never writes, so the ` +
-              'portal cannot tell whether it is its own. Changing the authentication plugin ' +
-              `would leave it attached, still accepting ${credentialType} credentials for this ` +
-              'API; ask the gateway operator to remove it or reset it to the default ' +
-              'configuration, then retry',
+            `This API has no recorded gateway plugin ownership for ${api.auth_plugin} and its ` +
+              `proxy carries a ${api.auth_plugin} configuration with settings the portal never ` +
+              'writes, so the portal cannot tell whether it is its own. Changing the ' +
+              `authentication plugin would leave it attached, still accepting ${credentialType} ` +
+              'credentials for this API; ask the gateway operator to remove it or reset it to ' +
+              'the default configuration, then retry',
             {
               api_id: api.id,
               plugin_names: [api.auth_plugin],
@@ -3729,10 +3729,11 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
           const names = unrecognisedTouched.map((role) => firstClassPluginName(api, role));
           const configIds = unrecognisedTouched.flatMap((role) => owned.unrecognised[role] ?? []);
           throw conflict(
-            'This API has no recorded gateway plugin ownership and its proxy carries a ' +
-              `${names.join(', ')} configuration that does not match the settings the portal ` +
-              'shows, so the portal cannot tell whether it is its own; ask the gateway operator ' +
-              "to remove it or bring it back in line with the API's settings, then retry",
+            `This API has no recorded gateway plugin ownership for ${names.join(', ')} and its ` +
+              `proxy carries a ${names.join(', ')} configuration that does not match the ` +
+              'settings the portal shows, so the portal cannot tell whether it is its own; ask ' +
+              "the gateway operator to remove it or bring it back in line with the API's " +
+              'settings, then retry',
             { api_id: api.id, plugin_names: names, plugin_config_ids: configIds },
           );
         }

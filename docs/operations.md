@@ -1386,10 +1386,11 @@ sqlite3 -readonly /var/lib/ferrum-nexus/nexus.sqlite 'SELECT * FROM schema_migra
 **Incompatible SQL ledger (missing 1.0 columns):**
 
 ```text
-This PostgreSQL database's schema_migrations table lacks the required 1.0
-ledger columns (checksum, state), so it cannot be opened or upgraded in place.
-Its schema and data were not changed. Back up anything you need, then start
-this version against a new, empty database (or drop and recreate this one).
+This PostgreSQL database's schema_migrations table does not have the required
+1.0 ledger columns (id, applied_at, checksum, state), so it cannot be opened or
+upgraded in place. Its schema and data were not changed. Back up anything you
+need, then start this version against a new, empty database (or drop and
+recreate this one).
 ```
 
 This happens when opening a pre-1.0 SQL database (such as a `v0.6.0` two-column
@@ -2002,12 +2003,15 @@ rotated in that window ([§12](#12-the-credential-mirror)).
   into a later release after running that release's migrate command against the
   restored database, as for any upgrade (the later release's server refuses to
   start until you do; see [schema and upgrades](#schema-and-upgrades)). A
-  `v0.6.0` (or earlier) SQL backup restores an incompatible ledger that this
-  build refuses: restore it into the original paired release first, then use
-  the fresh-database cutover in
-  [Upgrading to Edge v0.9.21](#upgrading-to-edge-v0921) to move forward. Never
-  restore into an older release: it refuses a database a newer release
-  upgraded.
+  `v0.6.0` SQL backup restores an incompatible ledger that this build refuses:
+  restore it into `v0.6.0` on Edge `v0.9.20` first, then use the fresh-database
+  cutover in [Upgrading to Edge v0.9.21](#upgrading-to-edge-v0921) to move
+  forward. A backup from `v0.5.2` or earlier must be restored into its original
+  paired release first, moved to `v0.6.0` on Edge `v0.9.20` using the
+  [`v0.6.0` runbook](https://github.com/ferrum-edge/ferrum-nexus/blob/v0.6.0/docs/operations.md#moving-to-a-new-release)
+  (including its Edge preflight checks), and only then cut over with
+  [Upgrading to Edge v0.9.21](#upgrading-to-edge-v0921). Never restore into an
+  older release: it refuses a database a newer release upgraded.
 - **Ferrum Edge:** restore into the Edge release that wrote it, or one Edge
   documents as compatible. Nexus is validated against the release pinned in
   [`release/compatibility.env`](../release/compatibility.env).
@@ -2038,11 +2042,16 @@ It is the only way to keep issued credentials working.
    release instead, first run that release's migrate command against the
    restored database with every instance still stopped
    ([upgrading Nexus](#upgrading-nexus), step 5); its server refuses to start
-   until you have. For a `v0.6.0` (or earlier) SQL backup, restore into the
-   original paired release first and move forward using the fresh-database
-   cutover in [Upgrading to Edge v0.9.21](#upgrading-to-edge-v0921). Never
-   start Nexus against the target database before the restore has finished: on
-   an empty database it would create a new schema.
+   until you have. For a `v0.6.0` SQL backup, restore into `v0.6.0` on Edge
+   `v0.9.20` first and move forward via
+   [Upgrading to Edge v0.9.21](#upgrading-to-edge-v0921). For a `v0.5.2` or
+   earlier backup, restore into its original paired release first, move to
+   `v0.6.0` on Edge `v0.9.20` following the
+   [`v0.6.0` runbook](https://github.com/ferrum-edge/ferrum-nexus/blob/v0.6.0/docs/operations.md#moving-to-a-new-release)
+   (including its Edge preflight checks), and then follow
+   [Upgrading to Edge v0.9.21](#upgrading-to-edge-v0921). Never start Nexus
+   against the target database before the restore has finished: on an empty
+   database it would create a new schema.
 5. [Verify](#verifying-a-restore) before reopening the portal.
 
 **Without an Edge backup**, credentials cannot be recovered: Nexus stores only a

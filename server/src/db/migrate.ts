@@ -351,18 +351,23 @@ function quote(ids: readonly string[]): string {
 }
 
 /**
- * The refusal for a SQL database whose `schema_migrations` table lacks the
- * required 1.0 ledger columns (`checksum` and `state`), such as a pre-1.0 SQL
- * database. Nothing is written before this check runs.
+ * The refusal for a SQL database whose `schema_migrations` table does not have
+ * the required 1.0 ledger columns (`id`, `applied_at`, `checksum`, `state`),
+ * such as a pre-1.0 SQL database. Nothing is written before this check runs.
  */
 export function incompatibleLedgerError(backend: string): NexusError {
   return new NexusError(
     'INTERNAL',
-    `This ${backend} database's ${SCHEMA_LEDGER_TABLE} table lacks the required 1.0 ledger ` +
-      `columns (checksum, state), so it cannot be opened or upgraded in place. Its schema and ` +
-      `data were not changed. Back up anything you need, then start this version against a new, ` +
-      `empty database (or drop and recreate this one). See ${SCHEMA_POLICY_DOC}.`,
-    { backend, table: SCHEMA_LEDGER_TABLE, missingColumns: ['checksum', 'state'] },
+    `This ${backend} database's ${SCHEMA_LEDGER_TABLE} table does not have the required 1.0 ` +
+      `ledger columns (id, applied_at, checksum, state), so it cannot be opened or upgraded in ` +
+      `place. Its schema and data were not changed. Back up anything you need, then start this ` +
+      `version against a new, empty database (or drop and recreate this one). See ` +
+      `${SCHEMA_POLICY_DOC}.`,
+    {
+      backend,
+      table: SCHEMA_LEDGER_TABLE,
+      requiredColumns: ['id', 'applied_at', 'checksum', 'state'],
+    },
   );
 }
 

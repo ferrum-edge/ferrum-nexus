@@ -33,7 +33,7 @@ import {
 import { BASE_SCHEMA_ID, loadBaseSchema, SCHEMA_LEDGER_TABLE, type BaseSchema } from './schema.js';
 
 const MISSING_BASELINE = /does not record the expected baseline/;
-const INCOMPATIBLE_LEDGER = /lacks the required 1\.0 ledger columns/;
+const INCOMPATIBLE_LEDGER = /does not have the required 1\.0 ledger columns/;
 const RECREATE = /new, empty database/;
 const NEWER = /a newer release upgraded it\. Downgrades are not supported/;
 const MISMATCH = /A released migration never changes/;
@@ -248,7 +248,7 @@ describe('ensureSchema', () => {
             assert.deepEqual(error.details, {
               backend: 'SQLite',
               table: SCHEMA_LEDGER_TABLE,
-              missingColumns: ['checksum', 'state'],
+              requiredColumns: ['id', 'applied_at', 'checksum', 'state'],
             });
             return true;
           },
