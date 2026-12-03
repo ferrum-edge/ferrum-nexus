@@ -1364,6 +1364,45 @@ describe('first-class plugin ownership', () => {
       assert.match(nothingToRestore.json<ApiErrorBody>().error.message, /nothing to restore/i);
     });
 
+    it('preserves repair_required and emits a repair alert when auth drifts immediately after snapshot capture', async () => {
+      const { id, proxyId } = await publish({ auth_plugin: 'jwt_auth' });
+      const authId = (await recordOf(id)).auth;
+      assert.ok(authId);
+      const authConfig = stored(authId);
+      assert.ok(authConfig);
+
+      // Snapshot captures a healthy deployment, then auth drifts before
+      // deploymentMatches reads the live plugin configs. Both full match and
+      // required-policy classification must use that newer observation.
+      const snapshot = harness.edgeClient.deployments.snapshot;
+      let mutatedAfterSnapshot = false;
+      harness.edgeClient.deployments.snapshot = async (...args) => {
+        const result = await snapshot(...args);
+        if (!mutatedAfterSnapshot) {
+          mutatedAfterSnapshot = true;
+          authConfig.enabled = false;
+        }
+        return result;
+      };
+
+      try {
+        const refused = await patch(id, { spec_enforcement: 'routes' });
+        assert.equal(refused.statusCode, 409, refused.body);
+      } finally {
+        harness.edgeClient.deployments.snapshot = snapshot;
+      }
+
+      const after = await harness.store.apis.findById(id);
+      assert.equal(after?.gateway_state, 'repair_required');
+      assert.equal(after?.ferrum_proxy_id, proxyId);
+      assert.ok(await harness.store.settings.get(`gateway_recovery:nexus:${id}`));
+      const repairAudits = (await harness.auditRows('api.gateway_repair_required')).filter(
+        (row) => row.target_id === id,
+      );
+      assert.equal(repairAudits.length, 1);
+      assert.equal(repairAudits[0]?.details.phase, 'conversion');
+    });
+
     it('refuses conversion + CORS enable when an operator attaches CORS before conversion reads', async () => {
       const { id, proxyId } = await publish();
       const existingRecord = await recordOf(id);

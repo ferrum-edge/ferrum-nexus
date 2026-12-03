@@ -2423,6 +2423,34 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
     return { proxy, plugins, spec: specs[0] ?? null };
   }
 
+  async function requiredFirstClassRolesUnchanged(
+    api: ApiRecord,
+    beforePlugins: EdgePluginConfig[],
+    observedPlugins: EdgePluginConfig[],
+  ): Promise<boolean> {
+    const beforeOwned = await firstClassOwnership(api, beforePlugins);
+    const observedOwned = await firstClassOwnership(api, observedPlugins);
+    const priorAuth = beforeOwned.live.auth;
+    const currentAuth = observedOwned.live.auth;
+    if (
+      !priorAuth ||
+      !currentAuth ||
+      effectiveHideCredentials(api.auth_plugin, currentAuth.config) !==
+        effectiveHideCredentials(api.auth_plugin, priorAuth.config)
+    ) {
+      return false;
+    }
+    for (const role of ['access_control', 'cors'] as const) {
+      const prior = beforeOwned.live[role];
+      const current = observedOwned.live[role];
+      if (!prior && !current) continue;
+      if (!prior || !current || !isDeepStrictEqual(current.config ?? null, prior.config ?? null)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   /**
    * Whether an authoritative deployment snapshot still matches the full policy
    * checks of {@link deploymentMatches} (routing, auth, access control, CORS,
@@ -2443,25 +2471,8 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
     if (!isDeploymentSnapshot(original)) return false;
     const target = snapshotLiveTarget(original, proxyId);
     if (!target) return false;
-    const beforeOwned = await firstClassOwnership(api, beforePlugins);
-    const snapshotOwned = await firstClassOwnership(api, target.plugins);
-    const priorAuth = beforeOwned.live.auth;
-    const currentAuth = snapshotOwned.live.auth;
-    if (
-      !priorAuth ||
-      !currentAuth ||
-      effectiveHideCredentials(api.auth_plugin, currentAuth.config) !==
-        effectiveHideCredentials(api.auth_plugin, priorAuth.config)
-    ) {
+    if (!(await requiredFirstClassRolesUnchanged(api, beforePlugins, target.plugins))) {
       return false;
-    }
-    for (const role of ['access_control', 'cors'] as const) {
-      const prior = beforeOwned.live[role];
-      const current = snapshotOwned.live[role];
-      if (!prior && !current) continue;
-      if (!prior || !current || !isDeepStrictEqual(current.config ?? null, prior.config ?? null)) {
-        return false;
-      }
     }
     let spec: { id: string; proxy_id?: string | null } | null = null;
     let document: Record<string, unknown> | null = null;
@@ -7273,20 +7284,27 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
         }
         throw snapshotDrift;
       }
-      if (!(await deploymentMatches(api, originalSpec, before))) {
-        // When only optional quota (`rate_limit`) drifted while all required
-        // policies remain intact before any teardown ran, clear the unused
-        // journal and restore `deployed` so the provider can repair the quota
-        // via ordinary `PATCH` instead of stranding the API in `repair_required`.
+      const livePlugins = await binder.listByProxy(before.id);
+      const liveSpec = await edge.apiSpecs.findByProxy(before.id);
+      const liveDocument =
+        api.spec_enforcement === 'routes' && liveSpec
+          ? await edge.apiSpecs.documentByProxy(before.id)
+          : null;
+      const liveObservation = { plugins: livePlugins, spec: liveSpec, document: liveDocument };
+      const expectedListenPath = listenPathFor(namespace, api.slug);
+      if (
+        !(await deploymentMatches(api, originalSpec, before, expectedListenPath, liveObservation))
+      ) {
+        // Classify full match and required-policy match from the exact same
+        // Edge observation: only unwind when optional quota (`rate_limit`) is
+        // the sole mismatch while every required policy remains intact.
         if (
           !recovery.mutations?.length &&
-          (await snapshotRequiredPoliciesIntact(
-            api,
-            originalSpec,
-            originalAuthority,
-            proxyId,
-            beforePlugins,
-          ))
+          (await requiredFirstClassRolesUnchanged(api, beforePlugins, livePlugins)) &&
+          (await deploymentMatches(api, originalSpec, before, expectedListenPath, {
+            ...liveObservation,
+            ignoreRateLimit: true,
+          }))
         ) {
           await store.transaction(
             async (tx) => {
