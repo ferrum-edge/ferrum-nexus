@@ -493,7 +493,7 @@ describe('first-class plugin ownership', () => {
       assert.deepEqual(stored(String(portalSnapshot.id)), portalSnapshot);
     });
 
-    it('refuses enforcement conversion when only the active rate_limit ownership row is missing', async () => {
+    it('refuses enforcement conversion when an active rate_limit has no live recorded config', async () => {
       const { id, proxyId } = await publish({ rate_limit: { limit: 100, window_seconds: 60 } });
       const limiter = configsNamed(proxyId, 'rate_limiting')[0];
       assert.ok(limiter);
@@ -504,28 +504,54 @@ describe('first-class plugin ownership', () => {
       assert.equal('rate_limit' in (await recordOf(id)), false);
       assert.ok((await recordOf(id)).auth, 'auth ownership row stays recorded');
 
-      const createsBefore = harness.edge.callsTo('POST', '/plugins/config').length;
-      const deletesBefore = harness.edge.callsTo('DELETE', '/plugins/config').length;
+      const assertRefusedCleanly = async (expectedIds?: string[]) => {
+        const createsBefore = harness.edge.callsTo('POST', '/plugins/config').length;
+        const deletesBefore = harness.edge.callsTo('DELETE', '/plugins/config').length;
+        const refused = await patch(id, { spec_enforcement: 'routes' });
+        assert.equal(refused.statusCode, 409, refused.body);
+        assert.equal(refused.json<ApiErrorBody>().error.code, 'CONFLICT');
+        const details = refusalDetails(refused.body);
+        assert.deepEqual(details.plugin_names, ['rate_limiting']);
+        if (expectedIds) {
+          assert.deepEqual(details.plugin_config_ids, expectedIds);
+        } else {
+          assert.equal('plugin_config_ids' in details, false);
+        }
+        const api = await harness.store.apis.findById(id);
+        assert.equal(api?.gateway_state, 'deployed', 'healthy deployment stays deployed');
+        assert.equal(api?.spec_enforcement, 'docs_only');
+        assert.equal(api?.ferrum_proxy_id, proxyId);
+        assert.equal(
+          await harness.store.settings.get(`gateway_recovery:nexus:${id}`),
+          null,
+          'no recovery journal is written',
+        );
+        assert.equal(harness.edge.callsTo('POST', '/plugins/config').length, createsBefore);
+        assert.equal(harness.edge.callsTo('DELETE', '/plugins/config').length, deletesBefore);
+      };
 
-      const refused = await patch(id, { spec_enforcement: 'routes' });
-      assert.equal(refused.statusCode, 409, refused.body);
-      assert.equal(refused.json<ApiErrorBody>().error.code, 'CONFLICT');
-      const details = refusalDetails(refused.body);
-      assert.deepEqual(details.plugin_names, ['rate_limiting']);
-      assert.deepEqual(details.plugin_config_ids, [String(limiterSnapshot.id)]);
-
-      const api = await harness.store.apis.findById(id);
-      assert.equal(api?.gateway_state, 'deployed', 'healthy deployment stays deployed');
-      assert.equal(api?.spec_enforcement, 'docs_only');
-      assert.equal(api?.ferrum_proxy_id, proxyId);
-      assert.equal(
-        await harness.store.settings.get(`gateway_recovery:nexus:${id}`),
-        null,
-        'no recovery journal is written',
-      );
-      assert.equal(harness.edge.callsTo('POST', '/plugins/config').length, createsBefore);
-      assert.equal(harness.edge.callsTo('DELETE', '/plugins/config').length, deletesBefore);
+      // 1. Immediate conversion with the row absent.
+      await assertRefusedCleanly([String(limiterSnapshot.id)]);
       assert.deepEqual(stored(String(limiterSnapshot.id)), limiterSnapshot);
+
+      // 2. After a metadata-only PATCH settles `rate_limit: null`.
+      const metadata = await patch(id, { description: 'Only updating the description' });
+      assert.equal(metadata.statusCode, 200, metadata.body);
+      assert.equal((await recordOf(id)).rate_limit, null);
+      await assertRefusedCleanly([String(limiterSnapshot.id)]);
+      assert.deepEqual(stored(String(limiterSnapshot.id)), limiterSnapshot);
+
+      // 3. After removing the unrecorded limiter from Edge.
+      removeByHand(proxyId, String(limiterSnapshot.id));
+      await assertRefusedCleanly();
+
+      // Re-applying the quota creates a live recorded limiter, unblocking conversion.
+      const reapplied = await patch(id, { rate_limit: { limit: 101, window_seconds: 60 } });
+      assert.equal(reapplied.statusCode, 200, reapplied.body);
+      assert.ok((await recordOf(id)).rate_limit);
+      const converted = await patch(id, { spec_enforcement: 'routes' });
+      assert.equal(converted.statusCode, 200, converted.body);
+      assert.equal((await harness.store.apis.findById(id))?.spec_enforcement, 'routes');
     });
 
     it('refuses a CORS change beside any unrecorded CORS policy, even a matching one', async () => {

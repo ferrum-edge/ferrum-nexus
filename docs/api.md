@@ -2455,9 +2455,9 @@ Errors:
 - `409 CONFLICT` —
   - a gateway field on an API with no deployment (`details.fields`);
   - a change to `auth_plugin`, `requestable`, `cors` or `spec_enforcement` on an
-    API with no recorded plugin ownership for an affected role, whose proxy
-    carries existing configs of that plugin (`details.plugin_names`,
-    `details.plugin_config_ids`);
+    API with no live recorded plugin ownership for an affected role
+    (`details.plugin_names`, and `details.plugin_config_ids` when same-name
+    configs exist on the proxy);
   - the proxy changed while the request waited for the lease (reload and
     retry).
 - `502 EDGE_ERROR`.
