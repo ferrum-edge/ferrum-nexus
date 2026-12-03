@@ -782,6 +782,59 @@ describe('first-class plugin ownership', () => {
         await patch(eighth.id, { spec_enforcement: 'routes' }),
         'disabled recorded ACL + unrecorded auth',
       );
+
+      // 9. Disabled auth config with a missing auth ownership row still reports
+      // the ungated proxy via repair_required and alert rather than masking it
+      // behind an ownership conflict.
+      const ninth = await publish();
+      const ninthAuthId = (await recordOf(ninth.id)).auth;
+      assert.ok(ninthAuthId);
+      const ninthAuth = stored(ninthAuthId);
+      assert.ok(ninthAuth);
+      ninthAuth.enabled = false;
+      await forgetRecord(ninth.id);
+      await assertPlainRepairConflict(
+        ninth.id,
+        await patch(ninth.id, { spec_enforcement: 'routes' }),
+        'disabled unrecorded auth',
+      );
+    });
+
+    it('preserves access-disruption confirmation precedence when conversion sees a missing proxy', async () => {
+      const { id, proxyId } = await publish({ requestable: true });
+      const consumer = await harness.registerUser({
+        email: 'ownership-missing-proxy-consumer@example.test',
+        role: 'client',
+      });
+      const requested = await harness.authed(consumer, {
+        method: 'POST',
+        url: '/api/access-requests',
+        payload: { api_id: id, justification: 'Need access before swap' },
+      });
+      assert.equal(requested.statusCode, 201, requested.body);
+      const requestId = requested.json<{ access_request: { id: string } }>().access_request.id;
+      const approved = await harness.authed(provider, {
+        method: 'POST',
+        url: `/api/access-requests/${requestId}/approve`,
+      });
+      assert.equal(approved.statusCode, 200, approved.body);
+      const issued = await harness.authed(consumer, {
+        method: 'POST',
+        url: '/api/credentials',
+        payload: { credential_type: 'keyauth' },
+      });
+      assert.equal(issued.statusCode, 201, issued.body);
+
+      harness.edge.proxies.delete(`nexus/${proxyId}`);
+      const response = await patch(id, {
+        spec_enforcement: 'routes',
+        auth_plugin: 'jwt_auth',
+      });
+      assert.equal(response.statusCode, 409, response.body);
+      assert.equal(
+        response.json<ApiErrorBody>().error.code,
+        'ACCESS_DISRUPTION_CONFIRMATION_REQUIRED',
+      );
     });
 
     it('keeps a retained conversion recoverable after a catalog-only PATCH with missing ownership rows', async () => {

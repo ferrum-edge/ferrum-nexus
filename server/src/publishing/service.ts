@@ -1359,50 +1359,51 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
 
   /**
    * Whether required gating (`auth` or `access_control`) has drifted on `proxy`
-   * relative to `deploymentMatches` for any role not merely missing its
-   * ownership row beside a live config. When true during a `spec_enforcement`
-   * conversion, preflight yields to `convertEnforcementLocked` so known gating
-   * drift always transitions the API to `repair_required` with an operator
-   * alert, even if another role lacks an ownership row or an optional plugin
-   * also drifted.
+   * relative to `deploymentMatches` — including when an ownership row is absent
+   * and no live, enabled, associated, untriggered matching config enforces that
+   * required role on `proxy`. When true during a `spec_enforcement` conversion,
+   * preflight yields to `convertEnforcementLocked` so gating drift always
+   * transitions the API to `repair_required` with an operator alert.
    */
   function requiredGatingDrifted(
     api: ApiRecord,
     proxy: EdgeProxy,
+    plugins: EdgePluginConfig[],
     owned: FirstClassOwnership,
   ): boolean {
     const running = new Set(associatedIds(proxy));
+    const authHealthy = (plugin: EdgePluginConfig | undefined): boolean =>
+      plugin !== undefined &&
+      plugin.plugin_name === api.auth_plugin &&
+      plugin.enabled &&
+      running.has(plugin.id) &&
+      plugin.proxy_id === proxy.id &&
+      plugin.trigger == null;
     if (owned.unrecorded.auth === undefined) {
-      const auth = owned.live.auth;
-      if (
-        !auth ||
-        !auth.enabled ||
-        !running.has(auth.id) ||
-        auth.proxy_id !== proxy.id ||
-        auth.trigger != null
-      ) {
-        return true;
-      }
+      if (!authHealthy(owned.live.auth)) return true;
+    } else if (!plugins.some((plugin) => authHealthy(plugin))) {
+      return true;
     }
+
+    const aclHealthy = (plugin: EdgePluginConfig | undefined): boolean =>
+      plugin !== undefined &&
+      plugin.plugin_name === ACCESS_CONTROL_PLUGIN &&
+      plugin.enabled &&
+      running.has(plugin.id) &&
+      plugin.proxy_id === proxy.id &&
+      plugin.trigger == null &&
+      Object.entries(accessControlConfig(api.id)).every(([field, value]) =>
+        isDeepStrictEqual((plugin.config as Record<string, unknown> | null)?.[field], value),
+      );
     if (owned.unrecorded.access_control === undefined) {
       const acl = owned.live.access_control;
       if (!api.requestable) {
         if (acl && acl.enabled && running.has(acl.id)) return true;
-      } else {
-        if (
-          !acl ||
-          !acl.enabled ||
-          !running.has(acl.id) ||
-          acl.proxy_id !== proxy.id ||
-          acl.trigger != null
-        ) {
-          return true;
-        }
-        const aclMatches = Object.entries(accessControlConfig(api.id)).every(([field, value]) =>
-          isDeepStrictEqual((acl.config as Record<string, unknown> | null)?.[field], value),
-        );
-        if (!aclMatches) return true;
+      } else if (!aclHealthy(acl)) {
+        return true;
       }
+    } else if (api.requestable && !plugins.some((plugin) => aclHealthy(plugin))) {
+      return true;
     }
     return false;
   }
@@ -3784,9 +3785,20 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
         let skipConversionOwnershipPreflight = false;
         if (enforcementMoved && proxyId) {
           const liveProxy = await edge.proxies.get(proxyId);
-          if (!liveProxy) throw notFound('Proxy', proxyId);
-          conversionProxy = liveProxy;
-          skipConversionOwnershipPreflight = requiredGatingDrifted(api, liveProxy, owned);
+          if (liveProxy) {
+            conversionProxy = liveProxy;
+            skipConversionOwnershipPreflight = requiredGatingDrifted(
+              api,
+              liveProxy,
+              plugins,
+              owned,
+            );
+          } else {
+            // Proxy is gone: defer missing-proxy handling to
+            // `convertEnforcementLocked` so earlier PATCH preconditions (such
+            // as `confirm_access_disruption`) keep their original precedence.
+            skipConversionOwnershipPreflight = true;
+          }
         }
         // When required gating has drifted during a conversion, yield to
         // `convertEnforcementLocked` so the known gating drift always
@@ -6848,7 +6860,7 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
     const originalSpec = await store.apiSpecs.findCurrentByApi(api.id);
     if (!originalSpec) throw conflict('This API has no stored specification revision to recover');
     const beforeOwned = await firstClassOwnership(api, beforePlugins);
-    if (!requiredGatingDrifted(api, before, beforeOwned)) {
+    if (!requiredGatingDrifted(api, before, beforePlugins, beforeOwned)) {
       await assertNoUnrecordedFirstClassConflicts(
         api,
         beforePlugins,
