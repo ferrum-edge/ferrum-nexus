@@ -2253,11 +2253,19 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
     });
   }
 
+  const RUST_WHITESPACE_EDGES = /^\p{White_Space}+|\p{White_Space}+$/gu;
+  const ASCII_HEADER_NAME = /^[A-Za-z0-9-]+$/;
+
+  /** Match Rust's `str::trim()` (`White_Space=Yes`: trims U+0085, keeps U+FEFF). */
+  function rustTrim(value: string): string {
+    return value.replace(RUST_WHITESPACE_EDGES, '');
+  }
+
   function normalizeHeaderLocation(raw: unknown): string | null {
-    if (typeof raw !== 'string' || raw.length === 0 || raw.trim() !== raw) return null;
+    if (typeof raw !== 'string' || raw.length === 0 || rustTrim(raw) !== raw) return null;
     if (!raw.startsWith('header:')) return null;
     const name = raw.slice('header:'.length);
-    if (name.length === 0) return null;
+    if (!ASCII_HEADER_NAME.test(name)) return null;
     return `header:${name.toLowerCase()}`;
   }
 
@@ -2323,7 +2331,7 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
         if (
           cfg.consumer_claim_field !== undefined &&
           (typeof cfg.consumer_claim_field !== 'string' ||
-            cfg.consumer_claim_field.trim() !== 'sub')
+            rustTrim(cfg.consumer_claim_field) !== 'sub')
         ) {
           return false;
         }
@@ -2350,6 +2358,72 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
   }
 
   /**
+   * Extract a live proxy's deployment target from `original` for policy health
+   * validation. Unlike {@link deploymentTarget} (which refuses shared
+   * `proxy_group` associations because Nexus cannot replay them on teardown),
+   * valid `proxy_group` associations in the same namespace are allowed here so
+   * a healthy deployment blocked only by an unreplayable `proxy_group` owner
+   * stays `deployed` (matching `restore-gateway`) rather than oscillating into
+   * `repair_required`.
+   */
+  function snapshotLiveTarget(
+    original: EdgeDeploymentSnapshot,
+    proxyId: string,
+  ): {
+    proxy: EdgeProxy;
+    plugins: EdgePluginConfig[];
+    spec: Record<string, unknown> | null;
+  } | null {
+    const proxies = original.proxies.filter((proxy) => proxy.id === proxyId);
+    const specs = original.api_specs.filter((spec) => spec.proxy_id === proxyId);
+    const proxy = proxies[0];
+    if (
+      proxies.length !== 1 ||
+      !proxy ||
+      specs.length > 1 ||
+      (specs[0]?.id ?? null) !== (proxy.api_spec_id ?? null) ||
+      proxy.namespace !== original.namespace ||
+      !Array.isArray(proxy.plugins) ||
+      proxy.plugins.some((association) =>
+        Object.keys(association).some((field) => field !== 'plugin_config_id'),
+      )
+    ) {
+      return null;
+    }
+    const plugins = original.plugin_configs.filter((plugin) => plugin.proxy_id === proxyId);
+    if (
+      plugins.some(
+        (plugin) =>
+          plugin.namespace !== original.namespace ||
+          plugin.scope !== 'proxy' ||
+          (plugin.api_spec_id != null && plugin.api_spec_id !== proxy.api_spec_id),
+      )
+    ) {
+      return null;
+    }
+    const groupConfigIds = new Set(
+      original.plugin_configs
+        .filter(
+          (plugin) =>
+            plugin.namespace === original.namespace &&
+            plugin.scope === 'proxy_group' &&
+            plugin.proxy_id == null,
+        )
+        .map((plugin) => plugin.id),
+    );
+    if (
+      proxy.plugins.some(
+        (association) =>
+          !plugins.some((plugin) => plugin.id === association.plugin_config_id) &&
+          !groupConfigIds.has(association.plugin_config_id),
+      )
+    ) {
+      return null;
+    }
+    return { proxy, plugins, spec: specs[0] ?? null };
+  }
+
+  /**
    * Whether an authoritative deployment snapshot still matches the full policy
    * checks of {@link deploymentMatches} (routing, auth, access control, CORS,
    * palette plugins, spec document, and route validator enforcement/matchers),
@@ -2367,12 +2441,8 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
     beforePlugins: EdgePluginConfig[],
   ): Promise<boolean> {
     if (!isDeploymentSnapshot(original)) return false;
-    let target: ReturnType<typeof deploymentTarget>;
-    try {
-      target = deploymentTarget(original, proxyId);
-    } catch {
-      return false;
-    }
+    const target = snapshotLiveTarget(original, proxyId);
+    if (!target) return false;
     const beforeOwned = await firstClassOwnership(api, beforePlugins);
     const snapshotOwned = await firstClassOwnership(api, target.plugins);
     const priorAuth = beforeOwned.live.auth;
@@ -2421,6 +2491,7 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
     original: EdgeDeploymentSnapshot,
     snapshotDrift: unknown,
     proxyConfirmedAbsent: boolean,
+    policiesIntact: boolean,
   ): unknown {
     if (proxyConfirmedAbsent) {
       return conflict(
@@ -2445,6 +2516,9 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
       } catch (cause) {
         detail = errorMessage(cause);
       }
+    }
+    if (policiesIntact) {
+      return conflict(detail, { api_id: api.id, proxy_id: proxyId });
     }
     return conflict(
       `${detail}; no conversion journal was retained, so reconcile the gateway deployment and run gateway restore`,
@@ -7147,6 +7221,7 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
             originalAuthority,
             snapshotDrift,
             proxyConfirmedAbsent,
+            policiesIntact,
           );
           const repairDetails = policiesIntact
             ? null
