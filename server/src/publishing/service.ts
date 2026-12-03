@@ -6672,9 +6672,6 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
     const beforePlugins = await binder.listByProxy(proxyId);
     const originalSpec = await store.apiSpecs.findCurrentByApi(api.id);
     if (!originalSpec) throw conflict('This API has no stored specification revision to recover');
-    if (!(await deploymentMatches(api, originalSpec, before))) {
-      throw conflict('The original gateway deployment does not match its catalog revision');
-    }
     const originalSpecDocument = await edge.apiSpecs.documentByProxy(proxyId);
     const recovery: ConversionRecovery = {
       apiId: api.id,

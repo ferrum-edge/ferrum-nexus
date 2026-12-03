@@ -2403,9 +2403,12 @@ is never rewritten or deleted: setting `rate_limit` beside an operator's
 limiter adds the portal's own (both apply), and `null` removes only the
 portal's.
 
-**Changing `auth_plugin`.** Edge runs one authentication plugin per proxy, so
-every credential of the outgoing flavour stops working on this API the moment
-the swap lands.
+**Changing `auth_plugin`.** Nexus manages one authentication plugin config per
+API, so swapping it stops every credential of the outgoing flavour from
+authenticating through the portal's config the moment the swap lands (unless
+an operator also attached a separate enabled config of the outgoing plugin on
+the same proxy, in which case Nexus reports it in
+`outgoing_auth_configs_remaining`).
 
 - While any grantee holds a live credential of the outgoing flavour, the change
   is refused with `409 ACCESS_DISRUPTION_CONFIRMATION_REQUIRED`. `details`
