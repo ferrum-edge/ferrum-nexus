@@ -362,10 +362,10 @@ interface SeededSnapshot {
 function sqlSeededQueries(dialect: SchemaDialect): Record<keyof SeededSnapshot, string> {
   const key = dialect === 'mysql' ? '`key`' : '"key"';
   return {
-    users: 'SELECT id, email, display_name, role, email_verified FROM users ORDER BY id',
-    apis: 'SELECT id, name, slug, owner_user_id, version FROM apis ORDER BY id',
-    grants: 'SELECT id, api_id, user_id, acl_group FROM grants ORDER BY id',
-    settings: `SELECT ${key} AS setting_key, value_json FROM app_settings ORDER BY ${key}`,
+    users: 'SELECT * FROM users ORDER BY id',
+    apis: 'SELECT * FROM apis ORDER BY id',
+    grants: 'SELECT * FROM grants ORDER BY id',
+    settings: `SELECT * FROM app_settings ORDER BY ${key}`,
   };
 }
 

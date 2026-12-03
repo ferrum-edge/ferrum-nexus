@@ -522,13 +522,10 @@ describe('Edge response contracts over HTTP sockets', () => {
     const { client, reply, requests } = await fixture(t);
     // Every page full and a total no scan reaches: the walk stops at its page
     // cap with configs unread, which must not be reported as the whole list.
-    // The configs belong to other proxies, as a gateway older than the
-    // `proxy_id` filter answers (it ignores the parameter); only proxy-1's
-    // config may come back.
     const page = Array.from({ length: 1000 }, (_, index) => ({
       ...plugin,
       id: `plugin-${index}`,
-      proxy_id: index === 0 ? 'proxy-1' : 'another-proxy',
+      proxy_id: 'proxy-1',
     }));
     // Each page echoes the offset it was asked for, as Edge does; the client
     // refuses a page that answers a different one.
@@ -553,15 +550,38 @@ describe('Edge response contracts over HTTP sockets', () => {
     // The same page closing out the total is a complete answer.
     total = 1000;
     const attached = await client.pluginConfigs.listByProxy('proxy-1');
-    assert.deepEqual(
-      attached.map((config) => config.id),
-      ['plugin-0'],
-    );
+    assert.equal(attached.length, 1000);
+    assert.equal(attached[0]?.id, 'plugin-0');
+    assert.equal(attached.at(-1)?.id, 'plugin-999');
+  });
+
+  it('refuses off-filter plugin-config rows when querying by proxy_id', async (t) => {
+    const { client, reply } = await fixture(t);
+    for (const offFilter of [
+      { ...plugin, id: 'plugin-other', proxy_id: 'another-proxy' },
+      { ...plugin, id: 'plugin-global', scope: 'global', proxy_id: null },
+    ]) {
+      reply.body = JSON.stringify({
+        data: [{ ...plugin, id: 'plugin-match', proxy_id: 'proxy-1' }, offFilter],
+        pagination: { offset: 0, limit: 1000, total: 2 },
+      });
+      await assert.rejects(
+        () => client.pluginConfigs.listByProxy('proxy-1'),
+        (error: unknown) => {
+          assert.ok(protocolFailure(error));
+          assert.equal(
+            (error as { details?: { reason?: string } }).details?.reason,
+            'page_mismatch',
+          );
+          return true;
+        },
+      );
+    }
   });
 
   it('pages one proxy’s configs through the gateway’s proxy_id filter', async (t) => {
     const { client, reply, requests } = await fixture(t);
-    // Edge v0.9.7 filters on `proxy_id` and totals the filtered set, so the
+    // Edge filters on `proxy_id` and totals the filtered set, so the
     // walk pages that set — 2,500 configs, three pages — not the namespace.
     const filtered = Array.from({ length: 2500 }, (_, index) => ({
       ...plugin,

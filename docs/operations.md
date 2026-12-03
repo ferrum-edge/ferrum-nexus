@@ -688,8 +688,10 @@ all four stores; no schema migration is needed.
   completion.
 - **Authority format.** Journals write `authorityFormat: 2`: every deployment
   snapshot they hold uses snapshot v2 and `deployment_snapshot.v2` tokens.
-  Journals carrying an older or unknown authority format are refused before any
-  request.
+  Unmarked legacy journals remain readable for inspection, while journals
+  carrying any other `authorityFormat` value are refused before any gateway
+  mutation (note that `restore-gateway` still checks Edge's egress policy
+  before reading the journal), and replay requires v2 snapshot authority.
 
 Replay and cleanup use only Edge's conditional deployment API with the journal's
 complete encrypted original snapshot and its strong `deployment-v1` token: no
@@ -2002,15 +2004,18 @@ rotated in that window ([§12](#12-the-credential-mirror)).
 ### Compatible versions
 
 - **Nexus:** restore into the Nexus release that wrote the backup. From the 1.0
-  baseline onward (and for a `v0.6.0` MongoDB backup), you may also restore
-  into a later release after running that release's migrate command against the
-  restored database, as for any upgrade (the later release's server refuses to
-  start until you do; see [schema and upgrades](#schema-and-upgrades)). A
-  `v0.6.0` SQL backup restores an incompatible ledger that this build refuses:
-  restore it into `v0.6.0` on Edge `v0.9.20` first, then use the fresh-database
-  cutover in [Upgrading to Edge v0.9.21](#upgrading-to-edge-v0921) to move
-  forward. A backup from `v0.5.2` or earlier must be restored into its original
-  paired release first, moved to `v0.6.0` on Edge `v0.9.20` using the
+  baseline onward, you may also restore into a later release after upgrading
+  Edge to its paired release and running the new Nexus release's migrate command
+  against the restored database, as for any upgrade (the later release's server
+  refuses to start until you do; see [schema and upgrades](#schema-and-upgrades)).
+  For a `v0.6.0` backup (on MongoDB or SQL), restore both halves into `v0.6.0`
+  on Edge `v0.9.20` first, then follow
+  [Upgrading to Edge v0.9.21](#upgrading-to-edge-v0921) so Edge's `v0.9.21`
+  preflight and upgrade run before this build opens the portal (a `v0.6.0`
+  MongoDB database remains readable in place once Edge is on `v0.9.21`, while a
+  `v0.6.0` SQL backup requires the fresh-database cutover in step 6). A backup
+  from `v0.5.2` or earlier must be restored into its original paired release
+  first, moved to `v0.6.0` on Edge `v0.9.20` using the
   [`v0.6.0` runbook](https://github.com/ferrum-edge/ferrum-nexus/blob/v0.6.0/docs/operations.md#moving-to-a-new-release)
   (including its Edge preflight checks), and only then cut over with
   [Upgrading to Edge v0.9.21](#upgrading-to-edge-v0921). Never restore into an
@@ -2041,15 +2046,17 @@ It is the only way to keep issued credentials working.
    `FERRUM_ADMIN_JWT_SECRET`, `FERRUM_ADMIN_JWT_ISSUER` and `FERRUM_NAMESPACE`,
    and `FERRUM_ADMIN_URL` pointing at the restored gateway. The startup
    schema check should find the schema current and do nothing. From the 1.0
-   baseline onward (or for a `v0.6.0` MongoDB backup), to restore into a later
-   release instead, first run that release's migrate command against the
-   restored database with every instance still stopped
-   ([upgrading Nexus](#upgrading-nexus), step 5); its server refuses to start
-   until you have. For a `v0.6.0` SQL backup, restore into `v0.6.0` on Edge
-   `v0.9.20` first and move forward via
-   [Upgrading to Edge v0.9.21](#upgrading-to-edge-v0921). For a `v0.5.2` or
-   earlier backup, restore into its original paired release first, move to
-   `v0.6.0` on Edge `v0.9.20` following the
+   baseline onward, to restore into a later release instead, upgrade Edge to
+   that release's paired version and run the new release's migrate command
+   against the restored database with every instance still stopped
+   ([upgrading Nexus](#upgrading-nexus), steps 4–5); its server refuses to start
+   until you have. For a `v0.6.0` backup (MongoDB or SQL), restore both halves
+   into `v0.6.0` on Edge `v0.9.20` first and move forward via
+   [Upgrading to Edge v0.9.21](#upgrading-to-edge-v0921) (so Edge runs its
+   `v0.9.21` preflight and upgrade before this build opens the portal, keeping
+   MongoDB in place or cutting SQL over to a fresh database in step 6). For a
+   `v0.5.2` or earlier backup, restore into its original paired release first,
+   move to `v0.6.0` on Edge `v0.9.20` following the
    [`v0.6.0` runbook](https://github.com/ferrum-edge/ferrum-nexus/blob/v0.6.0/docs/operations.md#moving-to-a-new-release)
    (including its Edge preflight checks), and then follow
    [Upgrading to Edge v0.9.21](#upgrading-to-edge-v0921). Never start Nexus

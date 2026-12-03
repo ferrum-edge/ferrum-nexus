@@ -1684,6 +1684,17 @@ export function createFerrumAdminClient(
           throw protocolError(statusCode, 'page_mismatch', method, path);
         }
       }
+      if (
+        path === '/plugins/config' &&
+        method === 'GET' &&
+        options.query?.proxy_id !== undefined &&
+        Array.isArray(parsed.data) &&
+        parsed.data.some(
+          (item: unknown) => !isRecord(item) || item.proxy_id !== options.query?.proxy_id,
+        )
+      ) {
+        throw protocolError(statusCode, 'page_mismatch', method, path);
+      }
       if (path === '/api-specs' && method === 'GET' && Array.isArray(parsed.items)) {
         if (
           parsed.offset !== (options.query?.offset ?? 0) ||
@@ -2647,12 +2658,7 @@ export function createFerrumAdminClient(
           EDGE_MAX_PAGE_SIZE,
           MAX_PLUGIN_CONFIG_SCAN_PAGES,
           (items) => {
-            // The gateway already filtered; the check only keeps a gateway
-            // older than the filter (which ignores the parameter and pages
-            // the whole namespace) from attributing another proxy's configs.
-            for (const config of items) {
-              if (config.proxy_id === proxyId) attached.push(config);
-            }
+            attached.push(...items);
             return true;
           },
           { proxy_id: proxyId },
