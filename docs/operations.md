@@ -838,33 +838,34 @@ changes for Nexus when moving from `v0.6.0` (Edge `v0.9.20`):
   unaffected; the optional fleet-read key reads only `GET /admin/metrics`.
 - **Credentialed wildcard CORS origins.** Edge refuses a `cors` config with
   `allow_credentials: true` and a `"*.suffix"` origin whose suffix is a single
-  label, a public suffix, or has a Public Suffix List rule beneath it. The
-  refreshed list (`psl` 2.1.255, from Edge `v0.9.21` onward) adds suffixes such
-  as `amba.host` and `grok.bot` to that set, so credentialed wildcards against
-  them (which `v0.9.20` accepted) are refused. Nexus stores an API's CORS policy
-  as the provider entered it and writes it to Edge unchanged, so any stored
-  policy violating the rule fails Edge's validation: an Edge restore that
-  carries it is refused, and Nexus's own rebuilds (a gateway restore, a
-  conversion, a CORS edit) are refused when they write it. A new policy
-  violating the rule is refused by the gateway when it is saved. List every API
-  with a stored wildcard CORS policy —
+  label, a public suffix, or has a Public Suffix List rule beneath it. Edge
+  `v1.0.1` ships `psl` `2.1.265` (refreshed from `v0.9.20`), adding suffixes
+  such as `amba.host`, `grok.bot` and `devs.ai` to that set, so credentialed
+  wildcards against them (which `v0.9.20` accepted) are refused. Nexus stores an
+  API's CORS policy as the provider entered it and writes it to Edge unchanged,
+  so any stored policy violating the rule fails Edge's validation: an Edge
+  restore that carries it is refused, and Nexus's own rebuilds (a gateway
+  restore, a conversion, a CORS edit) are refused when they write it. A new
+  policy violating the rule is refused by the gateway when it is saved. List
+  every API with a stored wildcard CORS policy —
   `SELECT id, slug, cors_json FROM apis WHERE cors_json LIKE '%*%'` on SQL
   backends, or
   `db.apis.find({ 'cors.allow_credentials': true, 'cors.allowed_origins': /\*/ }, { slug: 1, cors: 1 })`
   on MongoDB — and check **every** `allow_credentials: true` candidate against
-  Edge's full credentialed-wildcard rule using Edge's hostname normalization
-  (case folding, IDNA/Punycode, and Unicode dot separators such as
-  `。`/`．`/`｡`, so variants like `*.AMBA.HOST`, `*.amba。host`, and
-  `*.grok.bot` are caught). On the old pairing, change each affected API
-  through Nexus to exact origins or `allow_credentials: false` (see
+  Edge `v1.0.1`'s full credentialed-wildcard rule using Edge's hostname
+  normalization (case folding, IDNA/Punycode, and Unicode dot separators such as
+  `。`/`．`/`｡`, so variants like `*.AMBA.HOST`, `*.amba。host`,
+  `*.grok.bot` and `*.devs.ai` are caught). On the old pairing, change each
+  affected API through Nexus to exact origins or `allow_credentials: false` (see
   [`CorsConfig`](api.md)). Because a CORS edit in Nexus requires a live gateway
   deployment, if an affected API's Edge proxy is missing (including one removed
   outside Nexus before reconciliation), reconcile and restore its deployment on
   Edge `v0.9.20` first (`POST /api/admin/gateway/reconcile` followed by
   `POST /api/apis/:id/restore-gateway`), edit the CORS policy through Nexus on
   `v0.9.20`, and then take the Edge export for step 3. The offline
-  `ferrum-edge validate --backup` check and scratch Edge `v1.0.1` restore in
-  step 3 validate every policy carried in that Edge export.
+  `ferrum-edge validate -m database --backup` (or `-m cp`) check and scratch
+  Edge `v1.0.1` restore in step 3 validate every policy carried in that Edge
+  export.
 - **Clients.** Every JWT verifier (`jwt_auth` included) refuses a token whose
   header declares a `crit` extension other than `b64`, and a request that sends
   `Content-Type` twice or lists two media types is refused with `400`.
@@ -920,9 +921,18 @@ Do steps 1 to 3 on Edge `v0.9.20` with Nexus `v0.6.0` still running:
    spec on `v0.9.20` so Edge records its hash (for a Nexus `routes` API,
    publish its current document as a new spec revision through Nexus; for a
    spec Nexus does not own, `PUT /api-specs/{id}` with the same document), then
-   export and check again. Run `ferrum-edge validate --backup ferrum-backup.json`
-   using the Edge `v1.0.1` binary, and restore the export into a scratch Edge
-   `v1.0.1` instance: a clean validation and restore are the proof.
+   export and check again. Run Edge `v1.0.1`'s offline backup validation in the
+   target node's mode (`-m database` or `-m cp`) and environment — with
+   `FERRUM_NAMESPACE`, `FERRUM_BASIC_AUTH_HMAC_SECRET`, backend egress settings
+   and spec body limits matching the restore target (see Edge's
+   [backup and restore reference](https://github.com/ferrum-edge/ferrum-edge/blob/v1.0.1/docs/admin_backup_restore.md)):
+
+   ```bash
+   FERRUM_NAMESPACE=nexus ferrum-edge validate -m database --backup ferrum-backup.json
+   ```
+
+   Then restore the export into a scratch Edge `v1.0.1` instance: a clean
+   validation and restore are the proof.
 
 4. **Stop Nexus and take the paired Nexus and Edge backup** following steps
    1–3 of [Ordering and consistency](#ordering-and-consistency), with a fresh
