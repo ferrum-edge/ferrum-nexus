@@ -922,13 +922,17 @@ Do steps 1 to 3 on Edge `v0.9.20` with Nexus `v0.6.0` still running:
    publish its current document as a new spec revision through Nexus; for a
    spec Nexus does not own, `PUT /api-specs/{id}` with the same document), then
    export and check again. Run Edge `v1.0.1`'s offline backup validation in the
-   target node's mode (`-m database` or `-m cp`) and environment — with
-   `FERRUM_NAMESPACE`, `FERRUM_BASIC_AUTH_HMAC_SECRET`, backend egress settings
-   and spec body limits matching the restore target (see Edge's
+   target node's mode (`-m database` or `-m cp`) with the target node's full
+   configuration loaded — via `--settings` or the target node's environment,
+   including `FERRUM_NAMESPACE`, `FERRUM_ADMIN_JWT_SECRET`, `FERRUM_DB_TYPE`,
+   `FERRUM_DB_URL`, `FERRUM_BASIC_AUTH_HMAC_SECRET`, backend egress settings
+   and spec body limits (see Edge's
    [backup and restore reference](https://github.com/ferrum-edge/ferrum-edge/blob/v1.0.1/docs/admin_backup_restore.md)):
 
    ```bash
-   FERRUM_NAMESPACE=nexus ferrum-edge validate -m database --backup ferrum-backup.json
+   # Pass the target node's full Edge settings file (or export the equivalent
+   # FERRUM_* environment variables before running validate):
+   ferrum-edge validate -m database --settings /path/to/ferrum.conf --backup ferrum-backup.json
    ```
 
    Then restore the export into a scratch Edge `v1.0.1` instance: a clean
