@@ -110,10 +110,10 @@ weekly and on `workflow_dispatch`, and it is never a required check or a qualifi
 - Edge alone is exported with `GET /backup`, started on a fresh database and restored with
   `POST /restore`. With the portal stopped, Edge's whole inventory (proxies, consumers, plugin
   configs, upstreams, API specs) comes back with the same ids, including every proxy, consumer and
-  plugin-config id the portal's database records. The namespace registry description does not
-  come back from a v0.9.21 backup; the case states that and flags a backup that carries the
-  registry (ferrum-edge#7539). A published API keeps serving the credential issued before the
-  backup, and the portal writes to the restored consumer.
+  plugin-config id the portal's database records, along with the namespace registry description
+  carried in Edge `v1.0.1`'s `namespace_registry` backup section (ferrum-edge#7539). A published
+  API keeps serving the credential issued before the backup, and the portal writes to the restored
+  consumer.
 - Every Edge rule the portal or the unit suite's mock gateway copies is compared with the gateway
   under test: the Admin API page-size cap and the `error` texts the client matches
   (`server/src/ferrum-admin/edge-vocabulary.ts`), and the closed proxy, consumer and plugin-config
@@ -189,8 +189,8 @@ is part of what is being tested, and the assertion is worth less than it looks.
 The existing stack deliberately sets `NEXUS_ALLOW_PRIVATE_UPSTREAMS=true` and keeps
 its private-service acceptance suite. It cannot prove DNS-rebinding enforcement.
 The separate [public-only fixture](public-only/README.md) uses controlled isolated
-DNS and canaries, with no unrelated public-service traffic, against the Edge `v0.9.21`
+DNS and canaries, with no unrelated public-service traffic, against the Edge `v1.0.1`
 image the compatibility record pins. It runs on demand with a packaged Nexus image and is
 not part of the required CI checks. Any unavailable dependency must fail visibly, never
 be skipped, mocked or satisfied by fake pins. See
-[upgrading to Edge v0.9.21](../docs/operations.md#upgrading-to-edge-v0921).
+[upgrading to Edge v1.0.1](../docs/operations.md#upgrading-to-edge-v101).

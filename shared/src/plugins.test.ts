@@ -10,66 +10,9 @@ import {
   pluginAdmissionProblem,
 } from './plugins.js';
 
-/**
- * Edge's closed `RESERVED_HEADER_NAMES` set at `v0.9.21`, copied verbatim from
- * `src/plugins/correlation_id.rs:20-69` (lowercased, in Edge's order; `v0.9.19`
- * added `x-real-ip`). Nexus has no vendored contract for header names, so this
- * literal is the pin: a change on either side must be reconciled here, not
- * silently drift.
- */
-const EDGE_V0920_RESERVED_HEADER_NAMES: readonly string[] = [
-  'api-key',
-  'authentication-info',
-  'authorization',
-  'connection',
-  'content-encoding',
-  'content-length',
-  'cookie',
-  'early-data',
-  'expect',
-  'forwarded',
-  'grpc-message',
-  'grpc-status',
-  'grpc-status-details-bin',
-  'host',
-  'keep-alive',
-  'proxy-authenticate',
-  'proxy-authentication-info',
-  'proxy-authorization',
-  'proxy-connection',
-  'sec-websocket-accept',
-  'sec-websocket-extensions',
-  'sec-websocket-key',
-  'sec-websocket-protocol',
-  'sec-websocket-version',
-  'set-cookie',
-  'te',
-  'traceparent',
-  'tracestate',
-  'trailer',
-  'transfer-encoding',
-  'upgrade',
-  'via',
-  'www-authenticate',
-  'x-api-key',
-  'x-auth-token',
-  'x-csrf-token',
-  'x-ferrum-original-content-encoding',
-  'x-forwarded-authorization',
-  'x-forwarded-for',
-  'x-forwarded-host',
-  'x-forwarded-proto',
-  'x-goog-api-key',
-  'x-grpc-web-mode',
-  'x-real-ip',
-  'x-xsrf-token',
-];
-
 describe('CORRELATION_ID_RESERVED_HEADERS', () => {
-  it('matches the reserved set Ferrum Edge v0.9.21 refuses, exactly', () => {
-    assert.deepEqual([...CORRELATION_ID_RESERVED_HEADERS], [...EDGE_V0920_RESERVED_HEADER_NAMES]);
-  });
-
+  // Exact set parity against Edge's `RESERVED_HEADER_NAMES` is verified in
+  // `ferrum-contracts.test.ts` against vendored `vocabularies/reserved-header-names.json`.
   it('holds every header lowercase so lookups can lowercase the input once', () => {
     for (const name of CORRELATION_ID_RESERVED_HEADERS) {
       assert.equal(name, name.toLowerCase());

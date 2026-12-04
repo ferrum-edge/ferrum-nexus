@@ -32,15 +32,13 @@ without the web UI. The matching UI steps are noted as you go.
 
 ## 1. Prerequisites
 
-- **Node.js `^22.22.2 || ^24.15.0 || >=26.0.0`**, the supported profile since
-  `v0.4.0`. Node 23 and 25 are not supported.
+- **Node.js `^22.22.2 || ^24.15.0 || >=26.0.0`**. Node 23 and 25 are not supported.
 - **Docker**, for the Ferrum Edge gateway.
 - `curl` and `jq` for the examples.
 
 No database server is needed: Nexus defaults to SQLite.
 
-[`.nvmrc`](../.nvmrc) pins Node 22.22.2, the lowest supported version. Releases
-before `v0.4.0` supported Node 22.14 or later.
+[`.nvmrc`](../.nvmrc) pins Node 22.22.2, the lowest supported version.
 
 ---
 

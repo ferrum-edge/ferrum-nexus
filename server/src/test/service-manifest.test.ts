@@ -30,18 +30,26 @@ describe('published immutable service-manifest consumer', () => {
   it('verifies the exact commit, schema, shared fixtures and invalid-expectation integrity pins', () => {
     const pin = readFileSync(new URL('PIN', root), 'utf8');
     assert.deepEqual(pin.split('\n').slice(0, 2), [
-      'tag contracts-edge-0.9.21',
-      'commit 92d8da5be93ea1ece9f47729b1f7aa10ae8a7c3f',
+      'tag contracts-edge-1.0.1',
+      'commit fe3d0661d5262fb920fe44c481b73f1bd1c5df7d',
     ]);
     const schema = fixture('schemas/service-manifest/v1.schema.json') as {
-      'x-contract': { status: string; provenance: { commit: string; availability?: string }[] };
+      'x-contract': {
+        status: string;
+        provenance: { commit: string; availability?: string }[];
+        coordinated_release?: { qualified_owner_commit?: string };
+      };
     };
     assert.equal(schema['x-contract'].status, 'implemented');
     assert.equal(
       schema['x-contract'].provenance[0]?.commit,
+      'c949978d7e90be33bac6a16e23744bcdd4ee3924',
+    );
+    assert.equal(schema['x-contract'].provenance[0]?.availability, 'released');
+    assert.equal(
+      schema['x-contract'].coordinated_release?.qualified_owner_commit,
       '81cbb410d34ff5fba1f3d54cfd2e7ebccaed397e',
     );
-    assert.equal(schema['x-contract'].provenance[0]?.availability, 'unreleased');
     const manifestRows = pin
       .split('\n')
       .map((line) => CHECKSUM_LINE.exec(line))
@@ -311,7 +319,7 @@ describe('published immutable service-manifest consumer', () => {
       assert.equal(response.statusCode, 200, response.body);
       assert.equal(response.json().preview_only, true);
       assert.equal(response.json().contract_status, 'implemented');
-      assert.equal(response.json().contract_commit, '92d8da5be93ea1ece9f47729b1f7aa10ae8a7c3f');
+      assert.equal(response.json().contract_commit, 'fe3d0661d5262fb920fe44c481b73f1bd1c5df7d');
       assert.equal(response.json().references.values, '[REDACTED]');
       for (const secret of [
         'edge-client',

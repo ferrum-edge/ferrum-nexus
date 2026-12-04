@@ -22,6 +22,7 @@ import {
   FERRUM_PROVISIONED_BY_VALUE,
 } from './constants.js';
 import {
+  CORRELATION_ID_RESERVED_HEADERS,
   FIRST_CLASS_PLUGIN_FIELDS,
   isGatewayOwnedConsumerHeader,
   PLUGIN_CATEGORIES,
@@ -131,6 +132,10 @@ interface GatewayHeadersContract {
   headers: { name: string; match?: string; role?: string; availability?: string }[];
 }
 
+interface ReservedHeaderNamesContract {
+  sets: { name: string; names: string[] }[];
+}
+
 const repositoryRoot = fileURLToPath(new URL('../../', import.meta.url));
 const contractsDirectory = join(repositoryRoot, 'contracts/ferrum-contracts');
 
@@ -141,8 +146,8 @@ function readContract<T>(relativePath: string): T {
 describe('pinned Ferrum contracts', () => {
   it('parses PIN under the consumer-pins.md rules', () => {
     const pin = parsePin(readFileSync(join(contractsDirectory, 'PIN'), 'utf8'));
-    assert.equal(pin.tag, 'contracts-edge-0.9.21');
-    assert.equal(pin.commit, '92d8da5be93ea1ece9f47729b1f7aa10ae8a7c3f');
+    assert.equal(pin.tag, 'contracts-edge-1.0.1');
+    assert.equal(pin.commit, 'fe3d0661d5262fb920fe44c481b73f1bd1c5df7d');
     assert.equal(pin.edgeVersion, null);
   });
 
@@ -285,5 +290,17 @@ describe('pinned Ferrum contracts', () => {
     assert.equal(identity.match, 'exact');
     assert.equal(identity.role, 'gateway_assertion');
     assert.equal(isGatewayOwnedConsumerHeader(identity.name), true);
+  });
+
+  it('keeps CORRELATION_ID_RESERVED_HEADERS identical to the pinned reserved-header-names vocabulary', () => {
+    const { sets } = readContract<ReservedHeaderNamesContract>(
+      'vocabularies/reserved-header-names.json',
+    );
+    const correlationIdSet = sets.find(({ name }) => name === 'correlation_id.header_name');
+    assert.ok(
+      correlationIdSet,
+      'The pinned reserved-header-names vocabulary has no correlation_id.header_name set',
+    );
+    assert.deepEqual([...CORRELATION_ID_RESERVED_HEADERS], correlationIdSet.names);
   });
 });

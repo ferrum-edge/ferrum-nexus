@@ -1,6 +1,7 @@
 # Ferrum Nexus — release notes
 
-`main` pairs with Ferrum Edge `v0.9.21` (`contracts-edge-0.9.21`), recorded in
+`v1.0.0` is the first stable release of Ferrum Nexus. It pairs with Ferrum Edge `v1.0.1`
+(`contracts-edge-1.0.1`), recorded in
 [`release/compatibility.env`](../release/compatibility.env). The README quickstart,
 the Compose example, the getting-started walkthrough and the real-stack `acceptance`
 CI job all read that record, so every one of them runs the same gateway build.
@@ -12,8 +13,8 @@ notes remain at their respective git tags.
 
 | Component      | Version                                | Pinned as                                                                                                         |
 | -------------- | -------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| Ferrum Nexus   | `main` (unreleased)                    | Build `docker/Dockerfile` from this checkout                                                                      |
-| Ferrum Edge    | `v0.9.21`                              | `ferrumedge/ferrum-edge:v0.9.21@sha256:e6b0e4801609ea928b561494c6c5ed518ba97908d6e2dfcb6dd59998eb4f93be`          |
+| Ferrum Nexus   | `v1.0.0`                               | Build `docker/Dockerfile` from the `v1.0.0` tag                                                                   |
+| Ferrum Edge    | `v1.0.1`                               | `ferrumedge/ferrum-edge:v1.0.1@sha256:c86003cf66cf4906e9c9753f6570525c9b5a477b32eeebdf313a1821e9bce631`           |
 | Node.js        | `^22.22.2 \|\| ^24.15.0 \|\| >=26.0.0` | Source installs; the image uses a digest-pinned Node 22 base                                                      |
 | Nexus database | PostgreSQL 17 (Compose sample)         | Also supported: SQLite, MySQL, MongoDB replica set — see [schema and upgrades](operations.md#schema-and-upgrades) |
 

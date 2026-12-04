@@ -343,7 +343,7 @@ export const CONSUMER_KEYS = new Set([
 /**
  * Keys Edge's `prometheus_metrics` closed list names but its constructor
  * refuses (transaction-log schema customization applies only to log-shipping
- * plugins), with Edge v0.9.21's refusal.
+ * plugins), with Edge v1.0.1's refusal.
  */
 export const PROMETHEUS_METRICS_UNSUPPORTED_KEYS = ['schema', 'schema_ref'] as const;
 export const PROMETHEUS_METRICS_SCHEMA_UNSUPPORTED =
