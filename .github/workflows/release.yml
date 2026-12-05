@@ -73,9 +73,10 @@ jobs:
             tag=$REF_NAME
           fi
 
-          # Validate single-line lowercase SemVer tag shape before touching git refs.
-          if [[ "$tag" == *$'\n'* || "$tag" == *$'\r'* || ! "$tag" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9a-z.-]+)?$ ]]; then
-            echo "::error::Invalid release tag format: $tag"
+          # Validate single-line lowercase SemVer tag shape (not ending in .lock)
+          # before touching git refs, without echoing untrusted input to stdout.
+          if [[ "$tag" == *$'\n'* || "$tag" == *$'\r'* || "$tag" == *.lock || ! "$tag" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9a-z.-]+)?$ ]]; then
+            echo '::error::Invalid release tag format (expected lowercase v<major>.<minor>.<patch> with optional -<prerelease>, not ending in .lock).'
             exit 1
           fi
 

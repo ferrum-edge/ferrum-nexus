@@ -95,7 +95,7 @@ test('parseReleaseTag parses stable and valid lowercase SemVer §9 prerelease ta
   });
 });
 
-test('parseReleaseTag rejects malformed, uppercase, build-metadata, and leading-zero prerelease tags', () => {
+test('parseReleaseTag rejects malformed, uppercase, .lock, build-metadata, and leading-zero prerelease tags', () => {
   for (const bad of [
     '1.0.0',
     'v1.0',
@@ -103,6 +103,7 @@ test('parseReleaseTag rejects malformed, uppercase, build-metadata, and leading-
     'v1.2.3-01',
     'v1.2.3-rc.01',
     'v1.2.3-RC.1',
+    'v1.2.3-rc.1.lock',
     'v1.0.0+build.1',
     'v1.0.0 ',
     'vfoo',
@@ -112,20 +113,28 @@ test('parseReleaseTag rejects malformed, uppercase, build-metadata, and leading-
   }
 });
 
-test('verifyReleaseTag succeeds when manifests and compatibility record match', async (t) => {
+test('verifyReleaseTag succeeds when manifests and compatibility record match', (t) => {
   const root = makeFixture(t, { version: '1.2.3' });
-  const result = await verifyReleaseTag({ root, tag: 'v1.2.3' });
+  const result = verifyReleaseTag({ root, tag: 'v1.2.3' });
   assert.equal(result.ok, true);
   assert.deepEqual(result.errors, []);
   assert.deepEqual(result.parsed, { tag: 'v1.2.3', version: '1.2.3', prerelease: false });
 });
 
-test('verifyReleaseTag supports prerelease tags, quoted values, and inline comments', async (t) => {
+test('verifyReleaseTag works with a custom npm_config_prefix', (t) => {
+  const root = makeFixture(t, { version: '1.2.3' });
+  execFileSync(process.execPath, [CLI_PATH, 'verify-tag', '--root', root, '--tag', 'v1.2.3'], {
+    encoding: 'utf8',
+    env: { ...process.env, npm_config_prefix: join(root, 'custom-npm-prefix') },
+  });
+});
+
+test('verifyReleaseTag supports prerelease tags, quoted values, and inline comments', (t) => {
   const root = makeFixture(t, {
     version: '1.3.0-rc.1',
     compatTag: '"v1.3.0-rc.1" # release tag',
   });
-  const result = await verifyReleaseTag({ root, tag: 'v1.3.0-rc.1' });
+  const result = verifyReleaseTag({ root, tag: 'v1.3.0-rc.1' });
   assert.equal(result.ok, true);
   assert.equal(result.parsed.prerelease, true);
 
@@ -133,59 +142,45 @@ test('verifyReleaseTag supports prerelease tags, quoted values, and inline comme
     join(root, 'release', 'compatibility.env'),
     "export NEXUS_RELEASE_TAG='v1.3.0-rc.1' # exported\n",
   );
-  assert.equal((await verifyReleaseTag({ root, tag: 'v1.3.0-rc.1' })).ok, true);
+  assert.equal(verifyReleaseTag({ root, tag: 'v1.3.0-rc.1' }).ok, true);
 
   writeFileSync(join(root, 'release', 'compatibility.env'), 'NEXUS_RELEASE_TAG=v1.3.0-rc.1 # ok\n');
-  assert.equal((await verifyReleaseTag({ root, tag: 'v1.3.0-rc.1' })).ok, true);
+  assert.equal(verifyReleaseTag({ root, tag: 'v1.3.0-rc.1' }).ok, true);
 });
 
-test('verifyReleaseTag rejects CRLF, non-ASCII whitespace, shell control operators, and conditionals in compatibility.env', async (t) => {
+test('verifyReleaseTag rejects CRLF, non-ASCII whitespace, shell control operators, and conditionals in compatibility.env', (t) => {
   const root = makeFixture(t, { version: '1.2.3', compatTag: ' v1.2.3' });
-  assert.match(
-    (await verifyReleaseTag({ root, tag: 'v1.2.3' })).errors[0],
-    /Invalid NEXUS_RELEASE_TAG/,
-  );
+  assert.match(verifyReleaseTag({ root, tag: 'v1.2.3' }).errors[0], /Invalid NEXUS_RELEASE_TAG/);
 
   writeFileSync(join(root, 'release', 'compatibility.env'), 'NEXUS_RELEASE_TAG=v1.2.3\r\n');
-  assert.match((await verifyReleaseTag({ root, tag: 'v1.2.3' })).errors[0], /LF line endings/);
+  assert.match(verifyReleaseTag({ root, tag: 'v1.2.3' }).errors[0], /LF line endings/);
 
-  // Non-breaking space (U+00A0) is preserved by Bash in unquoted values and must be rejected.
   writeFileSync(join(root, 'release', 'compatibility.env'), 'NEXUS_RELEASE_TAG=v1.2.3\u00A0\n');
-  assert.match(
-    (await verifyReleaseTag({ root, tag: 'v1.2.3' })).errors[0],
-    /Invalid NEXUS_RELEASE_TAG/,
-  );
+  assert.match(verifyReleaseTag({ root, tag: 'v1.2.3' }).errors[0], /Invalid NEXUS_RELEASE_TAG/);
 
   writeFileSync(
     join(root, 'release', 'compatibility.env'),
     'NEXUS_RELEASE_TAG=v1.2.3\nOTHER=foo;NEXUS_RELEASE_TAG=v1.2.4\n',
   );
-  assert.match(
-    (await verifyReleaseTag({ root, tag: 'v1.2.3' })).errors[0],
-    /Invalid OTHER assignment/,
-  );
+  assert.match(verifyReleaseTag({ root, tag: 'v1.2.3' }).errors[0], /Invalid OTHER assignment/);
 
   writeFileSync(
     join(root, 'release', 'compatibility.env'),
     'if false; then\nNEXUS_RELEASE_TAG=v1.2.3\nfi\n',
   );
-  assert.match(
-    (await verifyReleaseTag({ root, tag: 'v1.2.3' })).errors[0],
-    /Unsupported non-assignment/,
-  );
+  assert.match(verifyReleaseTag({ root, tag: 'v1.2.3' }).errors[0], /Unsupported non-assignment/);
 });
 
-test('verifyReleaseTag matches npm workspace resolution for globs, extglobs, negations, and re-inclusions', async (t) => {
+test('verifyReleaseTag matches npm workspace resolution for globs, extglobs, negations, and re-inclusions', (t) => {
   const root = makeFixture(t, {
     version: '1.2.3',
     workspaces: ['packages/**', '!packages/b/**', 'packages/b/a'],
     workspaceDirs: ['packages/a', 'packages/b/a', 'packages/b/b'],
     workspaceVersions: { 'packages/b/b': '1.2.2' },
   });
-  // npm includes packages/b/b for ["packages/**", "!packages/b/**", "packages/b/a"].
-  const result = await verifyReleaseTag({ root, tag: 'v1.2.3' });
+  const result = verifyReleaseTag({ root, tag: 'v1.2.3' });
   assert.equal(result.ok, false);
-  assert.ok(result.errors.some((e) => e.includes('packages/b/b/package.json')));
+  assert.ok(result.errors.some((e) => e.includes('@ferrum-nexus/packages-b-b')));
 
   const extRoot = makeFixture(t, {
     version: '1.2.3',
@@ -194,42 +189,42 @@ test('verifyReleaseTag matches npm workspace resolution for globs, extglobs, neg
     workspaceVersions: { 'packages/ignored': '0.0.1', 'packages/x': '1.2.2' },
   });
   mkdirSync(join(extRoot, 'packages', 'no-manifest'), { recursive: true });
-  const extResult = await verifyReleaseTag({ root: extRoot, tag: 'v1.2.3' });
+  const extResult = verifyReleaseTag({ root: extRoot, tag: 'v1.2.3' });
   assert.equal(extResult.ok, false);
   assert.equal(extResult.errors.length, 1);
-  assert.match(extResult.errors[0], /packages\/x\/package\.json/);
+  assert.match(extResult.errors[0], /@ferrum-nexus\/packages-x/);
 });
 
-test('verifyReleaseTag fails on root, workspace, or compatibility.env mismatch', async (t) => {
+test('verifyReleaseTag fails on root, workspace, or compatibility.env mismatch', (t) => {
   const root = makeFixture(t, {
     version: '1.2.3',
     workspaceVersions: { web: '1.2.2' },
     compatTag: 'v1.2.0',
   });
-  const result = await verifyReleaseTag({ root, tag: 'v1.2.3' });
+  const result = verifyReleaseTag({ root, tag: 'v1.2.3' });
   assert.equal(result.ok, false);
   assert.equal(result.errors.length, 2);
-  assert.match(result.errors[0], /web\/package\.json/);
+  assert.match(result.errors[0], /@ferrum-nexus\/web/);
   assert.match(result.errors[1], /NEXUS_RELEASE_TAG/);
 
-  const rootMismatch = await verifyReleaseTag({ root, tag: 'v9.9.9' });
+  const rootMismatch = verifyReleaseTag({ root, tag: 'v9.9.9' });
   assert.equal(rootMismatch.ok, false);
   assert.ok(rootMismatch.errors.some((e) => e.includes('root package.json')));
 });
 
-test('verifyReleaseTag fails when NEXUS_RELEASE_TAG is missing or duplicated', async (t) => {
+test('verifyReleaseTag fails when NEXUS_RELEASE_TAG is missing or duplicated', (t) => {
   const root = makeFixture(t, { version: '1.2.3', compatTag: null });
   writeFileSync(join(root, 'release', 'compatibility.env'), 'FERRUM_EDGE_IMAGE=example\n');
-  assert.match((await verifyReleaseTag({ root, tag: 'v1.2.3' })).errors[0], /does not define/);
+  assert.match(verifyReleaseTag({ root, tag: 'v1.2.3' }).errors[0], /does not define/);
 
   writeFileSync(
     join(root, 'release', 'compatibility.env'),
     'NEXUS_RELEASE_TAG=v1.2.3\nNEXUS_RELEASE_TAG=v1.2.3\n',
   );
-  assert.match((await verifyReleaseTag({ root, tag: 'v1.2.3' })).errors[0], /more than once/);
+  assert.match(verifyReleaseTag({ root, tag: 'v1.2.3' }).errors[0], /more than once/);
 });
 
-test('extractChangelogSection preserves inline-code comments, visible prose starting with [label]:, and CommonMark defs', () => {
+test('extractChangelogSection preserves inline-code comments, paragraph continuations, prose, and CommonMark defs', () => {
   const changelog = [
     '# Changelog',
     '',
@@ -245,6 +240,7 @@ test('extractChangelogSection preserves inline-code comments, visible prose star
     '   ## [1.2.3] - 2026-12-05',
     '',
     'Summary for `v1.2.3` mentioning `<!--` in inline code, with [guide][Guide   Link], [Docs][], [Tight][tight], [Multi][multi], and `[1.2.3]`.',
+    '[example]: docs/a.md',
     '',
     '[Important]: use the migration command first.',
     '',
@@ -278,6 +274,8 @@ test('extractChangelogSection preserves inline-code comments, visible prose star
   const extracted = extractChangelogSection(changelog, '1.2.3');
   assert.ok(extracted);
   assert.match(extracted, /mentioning `<!--` in inline code/);
+  // Paragraph continuation line `[example]: docs/a.md` stays intact in place, not stripped or hoisted.
+  assert.match(extracted, /and `\[1\.2\.3\]`\.\n\[example\]: docs\/a\.md/);
   assert.match(extracted, /\[Important\]: use the migration command first\./);
   assert.match(extracted, /fake heading inside code block/);
   assert.match(extracted, /# Fake H1 inside code block/);
@@ -317,7 +315,7 @@ test('extractChangelogSection supports unbracketed/v-prefixed headings and treat
   );
 });
 
-test('releaseNotesMatchesNexusTag requires an explicit Nexus version outside code fences and ignores Edge versions', () => {
+test('releaseNotesMatchesNexusTag checks Nexus table row or first H1 title only', () => {
   const tableNotes = [
     '# Ferrum Nexus — release notes',
     '',
@@ -332,10 +330,17 @@ test('releaseNotesMatchesNexusTag requires an explicit Nexus version outside cod
   assert.equal(releaseNotesMatchesNexusTag(tableNotes, 'v1.0.0'), true);
   assert.equal(releaseNotesMatchesNexusTag(tableNotes, 'v1.0.1'), false);
 
-  assert.equal(
-    releaseNotesMatchesNexusTag('# Ferrum Nexus v2.0.0 — release notes\n\nBody.\n', 'v2.0.0'),
-    true,
-  );
+  const upgradeSubheadingNotes = [
+    '# Ferrum Nexus v2.0.0 release notes',
+    '',
+    '## Upgrading from Ferrum Nexus v1.9.0',
+    '',
+    'Upgrade instructions.',
+  ].join('\n');
+
+  assert.equal(releaseNotesMatchesNexusTag(upgradeSubheadingNotes, 'v2.0.0'), true);
+  assert.equal(releaseNotesMatchesNexusTag(upgradeSubheadingNotes, 'v1.9.0'), false);
+
   assert.equal(
     releaseNotesMatchesNexusTag(
       '# Ferrum Nexus v1.0.0 / Ferrum Edge v1.2.3 release notes\n',
@@ -360,7 +365,7 @@ test('releaseNotesMatchesNexusTag requires an explicit Nexus version outside cod
   );
 });
 
-test('rewriteRelativeLinks handles emoji, escaped punctuation, percent-encoding, multiline links, and reference defs', (t) => {
+test('rewriteRelativeLinks handles emoji, escaped/unmatched parens, percent-encoding, multiline links, and reference defs', (t) => {
   const root = makeFixture(t, { version: '1.2.3' });
   mkdirSync(join(root, 'docs'), { recursive: true });
   writeFileSync(join(root, 'SECURITY.md'), '# Security\n');
@@ -368,11 +373,12 @@ test('rewriteRelativeLinks handles emoji, escaped punctuation, percent-encoding,
   writeFileSync(join(root, 'docs', 'Getting Started.md'), '# Start\n');
   writeFileSync(join(root, 'docs', '🚀.md'), '# Launch\n');
   writeFileSync(join(root, 'docs', 'Guide(v2).md'), '# Guide\n');
+  writeFileSync(join(root, 'docs', 'Plan(draft.md'), '# Plan\n');
 
   const input = [
     'See [Security](SECURITY.md), [Upgrading](docs/operations.md#upgrading), [Dir](docs),',
     '[Encoded](docs/Getting%20Started.md), [Emoji](docs/🚀.md), [Escaped](docs/Guide\\(v2\\).md),',
-    '[External](https://example.com/a), [Anchor](#top), and `[inline](SECURITY.md)`.',
+    '[Plan](docs/Plan\\(draft.md), [External](https://example.com/a), [Anchor](#top), and `[inline](SECURITY.md)`.',
     '',
     'Multiline [guide](',
     '  docs/operations.md#multiline',
@@ -416,7 +422,11 @@ test('rewriteRelativeLinks handles emoji, escaped punctuation, percent-encoding,
   );
   assert.match(
     rewritten,
-    /\[Escaped\]\(https:\/\/github\.com\/ferrum-edge\/ferrum-nexus\/blob\/abc123\/docs\/Guide\(v2\)\.md\)/,
+    /\[Escaped\]\(https:\/\/github\.com\/ferrum-edge\/ferrum-nexus\/blob\/abc123\/docs\/Guide%28v2%29\.md\)/,
+  );
+  assert.match(
+    rewritten,
+    /\[Plan\]\(https:\/\/github\.com\/ferrum-edge\/ferrum-nexus\/blob\/abc123\/docs\/Plan%28draft\.md\)/,
   );
   assert.match(
     rewritten,
@@ -580,7 +590,7 @@ test('CLI verify-tag and notes validate current repository without blocking futu
   }
 });
 
-test('CLI enforces per-subcommand flags, rejects aliased/hard-linked paths, and removes stale output on fallback', (t) => {
+test('CLI enforces per-subcommand flags, rejects aliased/dangling/hard-linked paths, and removes stale output on fallback', (t) => {
   const root = makeFixture(t, { version: '2.0.0' });
   const outDir = mkdtempSync(join(tmpdir(), 'nexus-release-cli-fallback-'));
   t.after(() => rmSync(outDir, { recursive: true, force: true }));
@@ -635,7 +645,7 @@ test('CLI enforces per-subcommand flags, rejects aliased/hard-linked paths, and 
   );
   assert.equal(existsSync(join(outDir, '--github-output')), false);
 
-  // Aliased --output and --github-output (symlink and hard link) must be refused.
+  // Aliased --output and --github-output (symlink, hard link, and dangling symlink) must be refused.
   const samePath = join(outDir, 'same.txt');
   const symPath = join(outDir, 'same-link.txt');
   const hardPath = join(outDir, 'same-hard.txt');
@@ -665,6 +675,31 @@ test('CLI enforces per-subcommand flags, rejects aliased/hard-linked paths, and 
     );
   }
   assert.equal(readFileSync(samePath, 'utf8'), 'original\n');
+
+  const futureNotes = join(outDir, 'future-notes.md');
+  const danglingGhOut = join(outDir, 'dangling-gh-out.txt');
+  symlinkSync(futureNotes, danglingGhOut);
+  assert.throws(
+    () =>
+      execFileSync(
+        process.execPath,
+        [
+          CLI_PATH,
+          'notes',
+          '--root',
+          root,
+          '--tag',
+          'v2.0.0',
+          '--output',
+          futureNotes,
+          '--github-output',
+          danglingGhOut,
+        ],
+        { stdio: 'pipe' },
+      ),
+    (err) => err.status === 2,
+  );
+  assert.equal(existsSync(futureNotes), false);
 
   // Fallback: generate-notes removes any stale --output file.
   const notesFile = join(outDir, 'notes.md');

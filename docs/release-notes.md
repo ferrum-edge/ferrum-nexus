@@ -101,12 +101,13 @@ See [known limitations](known-limitations.md) for the current standing limits.
 2. Push the matching version tag at that verified merge commit SHA
    (`git tag v<version> <merge-commit-sha>` and `git push origin v<version>`). The tag
    must follow lowercase `v<major>.<minor>.<patch>` (optionally `-<prerelease>` with
-   valid lowercase SemVer prerelease identifiers; `+build` metadata and uppercase letters
-   are rejected) and match `package.json`, every workspace manifest, and
-   `NEXUS_RELEASE_TAG` in `release/compatibility.env` — verify before pushing because the
-   repository ruleset protects `v*` tags from updates and deletions. Note that Git tags
-   become visible to `git describe --tags` as soon as they are pushed; consumers should
-   install a published release tag from the GitHub Releases page once the gate passes.
+   valid lowercase SemVer prerelease identifiers; `+build` metadata, uppercase letters,
+   and a `.lock` suffix are rejected), pass `git check-ref-format refs/tags/v<version>`,
+   and match `package.json`, every workspace manifest, and `NEXUS_RELEASE_TAG` in
+   `release/compatibility.env` — verify before pushing because the repository ruleset
+   protects `v*` tags from updates and deletions. Once pushed and fetched, reachable `v*`
+   tags are visible to `git describe --tags`; consumers should install a published
+   release tag from the GitHub Releases page once the gate passes.
 3. For releases whose tagged commit contains `.github/workflows/release.yml`, pushing the
    `v*` tag runs the automated **Release** workflow with zero manual publishing steps:
    - Verifies the tag matches `v<package.json version>`, every workspace `package.json`,
@@ -126,9 +127,10 @@ See [known limitations](known-limitations.md) for the current standing limits.
      way.
    - Re-verifies the live remote tag target and idempotently publishes the GitHub Release
      (`Ferrum Nexus v<version>`) using the matching section from
-     [`CHANGELOG.md`](../CHANGELOG.md) (falling back to `docs/release-notes.md` when it
-     references the tag, or GitHub's generated release notes). Re-running the workflow for
-     an already-published tag leaves the existing release untouched.
+     [`CHANGELOG.md`](../CHANGELOG.md) (falling back to `docs/release-notes.md` when its
+     `Ferrum Nexus` supported-combination row or first top-level heading matches the tag,
+     or GitHub's generated release notes). Re-running the workflow for an already-published
+     tag leaves the existing release untouched.
 4. If a tag push event was suppressed by GitHub (for example, pushing more than three tags
    in one command or pushing with `GITHUB_TOKEN`), run **Actions → Release → Run workflow**
    from `main` with `tag` set to the pushed `v<version>` tag.
