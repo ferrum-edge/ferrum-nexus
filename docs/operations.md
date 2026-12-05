@@ -925,13 +925,14 @@ Do steps 1 to 3 on Edge `v0.9.20` with Nexus `v0.6.0` still running:
    target node's mode (`-m database` or `-m cp`) with the target node's full
    configuration loaded — via `--settings` or the target node's environment,
    including `FERRUM_NAMESPACE`, `FERRUM_ADMIN_JWT_SECRET`, `FERRUM_DB_TYPE`,
-   `FERRUM_DB_URL`, `FERRUM_BASIC_AUTH_HMAC_SECRET`, backend egress settings
-   and spec body limits (see Edge's
+   `FERRUM_DB_URL`, `FERRUM_BASIC_AUTH_HMAC_SECRET`, backend egress settings,
+   spec body limits, and any mode-specific settings (`-m cp` also requires the
+   control plane's CP/DP authentication and gRPC/TLS settings; see Edge's
    [backup and restore reference](https://github.com/ferrum-edge/ferrum-edge/blob/v1.0.1/docs/admin_backup_restore.md)):
 
    ```bash
-   # Pass the target node's full Edge settings file (or export the equivalent
-   # FERRUM_* environment variables before running validate):
+   # Pass the target node's full Edge settings file (use -m cp for a control
+   # plane, or export the target node's full FERRUM_* environment first):
    ferrum-edge validate -m database --settings /path/to/ferrum.conf --backup ferrum-backup.json
    ```
 
@@ -2021,11 +2022,15 @@ nothing about accounts, approvals or audit history.
    Edge's database with its own tooling, or use Edge's Admin API `GET /backup`
    (restore with `POST /restore?confirm=true`; see Edge's
    [backup and restore reference](https://github.com/ferrum-edge/ferrum-edge/blob/v1.0.1/docs/admin_backup_restore.md)).
-   Restored into a fresh Edge database, a full, unfiltered Edge `v1.0.1`
-   database backup brings back every resource with its id as well as the
+   Restored into the same namespace on a fresh Edge database (on a SQL backend
+   or MongoDB replica set), a full, unfiltered Edge `v1.0.1` database backup of
+   a registered namespace brings back every resource with its id as well as the
    `namespace_registry` row (`ferrum-edge#7539`), so every id Nexus recorded
    resolves, the registered namespace description is preserved, and published
-   APIs keep serving; the acceptance suite checks this.
+   APIs keep serving; the acceptance suite checks this on SQLite. Restoring into
+   a different target namespace skips `namespace_registry`, and standalone
+   MongoDB returns `501` if the restore would change the registry row (see
+   Edge's backup and restore reference above).
 4. **Edge secrets**, especially `FERRUM_BASIC_AUTH_HMAC_SECRET`. Basic-auth
    credentials are stored as HMACs under it, so a different value rejects every
    basic-auth client.
