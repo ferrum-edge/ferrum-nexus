@@ -45,10 +45,23 @@ function trimAsciiHorizontal(line) {
   return line.replace(/^[ \t]+|[ \t]+$/g, '');
 }
 
+function normalizeWorkspaceLiteral(relPath) {
+  return relPath
+    .replace(/\\/g, '/')
+    .replace(/^(?:\.\/)+/, '')
+    .replace(/\/+$/, '');
+}
+
+function joinRawPath(base, tail) {
+  if (!tail) return base;
+  if (base.endsWith(sep) || base.endsWith('/')) return `${base}${tail}`;
+  return `${base}/${tail}`;
+}
+
 /**
  * Canonicalize a path segment-by-segment (POSIX `realpath -m` semantics) so
- * symlinks are resolved BEFORE collapsing `..` and dangling symlinks are
- * resolved to their real target paths.
+ * symlinks (including nested symlinks whose targets contain `..`) are resolved
+ * BEFORE collapsing `..`, and dangling symlinks resolve to their real target.
  */
 function canonicalPath(filePath, depth = 0) {
   if (depth > 40) {
@@ -79,9 +92,11 @@ function canonicalPath(filePath, depth = 0) {
       const lstat = lstatSync(candidate);
       if (lstat.isSymbolicLink()) {
         const target = readlinkSync(candidate);
-        const resolvedTarget = isAbsolute(target) ? target : join(current, target);
-        const remaining = segments.slice(i + 1);
-        const nextPath = remaining.length > 0 ? join(resolvedTarget, ...remaining) : resolvedTarget;
+        // Concatenate raw strings without path.join() so `..` inside `target`
+        // is not lexically collapsed before resolving preceding symlinks.
+        const resolvedTarget = isAbsolute(target) ? target : joinRawPath(current, target);
+        const remaining = segments.slice(i + 1).join('/');
+        const nextPath = remaining ? joinRawPath(resolvedTarget, remaining) : resolvedTarget;
         return canonicalPath(nextPath, depth + 1);
       }
       current = candidate;
@@ -146,7 +161,7 @@ export function parseReleaseTag(tag) {
  * Parse `NEXUS_RELEASE_TAG` assignments from a Bash-sourced flat `.env` file.
  * Uses ASCII-only whitespace handling (matching Bash, which preserves Unicode
  * whitespace like U+00A0), rejects CRLF, rejects non-assignment shell syntax
- * and shell metacharacters in unquoted values, and supports unquoted,
+ * and shell metacharacters in unquoted values, and supports empty, unquoted,
  * single-quoted, and double-quoted values with optional trailing `# comment`.
  */
 function parseCompatibilityTag(source) {
@@ -173,11 +188,12 @@ function parseCompatibilityTag(source) {
     }
 
     const [, key, rhs] = envLine;
+    const emptyValue = /^(?:[ \t]+#.*|[ \t]*)$/.exec(rhs);
     const singleQuoted = /^'([^']*)'(?:[ \t]+#.*|[ \t]*)$/.exec(rhs);
     const doubleQuoted = /^"([^"\\`$]*)"(?:[ \t]+#.*|[ \t]*)$/.exec(rhs);
     const unquoted = /^([A-Za-z0-9_./:@+=-]+)(?:[ \t]+#.*|[ \t]*)$/.exec(rhs);
 
-    if (!singleQuoted && !doubleQuoted && !unquoted) {
+    if (!emptyValue && !singleQuoted && !doubleQuoted && !unquoted) {
       syntaxErrors.push(
         `Invalid ${key} assignment in ${COMPATIBILITY_ENV_PATH} at line ${index + 1}.`,
       );
@@ -185,7 +201,7 @@ function parseCompatibilityTag(source) {
     }
 
     if (key === 'NEXUS_RELEASE_TAG') {
-      matches.push((singleQuoted ?? doubleQuoted ?? unquoted)[1]);
+      matches.push(emptyValue ? '' : (singleQuoted ?? doubleQuoted ?? unquoted)[1]);
     }
   }
 
@@ -193,25 +209,60 @@ function parseCompatibilityTag(source) {
 }
 
 /**
+ * Return explicitly named (non-glob, non-negated) workspace directories declared
+ * in `workspaces` so missing manifests on literal entries are caught instead of
+ * silently omitted by npm.
+ */
+function collectRequiredLiteralWorkspaces(patterns) {
+  const literals = new Set();
+  for (const rawPattern of patterns) {
+    if (typeof rawPattern !== 'string' || rawPattern.trim() === '') continue;
+    let bangs = 0;
+    while (rawPattern[bangs] === '!') bangs += 1;
+    const negated = bangs % 2 === 1;
+    const normalized = normalizeWorkspaceLiteral(rawPattern.slice(bangs));
+    if (!normalized) continue;
+    const isGlob = /[*?[\]{}]|[@+*?!]\(/.test(normalized);
+    if (isGlob) continue;
+    if (negated) literals.delete(normalized);
+    else literals.add(normalized);
+  }
+  return [...literals].sort();
+}
+
+/**
  * Query workspace versions using npm's public CLI (`npm pkg get version --workspaces --json`)
- * with workspace-filter env vars and external npm configs stripped so caller
- * configuration cannot silently exclude any workspace.
+ * with workspace-filter env vars and external npm configs scrubbed, refusing any
+ * project `.npmrc` that configures a workspace filter, and verifying that every
+ * explicitly named literal workspace has a `package.json`.
  */
 function readWorkspaceVersions(repoRoot, rootManifest) {
   const workspacesField = rootManifest.workspaces;
   if (workspacesField === undefined) {
     return { versions: {}, errors: [] };
   }
-  const isValidShape =
-    Array.isArray(workspacesField) ||
-    (workspacesField !== null &&
-      typeof workspacesField === 'object' &&
-      Array.isArray(workspacesField.packages));
-  if (!isValidShape) {
+  let patterns;
+  if (Array.isArray(workspacesField)) {
+    patterns = workspacesField;
+  } else if (
+    workspacesField !== null &&
+    typeof workspacesField === 'object' &&
+    Array.isArray(workspacesField.packages)
+  ) {
+    patterns = workspacesField.packages;
+  } else {
     return {
       versions: {},
       errors: ['package.json workspaces must be an array or { packages: [...] }.'],
     };
+  }
+
+  const errors = [];
+  for (const literalDir of collectRequiredLiteralWorkspaces(patterns)) {
+    const manifestPath = join(repoRoot, literalDir, 'package.json');
+    if (!existsSync(manifestPath)) {
+      errors.push(`Declared workspace ${literalDir} is missing ${literalDir}/package.json.`);
+    }
   }
 
   const cleanEnv = {};
@@ -228,6 +279,25 @@ function readWorkspaceVersions(repoRoot, rootManifest) {
   cleanEnv.npm_config_globalconfig = join(emptyCfgDir, 'global.npmrc');
 
   try {
+    if (existsSync(join(repoRoot, '.npmrc'))) {
+      try {
+        execFileSync('npm', ['config', 'get', 'loglevel'], {
+          cwd: repoRoot,
+          encoding: 'utf8',
+          stdio: ['ignore', 'pipe', 'pipe'],
+          env: cleanEnv,
+        });
+      } catch (configError) {
+        const stderr = configError.stderr?.toString() ?? '';
+        if (stderr.includes('ENOWORKSPACES')) {
+          errors.push(
+            'Project .npmrc configures a workspace filter that could exclude workspaces from release verification.',
+          );
+          return { versions: {}, errors };
+        }
+      }
+    }
+
     const raw = execFileSync(
       'npm',
       ['pkg', 'get', 'version', '--workspaces', '--include-workspace-root=false', '--json'],
@@ -240,18 +310,14 @@ function readWorkspaceVersions(repoRoot, rootManifest) {
     );
     const parsed = JSON.parse(raw);
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      return {
-        versions: {},
-        errors: ['Unexpected output from npm pkg get version --workspaces --json.'],
-      };
+      errors.push('Unexpected output from npm pkg get version --workspaces --json.');
+      return { versions: {}, errors };
     }
-    return { versions: parsed, errors: [] };
+    return { versions: parsed, errors };
   } catch (error) {
     const detail = error.stderr?.toString().trim() || error.message;
-    return {
-      versions: {},
-      errors: [`Unable to query npm workspace versions: ${detail}`],
-    };
+    errors.push(`Unable to query npm workspace versions: ${detail}`);
+    return { versions: {}, errors };
   } finally {
     rmSync(emptyCfgDir, { recursive: true, force: true });
   }
@@ -367,7 +433,7 @@ function scanLineHtmlComments(line, state) {
     if (state.inComment) {
       const closeIdx = line.indexOf('-->', i);
       if (closeIdx === -1) {
-        return { kind: 'comment', visibleText: visible };
+        return { kind: 'comment', visibleText: visible, startedInsideComment: startedInside };
       }
       state.inComment = false;
       i = closeIdx + 3;
@@ -400,12 +466,12 @@ function scanLineHtmlComments(line, state) {
   }
 
   if (startedInside || state.inComment) {
-    return { kind: 'comment', visibleText: visible };
+    return { kind: 'comment', visibleText: visible, startedInsideComment: startedInside };
   }
   if (line.includes('<!--') && visible.trim() === '') {
-    return { kind: 'comment', visibleText: '' };
+    return { kind: 'comment', visibleText: '', startedInsideComment: false };
   }
-  return { kind: 'prose', visibleText: visible };
+  return { kind: 'prose', visibleText: visible, startedInsideComment: false };
 }
 
 function createMarkdownState() {
@@ -417,18 +483,18 @@ function createMarkdownState() {
 
 /**
  * Advance mutually exclusive fenced-code and HTML-comment states for `line`.
- * Returns `{ kind: 'fence' | 'comment' | 'prose', visibleText: string }`.
+ * Returns `{ kind: 'fence' | 'comment' | 'prose', visibleText: string, startedInsideComment: boolean }`.
  */
 function classifyMarkdownLine(line, state) {
   if (state.fence.inFence) {
     updateFenceState(line, state.fence);
-    return { kind: 'fence', visibleText: line };
+    return { kind: 'fence', visibleText: line, startedInsideComment: false };
   }
   if (state.comment.inComment) {
     return scanLineHtmlComments(line, state.comment);
   }
   if (updateFenceState(line, state.fence)) {
-    return { kind: 'fence', visibleText: line };
+    return { kind: 'fence', visibleText: line, startedInsideComment: false };
   }
   return scanLineHtmlComments(line, state.comment);
 }
@@ -505,10 +571,12 @@ function hasVisibleMarkdownContent(lines) {
 
 /**
  * Find closing `]` matching `[` at `startIdx`, skipping backslash escapes and
- * inline code spans so labels like `` [release `guide`] `` stay intact.
+ * inline code spans. When `allowNested` is true, permits balanced nested `[...]`
+ * (for linked images such as `[![badge](badge.png)](README.md)`).
  */
-function findMatchingBracket(text, startIdx) {
+function findMatchingBracket(text, startIdx, { allowNested = false } = {}) {
   let i = startIdx + 1;
+  let depth = 0;
   while (i < text.length) {
     const ch = text[i];
     if (ch === '\\' && i + 1 < text.length) {
@@ -528,11 +596,16 @@ function findMatchingBracket(text, startIdx) {
       continue;
     }
     if (ch === '[') {
-      // Unescaped nested `[` cannot appear inside a link label.
-      return -1;
+      if (!allowNested) return -1;
+      depth += 1;
+      i += 1;
+      continue;
     }
     if (ch === ']') {
-      return i;
+      if (depth === 0) return i;
+      depth -= 1;
+      i += 1;
+      continue;
     }
     i += 1;
   }
@@ -547,7 +620,6 @@ function collectReferencedLabelsInChunk(text, referenced) {
       i += 2;
       continue;
     }
-    // Top-level inline code spans (e.g. `` `[1.0.0]` ``) are not reference links.
     if (ch === '`') {
       let ticks = 1;
       while (i + ticks < text.length && text[i + ticks] === '`') ticks += 1;
@@ -562,7 +634,6 @@ function collectReferencedLabelsInChunk(text, referenced) {
         const inner = text.slice(i + 1, close);
         const next = text[close + 1];
         if (next === '(') {
-          // Inline link `[text](url)`, not a reference link.
           i = close + 1;
           continue;
         }
@@ -614,13 +685,13 @@ function collectReferencedLabels(lines) {
 
 /**
  * Extract the markdown body for `version` from a Keep a Changelog file.
- * Supports CommonMark 0–3-space indented ATX headings, keeps fenced-code and
- * HTML-comment states mutually exclusive (respecting inline code spans),
- * respects CommonMark's paragraph-interruption rule for reference definitions,
- * stops at the next level-1 or level-2 heading, preserves any link reference
- * definitions referenced by the body anywhere in the file, drops unreferenced
- * definitions, and returns `null` if no visible non-empty section matches
- * `version`.
+ * Supports CommonMark 0–3-space indented ATX headings (even when a heading line
+ * trails into a multiline HTML comment), keeps fenced-code and HTML-comment
+ * states mutually exclusive (respecting inline code spans), respects
+ * CommonMark's paragraph-interruption rule for reference definitions, stops at
+ * the next level-1 or level-2 heading, preserves any link reference definitions
+ * referenced by the body anywhere in the file, drops unreferenced definitions,
+ * and returns `null` if no visible non-empty section matches `version`.
  */
 export function extractChangelogSection(markdown, version) {
   const lines = markdown.replace(/\r\n?/g, '\n').split('\n');
@@ -660,12 +731,16 @@ export function extractChangelogSection(markdown, version) {
     const state = createMarkdownState();
     for (let i = 0; i < lines.length; i += 1) {
       const line = lines[i];
-      if (classifyMarkdownLine(line, state).kind !== 'prose') {
+      const info = classifyMarkdownLine(line, state);
+      if (info.kind === 'fence' || info.startedInsideComment) {
         if (capturing) captured.push({ index: i, line });
         continue;
       }
 
-      const headingMatch = /^ {0,3}(#{1,2})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$/.exec(line);
+      // Check ATX headings against visibleText before any trailing `<!--` comment.
+      const headingMatch = /^ {0,3}(#{1,2})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$/.exec(
+        info.visibleText,
+      );
       if (headingMatch) {
         const level = headingMatch[1].length;
         if (capturing) break;
@@ -717,11 +792,11 @@ export function extractChangelogSection(markdown, version) {
 
 /**
  * Return true if `docs/release-notes.md` explicitly describes Nexus release `tag`.
- * Ignores fenced code blocks and HTML comments, checks the `Ferrum Nexus` row of
- * the Supported combination table when present (so a Ferrum Edge version mention
- * never matches a stale Nexus document), and otherwise requires the document's
- * first level-1 title heading (`# ...`) to start with `Ferrum Nexus` immediately
- * followed by `tag`.
+ * Ignores fenced code blocks and HTML comments, checks the `Ferrum Nexus` row
+ * inside the `## Supported combination` section when present (so tables in
+ * upgrade examples elsewhere in the document never match a stale doc), and
+ * otherwise requires the document's first level-1 title heading (`# ...`) to
+ * start with `Ferrum Nexus` immediately followed by `tag`.
  */
 export function releaseNotesMatchesNexusTag(markdown, tag) {
   const lines = markdown.replace(/\r\n?/g, '\n').split('\n');
@@ -734,27 +809,29 @@ export function releaseNotesMatchesNexusTag(markdown, tag) {
   const proseLines = [];
   const state = createMarkdownState();
   for (const line of lines) {
-    const { kind, visibleText } = classifyMarkdownLine(line, state);
-    if (kind === 'prose') {
-      proseLines.push(visibleText);
+    const info = classifyMarkdownLine(line, state);
+    if (info.kind !== 'fence' && !info.startedInsideComment && info.visibleText.trim() !== '') {
+      proseLines.push(info.visibleText);
     }
   }
 
-  let sawNexusRow = false;
+  let inSupportedCombination = false;
   for (const line of proseLines) {
+    const headingMatch = /^ {0,3}(#{1,2})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$/.exec(line);
+    if (headingMatch) {
+      const level = headingMatch[1].length;
+      const text = (headingMatch[2] ?? '').trim();
+      inSupportedCombination = level === 2 && /^Supported combination$/i.test(text);
+      continue;
+    }
+    if (!inSupportedCombination) continue;
     const rowMatch = nexusRowPattern.exec(line);
     if (!rowMatch) continue;
-    sawNexusRow = true;
     const versionCell = rowMatch[1]
       .trim()
       .replace(/^`+|`+$/g, '')
       .trim();
-    if (versionCell === tag) {
-      return true;
-    }
-  }
-  if (sawNexusRow) {
-    return false;
+    return versionCell === tag;
   }
 
   for (const line of proseLines) {
@@ -781,6 +858,14 @@ function encodePathSegmentPreservingPercent(segment) {
   });
 }
 
+function encodeInlineUnsafeQueryOrHash(value) {
+  return value.replace(/[()\s]/g, (ch) => {
+    if (ch === '(') return '%28';
+    if (ch === ')') return '%29';
+    return encodeURIComponent(ch);
+  });
+}
+
 function rewriteRelativeTarget(rawTarget, { root, baseDir, serverUrl, repo, ref }) {
   const trimmed = rawTarget.trim();
   const isAngleBracketed = trimmed.startsWith('<') && trimmed.endsWith('>');
@@ -798,10 +883,10 @@ function rewriteRelativeTarget(rawTarget, { root, baseDir, serverUrl, repo, ref 
 
   const hashIdx = unwrapped.indexOf('#');
   const withoutHash = hashIdx === -1 ? unwrapped : unwrapped.slice(0, hashIdx);
-  const hash = hashIdx === -1 ? '' : unwrapped.slice(hashIdx);
+  const hash = hashIdx === -1 ? '' : encodeInlineUnsafeQueryOrHash(unwrapped.slice(hashIdx));
   const queryIdx = withoutHash.indexOf('?');
   const pathPart = queryIdx === -1 ? withoutHash : withoutHash.slice(0, queryIdx);
-  const query = queryIdx === -1 ? '' : withoutHash.slice(queryIdx);
+  const query = queryIdx === -1 ? '' : encodeInlineUnsafeQueryOrHash(withoutHash.slice(queryIdx));
 
   if (!pathPart) return rawTarget;
 
@@ -933,14 +1018,16 @@ function rewriteInlineLinksInText(text, ctx) {
     }
 
     if (text[i] === '[') {
-      const closeBracket = findMatchingBracket(text, i);
+      const closeBracket = findMatchingBracket(text, i, { allowNested: true });
       if (closeBracket !== -1 && text[closeBracket + 1] === '(') {
         const tail = parseInlineLinkTail(text, closeBracket + 1);
         if (tail) {
+          const innerLabel = rewriteInlineLinksInText(text.slice(i + 1, closeBracket), ctx);
           const rawTarget = text.slice(tail.targetStart, tail.targetEnd);
           const rewritten = rewriteRelativeTarget(rawTarget, ctx);
           out +=
-            text.slice(i, tail.targetStart) +
+            `[${innerLabel}]` +
+            text.slice(closeBracket + 1, tail.targetStart) +
             rewritten +
             text.slice(tail.targetEnd, tail.closeIdx + 1);
           i = tail.closeIdx + 1;
@@ -957,11 +1044,11 @@ function rewriteInlineLinksInText(text, ctx) {
 }
 
 /**
- * Rewrite repository-relative Markdown links (inline, including multiline
- * destinations and quoted titles, and CommonMark reference definitions) to
- * absolute GitHub blob/tree URLs pinned to `ref` so links work on GitHub
- * Releases pages. Skips fenced code blocks, 4-space indented code blocks,
- * inline code spans, escaped brackets, and HTML comments.
+ * Rewrite repository-relative Markdown links (inline, including linked images,
+ * multiline destinations, and quoted titles, and CommonMark reference
+ * definitions) to absolute GitHub blob/tree URLs pinned to `ref` so links work
+ * on GitHub Releases pages. Skips fenced code blocks, 4-space indented code
+ * blocks, inline code spans, escaped brackets, and HTML comments.
  */
 export function rewriteRelativeLinks(
   markdown,
@@ -1001,7 +1088,6 @@ export function rewriteRelativeLinks(
       continue;
     }
     if (line.trim() === '') {
-      // Blank lines keep an indented code block open if the next non-blank line is indented.
       if (inIndentedCode) {
         out.push(line);
       } else {

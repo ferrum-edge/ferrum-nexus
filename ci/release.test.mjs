@@ -154,6 +154,21 @@ test('verifyReleaseTag ignores custom npm_config_prefix and npm_config_workspace
     encoding: 'utf8',
     env: { ...process.env, npm_config_prefix: join(cleanRoot, 'custom-npm-prefix') },
   });
+
+  // Project .npmrc setting a workspace filter must fail closed.
+  writeFileSync(join(root, '.npmrc'), 'workspace=shared\n');
+  assert.match(verifyReleaseTag({ root, tag: 'v1.2.3' }).errors[0], /Project \.npmrc/);
+
+  // Explicitly listed literal workspace missing its package.json must fail.
+  const missingWsRoot = makeFixture(t, {
+    version: '1.2.3',
+    workspaces: ['shared', 'server', 'web'],
+    workspaceDirs: ['shared', 'server'],
+  });
+  assert.match(
+    verifyReleaseTag({ root: missingWsRoot, tag: 'v1.2.3' }).errors[0],
+    /missing web\/package\.json/,
+  );
 });
 
 test('verifyReleaseTag supports prerelease tags, quoted values, and inline comments', (t) => {
@@ -171,7 +186,10 @@ test('verifyReleaseTag supports prerelease tags, quoted values, and inline comme
   );
   assert.equal(verifyReleaseTag({ root, tag: 'v1.3.0-rc.1' }).ok, true);
 
-  writeFileSync(join(root, 'release', 'compatibility.env'), 'NEXUS_RELEASE_TAG=v1.3.0-rc.1 # ok\n');
+  writeFileSync(
+    join(root, 'release', 'compatibility.env'),
+    'NEXUS_RELEASE_TAG=v1.3.0-rc.1 # ok\nOPTIONAL_SETTING=\n',
+  );
   assert.equal(verifyReleaseTag({ root, tag: 'v1.3.0-rc.1' }).ok, true);
 });
 
@@ -284,6 +302,11 @@ test('extractChangelogSection preserves inline-code labels, paragraph continuati
     '',
     '- Automated releases.',
     '',
+    '## [1.2.2] <!-- old entry',
+    '-->',
+    '',
+    'Old 1.2.2 body must not bleed into 1.2.3.',
+    '',
     '# Appendix',
     '',
     'Should not appear in 1.2.3 notes.',
@@ -307,6 +330,7 @@ test('extractChangelogSection preserves inline-code labels, paragraph continuati
   assert.match(extracted, /fake heading inside code block/);
   assert.match(extracted, /# Fake H1 inside code block/);
   assert.match(extracted, /- Automated releases\./);
+  assert.doesNotMatch(extracted, /1\.2\.2/);
   assert.doesNotMatch(extracted, /# Appendix/);
   assert.doesNotMatch(extracted, /Should not appear/);
   assert.match(extracted, /\[guide link\]: https:\/\/example\.com\/guide/);
@@ -349,14 +373,23 @@ test('releaseNotesMatchesNexusTag checks Nexus table row or anchored first H1 ti
     '',
     '`v1.0.0` pairs with Ferrum Edge `v1.0.1`.',
     '',
+    '## Supported combination',
+    '',
     '| Component | Version | Pinned as |',
     '| --- | --- | --- |',
     '| Ferrum Nexus | `v1.0.0` | Build from `v1.0.0` |',
     '| Ferrum Edge | `v1.0.1` | `ferrumedge/ferrum-edge:v1.0.1@sha256:aaa` |',
+    '',
+    '## Upgrading example',
+    '',
+    '| Component | Version | Notes |',
+    '| --- | --- | --- |',
+    '| Ferrum Nexus | `v1.0.2` | Example target |',
   ].join('\n');
 
   assert.equal(releaseNotesMatchesNexusTag(tableNotes, 'v1.0.0'), true);
   assert.equal(releaseNotesMatchesNexusTag(tableNotes, 'v1.0.1'), false);
+  assert.equal(releaseNotesMatchesNexusTag(tableNotes, 'v1.0.2'), false);
 
   const upgradeSubheadingNotes = [
     '# Ferrum Nexus v2.0.0 release notes',
@@ -412,6 +445,7 @@ test('rewriteRelativeLinks skips indented code and escaped brackets, handles tit
     'See [Security](SECURITY.md), [Upgrading](docs/operations.md#upgrading), [Dir](docs),',
     '[Encoded](docs/Getting%20Started.md), [Emoji](docs/🚀.md), [Escaped](docs/Guide\\(v2\\).md),',
     '[Plan](docs/Plan\\(draft.md), [Titled](docs/operations.md "Ops (beta"),',
+    '[![badge](docs/badge.png)](README.md), [Frag](docs/operations.md#sec\\(1\\)),',
     '\\[literal](README.md), [External](https://example.com/a), [Anchor](#top), and `[inline](SECURITY.md)`.',
     '',
     '    [indented-code](README.md)',
@@ -467,6 +501,14 @@ test('rewriteRelativeLinks skips indented code and escaped brackets, handles tit
   assert.match(
     rewritten,
     /\[Titled\]\(https:\/\/github\.com\/ferrum-edge\/ferrum-nexus\/blob\/abc123\/docs\/operations\.md "Ops \(beta"\)/,
+  );
+  assert.match(
+    rewritten,
+    /\[!\[badge\]\(https:\/\/github\.com\/ferrum-edge\/ferrum-nexus\/blob\/abc123\/docs\/badge\.png\)\]\(https:\/\/github\.com\/ferrum-edge\/ferrum-nexus\/blob\/abc123\/README\.md\)/,
+  );
+  assert.match(
+    rewritten,
+    /\[Frag\]\(https:\/\/github\.com\/ferrum-edge\/ferrum-nexus\/blob\/abc123\/docs\/operations\.md#sec%281%29\)/,
   );
   assert.match(rewritten, /\\\[literal\]\(README\.md\)/);
   assert.match(rewritten, / {4}\[indented-code\]\(README\.md\)/);
@@ -759,6 +801,30 @@ test('CLI enforces per-subcommand flags, rejects aliased/symlink-parent/dangling
           'v2.0.0',
           '--output',
           'alias/../out',
+          '--github-output',
+          'real/out',
+        ],
+        { cwd: outDir, stdio: 'pipe' },
+      ),
+    (err) => err.status === 2,
+  );
+  assert.equal(existsSync(join(outDir, 'real', 'out')), false);
+
+  // Nested symlink whose target contains `..`: nested -> alias/../out === real/out.
+  symlinkSync('alias/../out', join(outDir, 'nested-out'));
+  assert.throws(
+    () =>
+      execFileSync(
+        process.execPath,
+        [
+          CLI_PATH,
+          'notes',
+          '--root',
+          root,
+          '--tag',
+          'v2.0.0',
+          '--output',
+          'nested-out',
           '--github-output',
           'real/out',
         ],

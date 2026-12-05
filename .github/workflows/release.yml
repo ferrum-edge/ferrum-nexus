@@ -288,6 +288,19 @@ jobs:
             exit 1
           fi
 
+          # Check the published-release endpoint directly first so a same-tag
+          # draft cannot race `gh release view` and fail an already-published rerun.
+          pub_err="$RUNNER_TEMP/release-pub.err"
+          if published_url=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --jq '.html_url' 2>"$pub_err"); then
+            echo "::notice::GitHub Release for $TAG already exists at $published_url; skipping creation."
+            printf 'GitHub Release for `%s` already published: %s\n' "$TAG" "$published_url" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          if ! grep -q 'HTTP 404' "$pub_err"; then
+            cat "$pub_err" >&2
+            exit 1
+          fi
+
           if existing=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json url,isDraft 2>"$view_err"); then
             is_draft=$(jq -r '.isDraft' <<< "$existing")
             existing_url=$(jq -r '.url' <<< "$existing")
@@ -327,15 +340,11 @@ jobs:
             exit 0
           fi
 
-          # Handle a concurrent publisher creating the same release cleanly.
-          if existing=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json url,isDraft 2>/dev/null); then
-            is_draft=$(jq -r '.isDraft' <<< "$existing")
-            existing_url=$(jq -r '.url' <<< "$existing")
-            if [ "$is_draft" != true ]; then
-              echo "::notice::GitHub Release for $TAG was published concurrently at $existing_url; skipping creation."
-              printf 'GitHub Release for `%s` already published: %s\n' "$TAG" "$existing_url" >> "$GITHUB_STEP_SUMMARY"
-              exit 0
-            fi
+          # Handle a concurrent publisher creating the same published release cleanly.
+          if published_url=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --jq '.html_url' 2>/dev/null); then
+            echo "::notice::GitHub Release for $TAG was published concurrently at $published_url; skipping creation."
+            printf 'GitHub Release for `%s` already published: %s\n' "$TAG" "$published_url" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
           fi
 
           cat "$create_err" >&2

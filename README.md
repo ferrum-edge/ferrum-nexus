@@ -285,9 +285,9 @@ your checkout, so check out a published release tag from the
 
 The four secrets and the Edge image are required. Keep the secrets stable for
 the life of the stack: store them in a secret manager instead of generating new
-ones on restart. Run from the repository root. The
-[verbatim quickstart gate](docs/release-notes.md#release-step) runs this exact
-block in a clean runner for every release tag:
+ones on restart. Run from the repository root. The [verbatim quickstart gate](docs/release-notes.md#release-step) runs this exact
+block in a clean runner before each release is published (and can be run on demand
+for earlier tags):
 
 <!-- compose-quickstart:start -->
 

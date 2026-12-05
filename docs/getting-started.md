@@ -25,8 +25,9 @@ without the web UI. The matching UI steps are noted as you go.
 >   `NEXUS_ALLOW_PRIVATE_UPSTREAMS`), so step 5's `servers[0].url` must be a
 >   public HTTPS backend.
 >
-> Every release's [verbatim quickstart gate](release-notes.md#release-step)
-> follows this path.
+> The [verbatim quickstart gate](release-notes.md#release-step) follows this path
+> automatically before each release is published (and can be run on demand for
+> earlier tags).
 
 ---
 
