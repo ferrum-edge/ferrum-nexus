@@ -1,12 +1,21 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
+import { domainToASCII } from 'node:url';
+
 import nodemailer from 'nodemailer';
+import addressparser from 'nodemailer/lib/addressparser';
 
 import { parseSenderAddress, sameEnvelopeSender } from './sender-address.js';
 
 // 64 + 1 + 189 = 254 octets, the most a 256-octet reverse path leaves for the address.
 const LONGEST_PATH = `${'a'.repeat(64)}@${'b'.repeat(61)}.${'c'.repeat(61)}.${'d'.repeat(60)}.test`;
+// A UTF-8 local part with A-label domain labels: 127 octets as validated, but
+// 287 if the A-labels were decoded, as Nodemailer does beside a UTF-8 local part.
+const A_LABEL = domainToASCII('\u6e2c'.repeat(23));
+const UTF8_LOCAL_A_LABELS = `\u00e1@${[A_LABEL, A_LABEL, A_LABEL, A_LABEL].join('.')}.test`;
+// `"x\ yyy…"` with 60 `y`: 65 octets as written, 64 once the quoted-pair is resolved.
+const QUOTED_PAIR_64 = `Desk <"x\\ ${'y'.repeat(60)}"@acme.example>`;
 
 describe('parseSenderAddress', () => {
   for (const [value, name, address] of [
@@ -22,7 +31,7 @@ describe('parseSenderAddress', () => {
     ['nexus@localhost', '', 'nexus@localhost'],
     // Valid RFC 5322 forms v1.0.0 already rendered correctly.
     ['Acme "Production" <portal@acme.example>', 'Acme Production', 'portal@acme.example'],
-    ['portal@acme.example (Acme Portal)', '', 'portal@acme.example'],
+    ['portal@acme.example (Acme Portal)', 'Acme Portal', 'portal@acme.example'],
     ['Acme (Support) <portal@acme.example>', 'Acme', 'portal@acme.example'],
     ['"smtp sender"@acme.example', '', '"smtp sender"@acme.example'],
     ['Acme <"smtp sender"@acme.example>', 'Acme', '"smtp sender"@acme.example'],
@@ -33,8 +42,20 @@ describe('parseSenderAddress', () => {
     [LONGEST_PATH, '', LONGEST_PATH],
     // A backslash-escaped space is the same mailbox as the plain quoted one.
     ['"service\\ desk"@acme.example', '', '"service desk"@acme.example'],
+    [QUOTED_PAIR_64, 'Desk', `"x ${'y'.repeat(60)}"@acme.example`],
+    // Quotes a local part does not need are dropped: the same mailbox.
+    ['"portal"@acme.example', '', 'portal@acme.example'],
+    ['"\u00e9"@acme.example', '', '\u00e9@acme.example'],
+    // RFC 6531 UTF-8 in a quoted local part, and RFC 6532 Unicode space in a quoted name.
+    ['Desk <"p\u00f6rtal team"@acme.example>', 'Desk', '"p\u00f6rtal team"@acme.example'],
+    [
+      '"Assistance\u00a0Nexus" <portal@acme.example>',
+      'Assistance\u00a0Nexus',
+      'portal@acme.example',
+    ],
     // RFC 6532 UTF-8 local part (the relay must offer SMTPUTF8).
     ['pörtal@acme.example', '', 'pörtal@acme.example'],
+    [UTF8_LOCAL_A_LABELS, '', UTF8_LOCAL_A_LABELS],
     // The 320-character settings bound is the route's; the environment allows a header line.
     [`${'N'.repeat(400)} <portal@acme.example>`, 'N'.repeat(400), 'portal@acme.example'],
   ] as const) {
@@ -55,6 +76,11 @@ describe('parseSenderAddress', () => {
       '"service desk"@acme.example',
     );
     assert.equal(parseSenderAddress('portal@[192.0.2.1]')?.envelope, 'portal@[192.0.2.1]');
+    // Every limit holds for the envelope as sent: the canonical local part, the A-label domain.
+    const quoted = parseSenderAddress(QUOTED_PAIR_64)?.envelope ?? '';
+    assert.equal(Buffer.byteLength(quoted.slice(0, quoted.lastIndexOf('@'))), 64);
+    assert.equal(parseSenderAddress(UTF8_LOCAL_A_LABELS)?.envelope, UTF8_LOCAL_A_LABELS);
+    assert.equal(Buffer.byteLength(UTF8_LOCAL_A_LABELS), 127);
   });
 
   it('always terminates on whitespace other than space and tab', () => {
@@ -66,7 +92,18 @@ describe('parseSenderAddress', () => {
       ]) {
         assert.equal(parseSenderAddress(value), null, JSON.stringify(value));
       }
+      // Inside a quoted display name or a comment it is text (RFC 6532), but
+      // never inside a quoted local part.
+      assert.ok(parseSenderAddress(`"Acme${space}Portal" <portal@acme.example>`));
+      assert.ok(parseSenderAddress(`portal@acme.example (Acme${space}Portal)`));
+      assert.equal(parseSenderAddress(`"a${space}b"@acme.example`), null);
     }
+  });
+
+  it('refuses an unpaired UTF-16 surrogate, which UTF-8 would turn into U+FFFD', () => {
+    assert.equal(parseSenderAddress('portal\ud800@acme.example'), null);
+    assert.equal(parseSenderAddress('"Acme \udc00" <portal@acme.example>'), null);
+    assert.ok(parseSenderAddress('\u{1f600}@acme.example'));
   });
 
   for (const value of [
@@ -115,7 +152,7 @@ describe('parseSenderAddress', () => {
     '"angle<team"@acme.example',
     '"a\\"b"@acme.example',
     '"back\\\\slash"@acme.example',
-    '"é"@acme.example',
+    `Desk <"x\\ ${'y'.repeat(61)}"@acme.example>`,
     `a@${'b'.repeat(250)}.example`,
   ]) {
     it(`refuses ${JSON.stringify(value.slice(0, 60))}`, () => {
@@ -123,7 +160,7 @@ describe('parseSenderAddress', () => {
     });
   }
 
-  it('accepts only values Nodemailer renders as the same mailbox, in the header and the envelope', async () => {
+  it('renders each accepted sender as the same mailbox, in the header and the envelope', async () => {
     const renderer = nodemailer.createTransport({ streamTransport: true, buffer: true });
     for (const value of [
       'no-reply@acme.example',
@@ -134,6 +171,11 @@ describe('parseSenderAddress', () => {
       '"smtp sender"@acme.example',
       '"service\\ desk"@acme.example',
       'Desk <"service\\ desk"@acme.example>',
+      QUOTED_PAIR_64,
+      '"portal"@acme.example',
+      'Desk <"p\u00f6rtal team"@acme.example>',
+      '"Assistance\u00a0Nexus" <portal@acme.example>',
+      UTF8_LOCAL_A_LABELS,
       'Portal <no-reply@exämple.de>',
       'Portal <pörtal@exämple.de>',
       'portal@[192.0.2.1]',
@@ -142,7 +184,12 @@ describe('parseSenderAddress', () => {
     ]) {
       const parsed = parseSenderAddress(value);
       assert.ok(parsed, value);
-      const info = await renderer.sendMail({ from: value, to: 'reader@example.test', text: 'x' });
+      // The transport renders the validated mailbox, not the raw value.
+      const info = await renderer.sendMail({
+        from: { name: parsed.name, address: parsed.address },
+        to: 'reader@example.test',
+        text: 'x',
+      });
       assert.ok(sameEnvelopeSender(info.envelope.from as string, parsed), value);
       // Unfold the header first: a long address is folded onto a continuation line.
       const header =
@@ -150,7 +197,9 @@ describe('parseSenderAddress', () => {
           .toString()
           .replace(/\r?\n[ \t]+/g, ' ')
           .match(/^From: (.*)\r?$/m)?.[1] ?? '';
-      assert.equal(parseSenderAddress(header)?.envelope, parsed.envelope, `${value} -> ${header}`);
+      const [inHeader] = addressparser(header);
+      const headerAddress = inHeader && 'address' in inHeader ? (inHeader.address ?? '') : '';
+      assert.ok(sameEnvelopeSender(headerAddress, parsed), `${value} -> ${header}`);
     }
   });
 

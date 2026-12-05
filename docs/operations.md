@@ -1015,10 +1015,14 @@ name with a comma: `"Acme, Inc." <no-reply@example.com>`). Comments, quoted
 local parts, internationalised domains and IPv4 or `IPv6:` address literals are
 accepted. Limits:
 
-- At most 64 octets before the `@` and 254 in all, counted with the domain
-  IDNA-encoded, and labels of at most 63 octets.
-- A quoted local part may not contain `"`, `\` or angle brackets.
-- A UTF-8 local part works only through a relay that offers SMTPUTF8.
+- At most 64 octets before the `@` and 254 in all, counted as Nexus sends the
+  address: the domain IDNA-encoded, and a quoted local part in its plain
+  spelling (`"service\ desk"` is sent as `"service desk"`, and `"portal"` as
+  `portal`). Domain labels are at most 63 octets.
+- A quoted local part may not contain `"`, `\`, angle brackets or whitespace
+  other than a space.
+- A UTF-8 local part, quoted or not, works only through a relay that offers
+  SMTPUTF8.
 - The whole value, display name and comments included, is at most 998
   characters in `NEXUS_EMAIL_FROM` (one header line) and 320 in the settings
   field.
@@ -1036,7 +1040,9 @@ migration. A stored From address that is not valid does not stop the server,
 but **Send test email** reports `Invalid SMTP sender`, the server logs the
 problem once, and the outbox holds every message as `pending` without spending
 its retries. Save a valid address in Settings → Email, or clear the field to
-fall back to `NEXUS_EMAIL_FROM`, and the held mail is sent on the next poll.
+fall back to `NEXUS_EMAIL_FROM`, and delivery resumes on the next poll. Each
+held message goes out once it is due: mail that 1.0.0 already scheduled for a
+later retry waits for that time, and a long queue drains a batch per poll.
 
 Held mail can still arrive too late to use: a password-reset link expires after
 one hour, and a verification link after 24 hours. Mail that 1.0.0 already sent

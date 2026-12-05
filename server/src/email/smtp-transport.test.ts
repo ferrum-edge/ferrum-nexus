@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { createServer, type Socket } from 'node:net';
 import { after, before, beforeEach, describe, it } from 'node:test';
+import { domainToASCII } from 'node:url';
 
 import type { ApiErrorBody, SmtpTestResponse } from '@ferrum-nexus/shared';
 
@@ -339,6 +340,8 @@ describe('real SMTP transport compatibility', { timeout: 30_000 }, () => {
       'portal@example.test/team',
       'portal@[IPv6:fe80::1%eth0]',
       '"angle<team"@example.test',
+      // An unpaired surrogate, which UTF-8 would deliver as U+FFFD.
+      'portal\ud800@example.test',
     ]) {
       const response = await harness.authed(admin, {
         method: 'PUT',
@@ -408,6 +411,44 @@ describe('real SMTP transport compatibility', { timeout: 30_000 }, () => {
       assert.equal((await harness.store.emailOutbox.findById(queued.entry.id))?.status, 'sent');
     } finally {
       await harness.store.settings.delete('smtp');
+    }
+  });
+
+  it('sends the validated sender as MAIL FROM, within SMTP limits, from the queue', async () => {
+    const aLabel = domainToASCII('\u6e2c'.repeat(23));
+    for (const [from_address, mailFrom] of [
+      // 65 octets as written, 64 once the quoted-pair is resolved: the form sent.
+      [`Desk <"x\\ ${'y'.repeat(60)}"@example.test>`, `"x ${'y'.repeat(60)}"@example.test`],
+      // 127 octets with the A-labels kept; Nodemailer alone would decode them to 287.
+      [
+        `\u00e1@${[aLabel, aLabel, aLabel, aLabel].join('.')}.test`,
+        `\u00e1@${[aLabel, aLabel, aLabel, aLabel].join('.')}.test`,
+      ],
+      // Optional quotes are dropped: the same mailbox, in its plain spelling.
+      ['"portal"@example.test', 'portal@example.test'],
+    ] as const) {
+      try {
+        const saved = await harness.authed(admin, {
+          method: 'PUT',
+          url: '/api/admin/settings',
+          payload: { smtp: { from_address } },
+        });
+        assert.equal(saved.statusCode, 200, saved.body);
+        relay.commands.length = 0;
+        const queued = await harness.services.email.enqueue({
+          to: 'reader@example.test',
+          templateKey: 'password_reset',
+          vars: { reset_url: 'http://127.0.0.1:5173/reset-password?token=limit-reset' },
+        });
+        await harness.tick();
+        const row = await harness.store.emailOutbox.findById(queued.entry.id);
+        assert.equal(row?.status, 'sent', `${from_address}: ${row?.last_error ?? ''}`);
+        assert.equal(row?.attempts, 1);
+        assert.ok(relay.commands.includes(`MAIL FROM:<${mailFrom}>`), relay.commands.join('\n'));
+        assert.ok(Buffer.byteLength(mailFrom) <= 254);
+      } finally {
+        await harness.store.settings.delete('smtp');
+      }
     }
   });
 

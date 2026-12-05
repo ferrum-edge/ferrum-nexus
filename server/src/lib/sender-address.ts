@@ -12,8 +12,10 @@
  * parses to an "address" the relay refuses for every message. So the value is
  * parsed here as one RFC 5322 mailbox, Nodemailer's parse must then find the
  * same address, and the SMTP reverse path it becomes must fit SMTP's limits.
- * The transport compares the envelope Nodemailer actually renders with
- * {@link SenderAddress.envelope} before it connects.
+ * The transport then sends exactly what was validated: the canonical
+ * {@link SenderAddress.address} as the `From:` mailbox and
+ * {@link SenderAddress.envelope} as `MAIL FROM`, never Nodemailer's re-rendering
+ * of the raw value.
  */
 import { isIPv4, isIPv6 } from 'node:net';
 import { domainToASCII } from 'node:url';
@@ -27,9 +29,10 @@ import addressparser from 'nodemailer/lib/addressparser';
 const LOCAL_ATOM = /^[A-Za-z0-9!#$%&'*+/=?^_`{|}~\u0080-\u{10ffff}-]+$/u;
 /**
  * What a quoted local part may hold once unescaped: printable ASCII except `"`,
- * `\` and angle brackets, which Nodemailer does not carry through unchanged.
+ * `\` and angle brackets, which Nodemailer does not carry through unchanged,
+ * plus UTF-8 (RFC 6531 `qtextSMTP`) other than whitespace.
  */
-const QUOTED_LOCAL_CONTENT = /^[\x20\x21\x23-\x3b\x3d\x3f-\x5b\x5d-\x7e]+$/;
+const QUOTED_LOCAL_CONTENT = /^[\x20\x21\x23-\x3b\x3d\x3f-\x5b\x5d-\x7e\u0080-\u{10ffff}]+$/u;
 /** One host-name label as written: letters (any script), marks, digits, inner hyphens. */
 const WRITTEN_LABEL = /^[\p{L}\p{M}\p{N}](?:[\p{L}\p{M}\p{N}-]*[\p{L}\p{M}\p{N}])?$/u;
 /** One DNS label after IDNA conversion: letters, digits, inner hyphens, at most 63 octets. */
@@ -40,8 +43,16 @@ const IPV6_LITERAL_TAG = /^IPv6:/i;
 const CONTROL_CHARACTER = /[\u0000-\u0008\u000a-\u001f\u007f-\u009f]/u;
 /** RFC 5322 specials, which end an atom. */
 const SPECIALS = '()<>[]:;@\\,."';
-/** Whitespace other than space and tab, which RFC 5322 never allows between tokens. */
+/**
+ * Whitespace other than space and tab. RFC 5322 never allows it between tokens
+ * or in an atom; RFC 6532 allows it inside a quoted display name or a comment.
+ */
 const OTHER_WHITESPACE = /[^\S \t]/u;
+/**
+ * An unpaired UTF-16 surrogate: not a character, so UTF-8 encoding would put
+ * U+FFFD on the wire in its place (a different mailbox from the one checked).
+ */
+const LONE_SURROGATE = /[\ud800-\udfff]/u;
 
 /** RFC 5321 §4.5.3.1.1. */
 const MAX_LOCAL_PART_OCTETS = 64;
@@ -60,11 +71,18 @@ export const SENDER_ADDRESS_RULE =
 
 /** A sender that passed {@link parseSenderAddress}. */
 export interface SenderAddress {
-  /** The display name as written (quoted parts unquoted); empty when there is none. */
+  /**
+   * The display name as Nodemailer reads it (quoted parts unquoted, a trailing
+   * comment as the name when there is no other); empty when there is none.
+   */
   name: string;
-  /** The addr-spec as Nodemailer reads it: the address in the `From:` header. */
+  /**
+   * The canonical addr-spec for the `From:` header: a quoted local part
+   * unescaped and re-quoted, or unquoted when it needs no quotes; the domain as
+   * written.
+   */
   address: string;
-  /** The SMTP reverse path to expect, with the domain IDNA-encoded (see {@link sameEnvelopeSender}). */
+  /** The SMTP reverse path to send: {@link address} with the domain IDNA-encoded. */
   envelope: string;
 }
 
@@ -78,10 +96,10 @@ type Token =
  * Split a header value into RFC 5322 lexical tokens. Comments and folding
  * whitespace are dropped (they are CFWS); an unterminated quoted string,
  * comment or domain literal, a stray `)`, `]` or `\`, or whitespace other than
- * space and tab fails the whole value. Every iteration consumes input.
+ * space and tab outside a quoted string or comment fails the whole value.
+ * Every iteration consumes input or returns.
  */
 function tokenize(value: string): Token[] | null {
-  if (OTHER_WHITESPACE.test(value)) return null;
   const tokens: Token[] = [];
   let i = 0;
   while (i < value.length) {
@@ -128,7 +146,7 @@ function tokenize(value: string): Token[] | null {
       if (raw.slice(1, -1).includes('[') || raw.includes('\\')) return null;
       tokens.push({ kind: 'literal', raw });
       i = end + 1;
-    } else if (chr === ')' || chr === ']' || chr === '\\') {
+    } else if (chr === ')' || chr === ']' || chr === '\\' || OTHER_WHITESPACE.test(chr)) {
       return null;
     } else if ('<>@.,;:'.includes(chr)) {
       tokens.push({ kind: 'special', text: chr });
@@ -137,7 +155,7 @@ function tokenize(value: string): Token[] | null {
       let j = i;
       while (j < value.length) {
         const c = value.charAt(j);
-        if (c === ' ' || c === '\t' || SPECIALS.includes(c)) break;
+        if (c === ' ' || c === '\t' || SPECIALS.includes(c) || OTHER_WHITESPACE.test(c)) break;
         j += 1;
       }
       if (j === i) return null;
@@ -168,19 +186,27 @@ function dotAtom(tokens: readonly Token[]): string[] | null {
   return parts;
 }
 
+function isDotAtom(text: string): boolean {
+  return !OTHER_WHITESPACE.test(text) && text.split('.').every((atom) => LOCAL_ATOM.test(atom));
+}
+
 /**
- * The local part as Nodemailer renders it: a dot-atom as written, or a quoted
- * string re-quoted from its unescaped content (`"service\ desk"` becomes
- * `"service desk"`). `null` when it is neither, or holds what Nodemailer
- * would not carry through unchanged.
+ * The local part in the one spelling Nexus sends (RFC 5321 §4.1.2): a dot-atom
+ * as written; a quoted string unescaped and re-quoted (`"service\ desk"`
+ * becomes `"service desk"`), or unquoted when its content is a dot-atom
+ * (`"portal"` becomes `portal`). `null` when it is neither, or holds what
+ * Nodemailer would not carry through unchanged.
  */
 function canonicalLocalPart(raw: string): string | null {
   if (raw.startsWith('"')) {
     if (raw.length < 2 || !raw.endsWith('"')) return null;
     const content = raw.slice(1, -1).replace(/\\(.)/gsu, '$1');
-    return QUOTED_LOCAL_CONTENT.test(content) ? `"${content}"` : null;
+    if (isDotAtom(content)) return content;
+    return QUOTED_LOCAL_CONTENT.test(content) && !OTHER_WHITESPACE.test(content)
+      ? `"${content}"`
+      : null;
   }
-  return raw.split('.').every((atom) => LOCAL_ATOM.test(atom)) ? raw : null;
+  return isDotAtom(raw) ? raw : null;
 }
 
 /** An SMTP address literal (RFC 5321 §4.1.3): IPv4, or `IPv6:` without a zone identifier. */
@@ -218,8 +244,8 @@ function asciiDomain(domain: string): string | null {
 /**
  * Why an SMTP reverse path would be refused, or `null` when it fits: one local
  * part of at most 64 octets, a domain that is a valid address literal or host
- * name, and a path of at most 256 octets with its angle brackets, both as
- * written and with the domain IDNA-encoded.
+ * name, and a path of at most 256 octets with its angle brackets once the
+ * domain is IDNA-encoded, the form the transport sends.
  */
 export function reversePathProblem(address: string): string | null {
   const at = address.lastIndexOf('@');
@@ -230,21 +256,18 @@ export function reversePathProblem(address: string): string | null {
   }
   const ascii = asciiDomain(address.slice(at + 1));
   if (ascii === null) return 'the domain is not a valid host name or address literal';
-  if (
-    Buffer.byteLength(address) > MAX_REVERSE_PATH_ADDRESS_OCTETS ||
-    Buffer.byteLength(`${local}@${ascii}`) > MAX_REVERSE_PATH_ADDRESS_OCTETS
-  ) {
+  if (Buffer.byteLength(`${local}@${ascii}`) > MAX_REVERSE_PATH_ADDRESS_OCTETS) {
     return `the address is longer than ${MAX_REVERSE_PATH_ADDRESS_OCTETS} octets`;
   }
   return null;
 }
 
 /**
- * Whether the envelope sender Nodemailer rendered is the mailbox that was
- * validated: the same local part once quoted-pairs are resolved (Nodemailer
- * keeps `"service\ desk"` beside a display name and writes `"service desk"`
- * without one, the same mailbox), and the same domain once both are in plain
- * DNS form (Nodemailer may keep a UTF-8 domain beside a UTF-8 local part).
+ * Whether the envelope sender Nodemailer rendered from {@link SenderAddress.address}
+ * is the mailbox that was validated: the same local part in canonical spelling,
+ * and the same domain once both are in plain DNS form (Nodemailer writes a
+ * UTF-8 domain beside a UTF-8 local part). The transport checks this so the
+ * `From:` header names the mailbox it sends as `MAIL FROM`.
  */
 export function sameEnvelopeSender(rendered: string, expected: SenderAddress): boolean {
   const at = rendered.lastIndexOf('@');
@@ -269,13 +292,14 @@ export function sameEnvelopeSender(rendered: string, expected: SenderAddress): b
  * {@link reversePathProblem}), or a value Nodemailer would read differently.
  *
  * A UTF-8 local part is accepted (it needs a relay that offers SMTPUTF8); a
- * quoted local part may not hold `"`, `\` or angle brackets; the domain may
- * be internationalised and is checked in its IDNA-encoded form.
+ * quoted local part may not hold `"`, `\`, angle brackets or whitespace other
+ * than space; the domain may be internationalised. Every limit is checked on
+ * {@link SenderAddress.envelope}, the reverse path the transport sends.
  */
 export function parseSenderAddress(raw: string): SenderAddress | null {
   const value = raw.trim();
   if (value === '' || value.length > MAX_SENDER_VALUE_LENGTH) return null;
-  if (CONTROL_CHARACTER.test(value)) return null;
+  if (CONTROL_CHARACTER.test(value) || LONE_SURROGATE.test(value)) return null;
   const tokens = tokenize(value);
   if (tokens === null) return null;
 
@@ -329,11 +353,7 @@ export function parseSenderAddress(raw: string): SenderAddress | null {
   if (canonicalLocalPart(parsedAddress.slice(0, parsedAt)) !== local) return null;
   if (parsedAddress.slice(parsedAt + 1) !== domain) return null;
 
-  const name = phrase
-    .map((token) =>
-      token.kind === 'quoted' ? token.text : token.kind === 'atom' ? token.text : '.',
-    )
-    .join(' ')
-    .replace(/ \./gu, '.');
-  return { name, address: `${local}@${domain}`, envelope };
+  // The name v1.0.0 rendered: Nodemailer's reading of the phrase, or of a
+  // trailing comment when there is no phrase.
+  return { name: only.name ?? '', address: `${local}@${domain}`, envelope };
 }

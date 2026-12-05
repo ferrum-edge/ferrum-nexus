@@ -344,8 +344,11 @@ export function createSmtpTransport(
       if (sender === null) {
         throw invalidSenderError(`the From address ${SENDER_ADDRESS_RULE}`);
       }
+      // Render the validated mailbox, not the raw value: Nodemailer would
+      // otherwise keep or re-spell parts of it (a quoted-pair, a decoded A-label)
+      // in ways the checks above never saw.
       const compiled = await renderer.sendMail({
-        from: settings.from,
+        from: { name: sender.name, address: sender.address },
         to: mail.to,
         subject: mail.subject,
         html: mail.html,
@@ -367,16 +370,13 @@ export function createSmtpTransport(
           code: 'EENVELOPE',
         });
       }
-      // And it must have kept the sender, in a form SMTP can carry: never an
-      // empty or oversized MAIL FROM on the wire.
+      // And the header must name the validated mailbox, which is what goes out
+      // as MAIL FROM below: never an empty, oversized or different sender.
       const envelopeFrom: unknown = compiled.envelope.from;
-      let senderProblem =
-        typeof envelopeFrom === 'string' ? reversePathProblem(envelopeFrom) : 'it has no address';
-      if (
-        senderProblem === null &&
-        typeof envelopeFrom === 'string' &&
-        !sameEnvelopeSender(envelopeFrom, sender)
-      ) {
+      let senderProblem = reversePathProblem(sender.envelope);
+      if (senderProblem === null && typeof envelopeFrom !== 'string') {
+        senderProblem = 'it has no address';
+      } else if (senderProblem === null && !sameEnvelopeSender(String(envelopeFrom), sender)) {
         senderProblem = `it is not the configured mailbox ${sender.envelope}`;
       }
       if (senderProblem !== null) {
@@ -435,7 +435,10 @@ export function createSmtpTransport(
                 phase = 'data-sent';
               });
             });
-            smtp.send(compiled.envelope, source, (error) => finish(error));
+            // MAIL FROM is the reverse path parseSenderAddress measured, with
+            // the domain IDNA-encoded; Nodemailer would decode it beside a
+            // UTF-8 local part and make the path longer than the one checked.
+            smtp.send({ from: sender.envelope, to: envelopeTo }, source, (error) => finish(error));
           } catch (error) {
             finish(error instanceof Error ? error : new Error(String(error)));
           }
