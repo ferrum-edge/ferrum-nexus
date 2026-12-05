@@ -8,13 +8,14 @@ see [docs/contributing.md](docs/contributing.md).
 
 - Node.js `^22.22.2 || ^24.15.0 || >=26.0.0` (`.nvmrc` pins 22.22.2).
 - node-gyp's build tools: Python 3, plus `make` on Linux and macOS or the
-  Visual Studio C++ Build Tools on Windows. With the npm that Node 22.22.2 and 24.15.0
-  bundle, `npm install` runs `node-gyp rebuild` for `better-sqlite3`, which
-  fails without them even though the package's prebuilt binary means nothing is
-  compiled. `npm install --ignore-scripts && npm rebuild esbuild`, as the Docker
-  image does, avoids them.
-- On Linux, glibc 2.34 or later (or musl): `better-sqlite3`'s prebuilds do not
-  load on older systems. See
+  Visual Studio C++ Build Tools on Windows. With the npm that Node 22.22.2 and
+  24.15.0 bundle, `npm install` runs `node-gyp rebuild` for `better-sqlite3`,
+  which fails without them even though the package's prebuilt binary means
+  nothing is compiled. Running `npm install --ignore-scripts` and then
+  `npm rebuild esbuild`, as the Docker image does, avoids them.
+- On glibc Linux, glibc 2.34 and GCC 11's `libstdc++` or later, at run time:
+  `better-sqlite3`'s glibc prebuilds do not load on older systems (musl Linux
+  has its own prebuild). See
   [Getting started, installing dependencies](docs/getting-started.md#installing-dependencies).
 - A Ferrum Edge gateway, only for end-to-end work. Unit and integration tests run against a
   built-in mock Admin API.

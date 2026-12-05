@@ -141,11 +141,15 @@ See [`docs/architecture.md`](docs/architecture.md) for the full design.
 
 ## Quickstart
 
+Read
+[Installing dependencies](docs/getting-started.md#installing-dependencies)
+first: `npm install` needs node-gyp's build tools (Python 3, plus `make` on Linux
+and macOS or the Visual Studio C++ Build Tools on Windows), and on glibc Linux
+SQLite's prebuilt binary needs glibc 2.34 and GCC 11's `libstdc++` or later at
+run time.
+
 ```bash
-# Node ^22.22.2 || ^24.15.0 || >=26.0.0 (see .nvmrc). npm install also needs
-# node-gyp's build tools (Python 3, plus make, or on Windows the Visual Studio
-# C++ Build Tools) and, on Linux, glibc 2.34 or later. Without them, see
-# docs/getting-started.md#installing-dependencies
+# Node ^22.22.2 || ^24.15.0 || >=26.0.0 (see .nvmrc)
 npm install
 
 cp .env.example .env
