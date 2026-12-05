@@ -6,13 +6,19 @@ name: Verbatim quickstart gate
 # authenticated request through the gateway's :8000 listener. The procedure is
 # in docs/release-notes.md, "Release step".
 #
-# Pull requests that touch the install surface run it against their own head,
-# so a README or Compose change that breaks the documented install is caught
-# before it is tagged.
+# Called by .github/workflows/release.yml on every `v*` tag push before the
+# GitHub Release is published, runnable on demand for any ref, and run on pull
+# requests that touch the install surface against their own head so a README or
+# Compose change that breaks the documented install is caught before it is
+# tagged.
 
 on:
-  push:
-    tags: ['v*']
+  workflow_call:
+    inputs:
+      ref:
+        description: Tag or commit to install
+        required: true
+        type: string
   workflow_dispatch:
     inputs:
       ref:
@@ -55,7 +61,7 @@ jobs:
                 ref=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
               fi
               ;;
-            push) ref=$TAG ;;
+            push) ref=${INPUT_REF:-$TAG} ;;
             pull_request) ref=$PR_HEAD ;;
             *)
               echo "::error::unsupported event $EVENT"

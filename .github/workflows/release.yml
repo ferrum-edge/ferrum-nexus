@@ -1,0 +1,242 @@
+name: Release
+
+# Automated release workflow for Ferrum Nexus: pushing a `v*` tag verifies tag
+# parity and `origin/main` reachability, runs build/test checks and the verbatim
+# quickstart gate, and idempotently publishes the GitHub Release from the
+# matching CHANGELOG.md section (falling back to docs/release-notes.md or
+# GitHub's generated release notes).
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: Verify release tag and build
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+      version: ${{ steps.tag.outputs.version }}
+      prerelease: ${{ steps.tag.outputs.prerelease }}
+      commit: ${{ steps.git.outputs.commit }}
+    steps:
+      # Fetch full history without `ref:` so refs/remotes/origin/main and
+      # refs/tags/* are both present for reachability and tag-target checks.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      - name: Verify tag matches package versions and compatibility record
+        id: tag
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [ "$REF_TYPE" != tag ]; then
+            echo "::error::Release workflow requires a tag ref (got ref_type=$REF_TYPE)"
+            exit 1
+          fi
+          node ci/release.mjs verify-tag --tag "$TAG" --github-output "$GITHUB_OUTPUT"
+
+      - name: Verify tag commit is reachable from origin/main
+        id: git
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+          EXPECTED_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          head_sha=$(git rev-parse 'HEAD^{commit}')
+          if [ "$head_sha" != "$EXPECTED_SHA" ]; then
+            echo "::error::Checked-out commit $head_sha does not match event SHA $EXPECTED_SHA"
+            exit 1
+          fi
+          tag_sha=$(git rev-parse "refs/tags/$TAG^{commit}")
+          if [ "$tag_sha" != "$EXPECTED_SHA" ]; then
+            echo "::error::Tag $TAG points to $tag_sha, not event SHA $EXPECTED_SHA"
+            exit 1
+          fi
+          if ! git rev-parse --verify --quiet 'refs/remotes/origin/main^{commit}' >/dev/null; then
+            echo '::error::refs/remotes/origin/main is missing from the repository checkout'
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor "$EXPECTED_SHA" 'refs/remotes/origin/main'; then
+            echo "::error::Tag $TAG ($EXPECTED_SHA) is not reachable from origin/main"
+            exit 1
+          fi
+          echo "commit=$EXPECTED_SHA" >> "$GITHUB_OUTPUT"
+          echo "Verified $TAG ($EXPECTED_SHA) is reachable from origin/main."
+
+      - name: Install dependencies, typecheck, test, format-check and build
+        env:
+          npm_config_engine_strict: 'true'
+        run: |
+          set -euo pipefail
+          npm ci
+          npm run typecheck
+          npm test
+          npm run format:check
+          npm run build
+
+      - name: Verify release automation tests, pins and quickstart config
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: |
+          set -euo pipefail
+          node --test ci/release.test.mjs
+          node --test ci/check-image-runtime-deps.test.mjs
+          bash ci/check-image-pins.sh
+          env -i PATH="$PATH" HOME="$HOME" bash ci/check-compose-quickstart.sh
+          rm -f docker-compose.yml
+          node ci/release.mjs notes --tag "$TAG" --output "$RUNNER_TEMP/release-notes.md"
+
+  quickstart:
+    name: Verbatim quickstart gate
+    needs: verify
+    uses: ./.github/workflows/quickstart-gate.yml
+    permissions:
+      contents: read
+    with:
+      ref: ${{ needs.verify.outputs.commit }}
+
+  publish:
+    name: Publish GitHub Release
+    needs: [verify, quickstart]
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+
+      - name: Re-verify tag target and extract release notes
+        id: notes
+        env:
+          TAG: ${{ needs.verify.outputs.tag }}
+          EXPECTED_SHA: ${{ needs.verify.outputs.commit }}
+        run: |
+          set -euo pipefail
+          head_sha=$(git rev-parse 'HEAD^{commit}')
+          if [ "$head_sha" != "$EXPECTED_SHA" ]; then
+            echo "::error::Checked-out commit $head_sha does not match verified commit $EXPECTED_SHA"
+            exit 1
+          fi
+          tag_sha=$(git rev-parse "refs/tags/$TAG^{commit}")
+          if [ "$tag_sha" != "$EXPECTED_SHA" ]; then
+            echo "::error::Tag $TAG moved to $tag_sha (expected $EXPECTED_SHA)"
+            exit 1
+          fi
+          if ! git rev-parse --verify --quiet 'refs/remotes/origin/main^{commit}' >/dev/null; then
+            echo '::error::refs/remotes/origin/main is missing from the repository checkout'
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor "$EXPECTED_SHA" 'refs/remotes/origin/main'; then
+            echo "::error::Verified commit $EXPECTED_SHA is no longer reachable from origin/main"
+            exit 1
+          fi
+          node ci/release.mjs notes \
+            --tag "$TAG" \
+            --output "$RUNNER_TEMP/release-notes.md" \
+            --github-output "$GITHUB_OUTPUT"
+
+      - name: Create or publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.verify.outputs.tag }}
+          PRERELEASE: ${{ needs.verify.outputs.prerelease }}
+          COMMIT_SHA: ${{ needs.verify.outputs.commit }}
+          NOTES_SOURCE: ${{ steps.notes.outputs.source }}
+          HAS_NOTES: ${{ steps.notes.outputs.has-notes }}
+        run: |
+          set -euo pipefail
+          title="Ferrum Nexus $TAG"
+          notes_file="$RUNNER_TEMP/release-notes.md"
+          view_err="$RUNNER_TEMP/release-view.err"
+
+          if existing=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json url,isDraft 2>"$view_err"); then
+            is_draft=$(jq -r '.isDraft' <<< "$existing")
+            existing_url=$(jq -r '.url' <<< "$existing")
+            if [ "$is_draft" != true ]; then
+              echo "::notice::GitHub Release for $TAG already exists at $existing_url; skipping creation."
+              printf 'GitHub Release for `%s` already published: %s\n' "$TAG" "$existing_url" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+
+            edit_args=(
+              --repo "$GITHUB_REPOSITORY"
+              --verify-tag
+              --draft=false
+              --title "$title"
+              --target "$COMMIT_SHA"
+            )
+            if [ "$PRERELEASE" = true ]; then
+              edit_args+=(--prerelease=true)
+            else
+              edit_args+=(--prerelease=false)
+            fi
+            if [ "$HAS_NOTES" != true ]; then
+              gh api --method POST "repos/$GITHUB_REPOSITORY/releases/generate-notes" \
+                -f "tag_name=$TAG" \
+                -f "target_commitish=$COMMIT_SHA" \
+                --jq .body > "$notes_file"
+            fi
+            edit_args+=(--notes-file "$notes_file")
+
+            release_url=$(gh release edit "$TAG" "${edit_args[@]}")
+            echo "Published existing draft release: $release_url"
+            printf 'Published GitHub Release for `%s` (notes: `%s`): %s\n' \
+              "$TAG" "$NOTES_SOURCE" "$release_url" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          if ! grep -qi 'release not found' "$view_err"; then
+            cat "$view_err" >&2
+            exit 1
+          fi
+
+          create_args=(
+            --repo "$GITHUB_REPOSITORY"
+            --verify-tag
+            --target "$COMMIT_SHA"
+            --title "$title"
+          )
+          if [ "$PRERELEASE" = true ]; then
+            create_args+=(--prerelease)
+          fi
+          if [ "$HAS_NOTES" = true ]; then
+            create_args+=(--notes-file "$notes_file")
+          else
+            create_args+=(--generate-notes)
+          fi
+
+          release_url=$(gh release create "$TAG" "${create_args[@]}")
+          echo "Created GitHub Release: $release_url"
+          printf 'Published GitHub Release for `%s` (notes: `%s`): %s\n' \
+            "$TAG" "$NOTES_SOURCE" "$release_url" >> "$GITHUB_STEP_SUMMARY"

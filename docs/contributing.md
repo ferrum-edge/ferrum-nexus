@@ -173,11 +173,16 @@ asserts.
 The acceptance suite runs its own stack, but users run the README's full-stack Compose block, so
 that block has its own gate:
 
+- **`release.yml`** (`.github/workflows/`) runs on every `v*` tag push: verifies the tag matches
+  `package.json`, the workspace manifests, and `release/compatibility.env` and is reachable from
+  `origin/main`, runs build/test/pin/quickstart-config checks, invokes **`quickstart-gate.yml`**,
+  and idempotently publishes the GitHub Release from `CHANGELOG.md` (falling back to
+  `docs/release-notes.md` or generated notes) ([release step](release-notes.md#release-step)).
 - **`quickstart-gate.yml`** (`.github/workflows/`) checks out a release in a clean hosted runner,
   runs the lines between the README's `compose-quickstart` markers exactly as written, and follows
-  the getting-started walkthrough to an authenticated request through the gateway
-  ([release step](release-notes.md#release-step)). It runs on every `v*` tag push, on demand for any
-  ref, and on pull requests that touch `README.md`, `docker/`, `release/`, or the gate itself.
+  the getting-started walkthrough to an authenticated request through the gateway. It is called by
+  `release.yml` on every `v*` tag push, and also runs on demand for any ref and on pull requests
+  that touch `README.md`, `docker/`, `release/`, or the gate itself.
 - **The `quickstart-config` CI job** (`ci/check-compose-quickstart.sh`) runs on every push to
   `main` and every pull request. It requires exactly one marked block in the README, ending in
   `docker compose up -d`, repeated verbatim in the Compose example header,

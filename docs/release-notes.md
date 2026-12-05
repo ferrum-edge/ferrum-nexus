@@ -95,19 +95,32 @@ See [known limitations](known-limitations.md) for the current standing limits.
 
 ## Release step
 
-1. Merge the release change and require every check, `acceptance` included, to pass on
-   the merge commit.
-2. Create the release tag at that commit and publish a GitHub release for it with these
-   notes.
-3. Require a green run of the **verbatim quickstart gate** for the tag
-   (`.github/workflows/quickstart-gate.yml`, run by the tag push). In a clean hosted
-   runner it checks out the tag, runs the README's full-stack block — the lines between
-   the `compose-quickstart` markers, exactly as written — waits a bounded time for
-   PostgreSQL, Nexus and the gateway to be healthy, then follows the
-   [getting-started walkthrough](getting-started.md) on that stack: the founding
-   registration with the logged bootstrap token, a published `key_auth` API, an approved
-   access request, an issued key, a `200` through the gateway on `:8000` carrying the
-   expected body, a `401` without the key and a `403` after revocation. Any other
-   outcome fails the run, and the stack is torn down either way. Run it again for any
-   release from **Actions → Verbatim quickstart gate → Run workflow**; `ref` defaults to
-   the latest published release.
+1. Merge the release preparation PR (updating `package.json`, the workspace manifests,
+   `release/compatibility.env`, `CHANGELOG.md`, and this file) and require every check,
+   `acceptance` included, to pass on the merge commit on `main`.
+2. Push the matching version tag at that merge commit (`git tag v<version>` and
+   `git push origin v<version>`).
+3. Pushing the `v*` tag runs the automated **Release** workflow
+   (`.github/workflows/release.yml`) with zero manual publishing steps:
+   - Verifies the tag matches `v<package.json version>`, every workspace `package.json`,
+     and `NEXUS_RELEASE_TAG` in [`release/compatibility.env`](../release/compatibility.env),
+     and that the tagged commit is reachable from `origin/main`.
+   - Runs the release build, typecheck, test, pin, and quickstart-config checks.
+   - Runs the **verbatim quickstart gate** (`.github/workflows/quickstart-gate.yml`)
+     against the verified commit. In a clean hosted runner it checks out the commit, runs
+     the README's full-stack block — the lines between the `compose-quickstart` markers,
+     exactly as written — waits a bounded time for PostgreSQL, Nexus and the gateway to
+     be healthy, then follows the [getting-started walkthrough](getting-started.md) on
+     that stack: the founding registration with the logged bootstrap token, a published
+     `key_auth` API, an approved access request, an issued key, a `200` through the
+     gateway on `:8000` carrying the expected body, a `401` without the key and a `403`
+     after revocation. Any other outcome fails the run, and the stack is torn down either
+     way.
+   - Idempotently publishes the GitHub Release (`Ferrum Nexus v<version>`) using the
+     matching section from [`CHANGELOG.md`](../CHANGELOG.md) (falling back to
+     `docs/release-notes.md` when it references the tag, or GitHub's generated release
+     notes). Re-running the workflow for an already-published tag leaves the existing
+     release untouched.
+4. The verbatim quickstart gate can also be run on demand for any release from
+   **Actions → Verbatim quickstart gate → Run workflow**; `ref` defaults to the latest
+   published release.
