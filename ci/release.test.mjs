@@ -3396,3 +3396,90 @@ test('extractChangelogSection preserves reference definitions whose labels conta
   // Outer destination of nested table ref link must remain literal rather than becoming an autolinked URL.
   assert.ok(resolved.body.includes('| [See [Install][ops\\|install]](README.md) |'));
 });
+
+test('extractChangelogSection dedents 4-space paragraph continuations after dropped defs and rewriteRelativeLinks uses CommonMark tab stops in blockquotes', () => {
+  const root = mkdtempSync(join(tmpdir(), 'nexus-release-dropped-def-bq-tab-'));
+  mkdirSync(join(root, 'docs'), { recursive: true });
+  writeFileSync(join(root, 'docs', 'operations.md'), '# Operations\n');
+  writeFileSync(join(root, 'docs', 'getting-started.md'), '# Getting Started\n');
+  writeFileSync(join(root, 'README.md'), '# README\n');
+
+  // 1. Removing an unused ref def directly above a 4-space-indented paragraph must keep it a paragraph and pin links & refs.
+  writeFileSync(
+    join(root, 'CHANGELOG.md'),
+    [
+      '## [1.2.3]',
+      '',
+      '[unused]: README.md',
+      '    See [migration](docs/operations.md) and [guide].',
+      '    Second continuation line.',
+      '',
+      '[kept]: README.md',
+      '    Also see [kept] and [setup](docs/getting-started.md).',
+      '',
+      '## [1.2.2]',
+      '',
+      '[guide]: docs/operations.md',
+    ].join('\n'),
+  );
+  const resolved = resolveReleaseNotes({
+    root,
+    tag: 'v1.2.3',
+    repo: 'ferrum-edge/ferrum-nexus',
+    ref: 'abc123',
+  });
+  assert.equal(resolved.source, 'CHANGELOG.md');
+  assert.ok(!resolved.body.includes('[unused]:'));
+  assert.ok(
+    resolved.body.startsWith(
+      'See [migration](https://github.com/ferrum-edge/ferrum-nexus/blob/abc123/docs/operations.md) and [guide].\n    Second continuation line.',
+    ),
+  );
+  assert.ok(
+    resolved.body.includes(
+      '[guide]: https://github.com/ferrum-edge/ferrum-nexus/blob/abc123/docs/operations.md',
+    ),
+  );
+  assert.ok(
+    resolved.body.includes(
+      '[kept]: https://github.com/ferrum-edge/ferrum-nexus/blob/abc123/README.md\n    Also see [kept] and [setup](https://github.com/ferrum-edge/ferrum-nexus/blob/abc123/docs/getting-started.md).',
+    ),
+  );
+
+  // 2. CommonMark §2.2 tab stops after `>` markers: `> \t` is 2 columns (paragraph), `> \t  ` and `> > \t` are 4 columns (code).
+  const bqTabInput = [
+    '> ',
+    '> \t[ops](docs/operations.md)',
+    '',
+    '> \t [ops2](docs/operations.md)',
+    '',
+    '>  >\t[ops3](docs/operations.md)',
+    '',
+    '> \t  [code1](docs/operations.md)',
+    '',
+    '> > \t[code2](docs/operations.md)',
+  ].join('\n');
+  const rewritten = rewriteRelativeLinks(bqTabInput, {
+    root,
+    repo: 'ferrum-edge/ferrum-nexus',
+    ref: 'abc123',
+    sourceFile: 'CHANGELOG.md',
+  });
+  assert.ok(
+    rewritten.includes(
+      '> \t[ops](https://github.com/ferrum-edge/ferrum-nexus/blob/abc123/docs/operations.md)',
+    ),
+  );
+  assert.ok(
+    rewritten.includes(
+      '> \t [ops2](https://github.com/ferrum-edge/ferrum-nexus/blob/abc123/docs/operations.md)',
+    ),
+  );
+  assert.ok(
+    rewritten.includes(
+      '>  >\t[ops3](https://github.com/ferrum-edge/ferrum-nexus/blob/abc123/docs/operations.md)',
+    ),
+  );
+  assert.ok(rewritten.includes('> \t  [code1](docs/operations.md)'));
+  assert.ok(rewritten.includes('> > \t[code2](docs/operations.md)'));
+});

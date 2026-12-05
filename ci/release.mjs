@@ -899,16 +899,45 @@ function stripLeadingColumns(str, colsToStrip) {
   return str.slice(i);
 }
 
-function stripBlockquoteMarkers(line, maxDepth = Infinity) {
+function stripBlockquoteMarkers(line, maxDepth = Infinity, startCol = 0) {
   let depth = 0;
   let rest = line;
+  let col = startCol;
   while (depth < maxDepth) {
-    const match = /^ {0,3}>([ \t]?)(.*)$/.exec(rest);
+    const match = /^( {0,3})>([ \t]?)(.*)$/.exec(rest);
     if (!match) break;
     depth += 1;
-    rest = match[1] === '\t' ? `   ${match[2]}` : match[2];
+    col += match[1].length + 1;
+    if (match[2] === '\t') {
+      const tabWidth = 4 - (col % 4);
+      col += tabWidth;
+      rest = `${' '.repeat(tabWidth - 1)}${match[3]}`;
+    } else if (match[2] === ' ') {
+      col += 1;
+      rest = match[3];
+    } else {
+      rest = match[3];
+    }
   }
-  return { depth, rest };
+  // Expand leading tabs in `rest` against the exact column offset `col` after
+  // stripping the blockquote marker(s), per CommonMark §2.2 tab stop rules.
+  if (depth > 0 && /^[ \t]*\t/.test(rest)) {
+    let i = 0;
+    let expanded = '';
+    while (i < rest.length && (rest[i] === ' ' || rest[i] === '\t')) {
+      if (rest[i] === '\t') {
+        const tabWidth = 4 - (col % 4);
+        expanded += ' '.repeat(tabWidth);
+        col += tabWidth;
+      } else {
+        expanded += ' ';
+        col += 1;
+      }
+      i += 1;
+    }
+    rest = expanded + rest.slice(i);
+  }
+  return { depth, rest, endCol: col };
 }
 
 function matchListItemMarker(str, leadingIndent) {
@@ -2640,7 +2669,7 @@ function collectReferenceUsage(lines) {
         state.comment.isType2Block = false;
         i = def.endIndex;
         canStartDef = true;
-        state.canStartBlock = true;
+        state.canStartBlock = false;
         continue;
       }
     }
@@ -3553,7 +3582,7 @@ export function extractChangelogSection(markdown, version) {
         state.comment.isType2Block = false;
         i = def.endIndex;
         canStartDef = true;
-        state.canStartBlock = true;
+        state.canStartBlock = false;
         continue;
       }
       canStartDef = info.kind === 'comment' ? false : state.canStartBlock;
@@ -3799,23 +3828,45 @@ export function extractChangelogSection(markdown, version) {
 
   if (!capturing) return null;
 
+  function dedentParagraphLineAfterDroppedDef(entry, droppedEntry) {
+    if (
+      !entry ||
+      !droppedEntry ||
+      entry.line.trim() === '' ||
+      (entry.kind !== 'prose' && entry.kind !== 'comment') ||
+      entry.blockquoteDepth !== droppedEntry.blockquoteDepth ||
+      (entry.listIndent ?? 0) !== (droppedEntry.listIndent ?? 0)
+    ) {
+      return entry ? entry.line : '';
+    }
+    const split = splitContainerPrefix(entry.line, entry.blockquoteDepth, entry.listIndent ?? 0);
+    if (!split || measureLeadingIndent(split.content) < 4) return entry.line;
+    return `${split.prefix}${split.content.replace(/^[ \t]+/, '')}`;
+  }
+
   const keptWinningKeysInSection = new Set();
   const shadowedKeysInSection = new Set();
   const keptFootnoteKeysInSection = new Set();
-  const nonDefLines = captured
-    .filter(({ index }) => !defLineIndices.has(index) && !footnoteDefLineIndices.has(index))
-    .map(({ index, line }) => {
-      if (keptWinningListDefKeys.has(index)) {
-        keptWinningKeysInSection.add(keptWinningListDefKeys.get(index));
-      }
-      if (shadowedListDefKeys.has(index)) {
-        shadowedKeysInSection.add(shadowedListDefKeys.get(index));
-      }
-      if (keptWinningContainerFootnoteKeys.has(index)) {
-        keptFootnoteKeysInSection.add(keptWinningContainerFootnoteKeys.get(index));
-      }
-      return line;
-    });
+  const nonDefLines = [];
+  for (let idx = 0; idx < captured.length; idx += 1) {
+    const entry = captured[idx];
+    if (defLineIndices.has(entry.index) || footnoteDefLineIndices.has(entry.index)) continue;
+    if (keptWinningListDefKeys.has(entry.index)) {
+      keptWinningKeysInSection.add(keptWinningListDefKeys.get(entry.index));
+    }
+    if (shadowedListDefKeys.has(entry.index)) {
+      shadowedKeysInSection.add(shadowedListDefKeys.get(entry.index));
+    }
+    if (keptWinningContainerFootnoteKeys.has(entry.index)) {
+      keptFootnoteKeysInSection.add(keptWinningContainerFootnoteKeys.get(entry.index));
+    }
+    const prevEntry = idx > 0 ? captured[idx - 1] : null;
+    const lineOut =
+      prevEntry && defLineIndices.has(prevEntry.index)
+        ? dedentParagraphLineAfterDroppedDef(entry, prevEntry)
+        : entry.line;
+    nonDefLines.push(lineOut);
+  }
 
   let nonDefStart = 0;
   let nonDefEnd = nonDefLines.length;
@@ -3920,6 +3971,15 @@ export function extractChangelogSection(markdown, version) {
         bodyLines.push(`${bqPrefix}${listPad}${['<!--', '-->'].join(' ')}`);
       }
     }
+    if (
+      runEnd + 1 < captured.length &&
+      keptFlags[runEnd + 1] &&
+      defLineIndices.has(captured[runEnd].index)
+    ) {
+      bodyLines.push(dedentParagraphLineAfterDroppedDef(captured[runEnd + 1], captured[runEnd]));
+      idx = runEnd + 1;
+      continue;
+    }
     idx = runEnd;
   }
 
@@ -4018,7 +4078,7 @@ export function releaseNotesMatchesNexusTag(markdown, tag) {
         state.comment.isType2Block = false;
         i = containerDef.endIndex;
         canStartDef = true;
-        state.canStartBlock = true;
+        state.canStartBlock = false;
         continue;
       }
     }
@@ -4085,7 +4145,7 @@ export function releaseNotesMatchesNexusTag(markdown, tag) {
         state.comment.isType2Block = false;
         i = def.endIndex;
         canStartDef = true;
-        state.canStartBlock = true;
+        state.canStartBlock = false;
         continue;
       }
     }
@@ -5057,7 +5117,7 @@ export function rewriteRelativeLinks(
         state.comment.isType2Block = false;
         i = def.endIndex;
         canStartDef = true;
-        state.canStartBlock = true;
+        state.canStartBlock = false;
         continue;
       }
     }

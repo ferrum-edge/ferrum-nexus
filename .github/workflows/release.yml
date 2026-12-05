@@ -456,14 +456,23 @@ jobs:
               }')
           fi
 
-          # Recheck all releases (catching newly saved same-tag drafts, concurrent
-          # same-tag publishes, and newly published higher stable releases), and
-          # then recheck the main CI run's final attempt/status as the very last
-          # check immediately before POST.
+          # Recheck all releases (drafts, concurrent publishes, newly published
+          # higher stable releases) and the main CI run's final attempt/status
+          # concurrently right before POST so neither check sits behind the other.
           releases_pre_post="$RUNNER_TEMP/releases-pre-post.json"
-          gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
-            --jq '.[] | {id, tag_name, draft, prerelease, html_url}' \
-            | jq -s '.' > "$releases_pre_post"
+          final_ci_run_file="$RUNNER_TEMP/final-ci-run.json"
+          (
+            gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+              --jq '.[] | {id, tag_name, draft, prerelease, html_url}' \
+              | jq -s '.' > "$releases_pre_post"
+          ) &
+          pid_rel=$!
+          (
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$ci_run_id" > "$final_ci_run_file"
+          ) &
+          pid_ci=$!
+          wait "$pid_rel"
+          wait "$pid_ci"
 
           published_url=$(jq -r --arg tag "$TAG" \
             '[.[] | select(.draft == false and .tag_name == $tag) | .html_url] | first // empty' \
@@ -482,6 +491,16 @@ jobs:
             exit 1
           fi
 
+          final_ci_attempt=$(jq -r '.run_attempt // 1' "$final_ci_run_file")
+          final_ci_status=$(jq -r '.status' "$final_ci_run_file")
+          final_ci_conclusion=$(jq -r '.conclusion // ""' "$final_ci_run_file")
+          if [ "$final_ci_attempt" != "$ci_run_attempt" ] \
+            || [ "$final_ci_status" != completed ] \
+            || [ "$final_ci_conclusion" != success ]; then
+            echo "::error::Main CI run $ci_run_url changed to attempt=$final_ci_attempt status=$final_ci_status conclusion=$final_ci_conclusion before publish; refusing to publish."
+            exit 1
+          fi
+
           if [ "$make_latest" = legacy ]; then
             final_highest=$(jq -r '.[] | select(.draft == false and .prerelease == false) | .tag_name' "$releases_pre_post" \
               | node ci/release.mjs highest-stable)
@@ -495,35 +514,35 @@ jobs:
           fi
           cp "$releases_pre_post" "$releases_before"
 
-          final_ci_run=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$ci_run_id")
-          final_ci_attempt=$(jq -r '.run_attempt // 1' <<< "$final_ci_run")
-          final_ci_status=$(jq -r '.status' <<< "$final_ci_run")
-          final_ci_conclusion=$(jq -r '.conclusion // ""' <<< "$final_ci_run")
-          if [ "$final_ci_attempt" != "$ci_run_attempt" ] \
-            || [ "$final_ci_status" != completed ] \
-            || [ "$final_ci_conclusion" != success ]; then
-            echo "::error::Main CI run $ci_run_url changed to attempt=$final_ci_attempt status=$final_ci_status conclusion=$final_ci_conclusion before publish; refusing to publish."
-            exit 1
-          fi
-
           if created_json=$(gh api --method POST "repos/$GITHUB_REPOSITORY/releases" --input - <<< "$payload" 2>"$create_err"); then
             release_url=$(jq -r '.html_url' <<< "$created_json")
             created_at=$(jq -r '.created_at // empty' <<< "$created_json")
             created_at=${created_at:-$tag_created_at}
             published_at=$(jq -r '.published_at // empty' <<< "$created_json")
 
-            # Read-only post-publish audit: if `legacy` made this release Latest
-            # and a strictly higher stable release with an older Git timestamp
-            # appeared concurrently (before or at our `published_at`), warn
-            # without mutating that release — GitHub's API does not expose
-            # whether an external publisher intentionally set `make_latest=false`.
-            if [ "$make_latest" = legacy ]; then
-              if after_latest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq '.tag_name' 2>/dev/null) \
-                && [ "$after_latest" = "$TAG" ]; then
-                releases_after="$RUNNER_TEMP/releases-after.json"
-                if gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
-                  --jq '.[] | select(.draft == false and .prerelease == false) | {id, tag_name, created_at, published_at}' \
-                  | jq -s '.' > "$releases_after"; then
+            # Read-only post-publish audit:
+            # 1) Warn if a concurrent same-tag draft appeared during POST flight.
+            # 2) If `legacy` made this release Latest and a strictly higher stable
+            #    release with an older Git timestamp appeared concurrently (before
+            #    or at our `published_at`), warn without mutating that release —
+            #    GitHub's API does not expose whether an external publisher
+            #    intentionally set `make_latest=false`.
+            draft_warning=""
+            releases_after="$RUNNER_TEMP/releases-after.json"
+            if gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+              --jq '.[] | {id, tag_name, draft, prerelease, html_url, created_at, published_at}' \
+              | jq -s '.' > "$releases_after"; then
+              concurrent_draft_url=$(jq -r --arg tag "$TAG" \
+                '[.[] | select(.draft == true and .tag_name == $tag) | .html_url] | first // empty' \
+                "$releases_after")
+              if [ -n "$concurrent_draft_url" ]; then
+                draft_warning="A draft GitHub Release for \`$TAG\` appeared concurrently at $concurrent_draft_url while publishing; delete or reconcile the duplicate draft in GitHub Releases."
+                echo "::warning::$draft_warning"
+              fi
+
+              if [ "$make_latest" = legacy ]; then
+                if after_latest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq '.tag_name' 2>/dev/null) \
+                  && [ "$after_latest" = "$TAG" ]; then
                   concurrent_older_tags=$(node -e '
                     const fs = require("node:fs");
                     const before = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
@@ -535,6 +554,7 @@ jobs:
                       before.filter((r) => !r.draft && !r.prerelease).map((r) => r.id),
                     );
                     for (const rel of after) {
+                      if (rel.draft || rel.prerelease) continue;
                       if (oldIds.has(rel.id) || rel.tag_name === ourTag) continue;
                       const pubMs = Date.parse(rel.published_at || "");
                       if (
@@ -572,15 +592,18 @@ jobs:
                       echo "::warning::Could not compare concurrent release $highest_concurrent against $TAG; check GitHub Releases."
                     fi
                   fi
-                else
-                  echo "::warning::Could not verify post-publish Latest against concurrent releases; check GitHub Releases."
                 fi
               fi
+            else
+              echo "::warning::Could not audit post-publish releases for concurrent drafts or Latest ordering; check GitHub Releases."
             fi
 
             echo "Created GitHub Release: $release_url"
             printf 'Published GitHub Release for `%s` (notes: `%s`): %s\n' \
               "$TAG" "$NOTES_SOURCE" "$release_url" >> "$GITHUB_STEP_SUMMARY"
+            if [ -n "$draft_warning" ]; then
+              printf '\n> [!WARNING]\n> %s\n' "$draft_warning" >> "$GITHUB_STEP_SUMMARY"
+            fi
             if [ -n "$latest_warning" ]; then
               printf '\n> [!WARNING]\n> %s\n' "$latest_warning" >> "$GITHUB_STEP_SUMMARY"
             fi
