@@ -447,6 +447,8 @@ describe('real SMTP transport compatibility', { timeout: 30_000 }, () => {
       // Either spelling of an IDNA domain is sent A-label encoded (SMTPUTF8 local part).
       ['p\u00f6rtal@xn--ll-0ea.example', 'p\u00f6rtal@xn--ll-0ea.example'],
       ['p\u00f6rtal@l\u00b7l.example', 'p\u00f6rtal@xn--ll-0ea.example'],
+      // An ideographic full stop separates labels too (UTS #46); ASCII sender.
+      ['portal@\u4f8b\u3048\u3002\u30c6\u30b9\u30c8', 'portal@xn--r8jz45g.xn--zckzah'],
     ] as const) {
       try {
         const saved = await harness.authed(admin, {
@@ -512,6 +514,39 @@ describe('real SMTP transport compatibility', { timeout: 30_000 }, () => {
       }
     });
   }
+
+  it('applies the SMTPUTF8 requirement to a UTF-8 recipient with an ASCII sender', async () => {
+    const mail = { ...MAIL, to: 'l\u00e9a@example.test' };
+    try {
+      for (const offer of [false, 'mentioned'] as const) {
+        relay.state.smtputf8 = offer;
+        relay.commands.length = 0;
+        await assert.rejects(transport.send(mail), (error: unknown) => {
+          assert.ok(error instanceof Error);
+          assert.equal((error as Error & { code?: string }).code, 'EENVELOPE');
+          assert.match(error.message, /does not offer SMTPUTF8/);
+          return true;
+        });
+        assert.equal(
+          relay.commands.some((line) => line.startsWith('MAIL FROM:')),
+          false,
+          `${String(offer)}: ${relay.commands.join('\n')}`,
+        );
+      }
+      assert.deepEqual(relay.messages, []);
+      relay.state.smtputf8 = true;
+      relay.commands.length = 0;
+      await transport.send(mail);
+      const mailFrom = relay.commands.find((line) => line.startsWith('MAIL FROM:')) ?? '';
+      assert.match(mailFrom, / SMTPUTF8$/u, mailFrom);
+      assert.ok(
+        relay.commands.includes('RCPT TO:<l\u00e9a@example.test>'),
+        relay.commands.join('\n'),
+      );
+    } finally {
+      relay.state.smtputf8 = true;
+    }
+  });
 
   it('clears a stored From address back to NEXUS_EMAIL_FROM with null or blank', async () => {
     try {

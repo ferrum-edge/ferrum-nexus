@@ -1013,8 +1013,9 @@ is unset or blank) and a non-blank **From address** setting
 (`smtp.from_address`) must each be exactly one RFC 5322 mailbox that SMTP can
 carry, such as `no-reply@example.com` or `Ferrum Nexus <no-reply@example.com>`
 (quote a display name with a comma: `"Acme, Inc." <no-reply@example.com>`).
-Comments, quoted local parts, internationalised domains and IPv4 or `IPv6:`
-address literals are accepted. Limits:
+Comments, quoted local parts, internationalised domains (labels separated by
+`.` or by the ideographic and fullwidth full stops IDNA treats as `.`) and IPv4
+or `IPv6:` address literals are accepted. Limits:
 
 - At most 64 octets before the `@` and 254 in all, counted as Nexus sends the
   address: the domain IDNA-encoded, and the local part in one canonical
@@ -1032,8 +1033,9 @@ address literals are accepted. Limits:
 - An IPv4 literal may write its octets with leading zeros (`[192.000.002.001]`);
   it is sent as `[192.0.2.1]`.
 - The value is one line: a folded value (one with a line break) is refused.
-  The whole value, display name and comments included, is at most 998
-  characters in `NEXUS_EMAIL_FROM` and 320 in the settings field. Each line of
+  Nexus limits the whole value as entered, display name and comments included,
+  to 998 characters in `NEXUS_EMAIL_FROM` and 320 in the settings field (input
+  limits of its own, separate from SMTP's). Each line of
   the `From:` header Nexus writes from it must fit 998 octets. Long names fold
   at spaces and non-ASCII names are MIME-encoded, so only a long run without a
   space, such as many `"` in a row, can exceed it.

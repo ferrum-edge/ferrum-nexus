@@ -247,6 +247,7 @@ describe('loadConfig', () => {
       '"Assistance\u00a0Nexus" <portal@acme.example>',
       'p\u00f6rtal@xn--ll-0ea.example',
       'p\u00f6rtal@l\u00b7l.example',
+      'portal@\u4f8b\u3048\u3002\u30c6\u30b9\u30c8',
       'Desk <"ops\\"desk"@acme.example>',
       '"back\\\\slash"@acme.example',
       '""@acme.example',

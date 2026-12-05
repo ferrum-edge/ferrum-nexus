@@ -59,6 +59,12 @@ describe('parseSenderAddress', () => {
     // An A-label and its U-label (IDNA allows U+00B7 between two `l`).
     ['p\u00f6rtal@xn--ll-0ea.example', '', 'p\u00f6rtal@xn--ll-0ea.example'],
     ['p\u00f6rtal@l\u00b7l.example', '', 'p\u00f6rtal@l\u00b7l.example'],
+    // IDNA's other label separators (UTS #46 §2.1) separate labels as `.` does.
+    [
+      'portal@\u4f8b\u3048\u3002\u30c6\u30b9\u30c8',
+      '',
+      'portal@\u4f8b\u3048\u3002\u30c6\u30b9\u30c8',
+    ],
     // A quoted local part that is not valid unquoted, with or without a display name.
     ['"ops..desk"@acme.example', '', '"ops..desk"@acme.example'],
     ['Desk <"ops..desk"@acme.example>', 'Desk', '"ops..desk"@acme.example'],
@@ -110,6 +116,17 @@ describe('parseSenderAddress', () => {
       parseSenderAddress('p\u00f6rtal@l\u00b7l.example')?.envelope,
       'p\u00f6rtal@xn--ll-0ea.example',
     );
+    // So are the spellings with each IDNA label separator.
+    for (const separator of ['.', '\u3002', '\uff0e', '\uff61']) {
+      assert.equal(
+        parseSenderAddress(`portal@\u4f8b\u3048${separator}\u30c6\u30b9\u30c8`)?.envelope,
+        'portal@xn--r8jz45g.xn--zckzah',
+        separator,
+      );
+    }
+    // An empty label is still refused, whichever separator ends it.
+    assert.equal(parseSenderAddress('portal@\u4f8b\u3048\u3002\u3002\u30c6\u30b9\u30c8'), null);
+    assert.equal(parseSenderAddress('portal@\u4f8b\u3048\u3002'), null);
   });
 
   it('always terminates on whitespace other than space and tab', () => {
@@ -246,6 +263,7 @@ describe('parseSenderAddress', () => {
       UTF8_LOCAL_A_LABELS,
       'p\u00f6rtal@xn--ll-0ea.example',
       'p\u00f6rtal@l\u00b7l.example',
+      'portal@\u4f8b\u3048\u3002\u30c6\u30b9\u30c8',
       '"ops..desk"@acme.example',
       'Desk <"ops..desk"@acme.example>',
       'Desk <"ops\\"desk"@acme.example>',

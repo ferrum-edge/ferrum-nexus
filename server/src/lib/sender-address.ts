@@ -48,6 +48,11 @@ const RAW_LOCAL_WORD = /[^\s".]+|"(?:[^"\\]|\\.)*"/gsu;
  * else is left to IDNA (UTS #46), whose output must be LDH labels.
  */
 const WRITTEN_LABEL_FORBIDDEN = /[\s\p{Cc}/\\?#:@%[\]<>^|]/u;
+/**
+ * The label separators IDNA maps to `.` (UTS #46 §2.1): full stop, ideographic
+ * full stop, fullwidth full stop and halfwidth ideographic full stop.
+ */
+const LABEL_SEPARATOR = /[.\u3002\uff0e\uff61]/u;
 /** One DNS label after IDNA conversion: letters, digits, inner hyphens, at most 63 octets. */
 const LDH_LABEL = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/;
 const IPV6_LITERAL_TAG = /^IPv6:/i;
@@ -74,7 +79,11 @@ const MAX_LOCAL_PART_OCTETS = 64;
 const MAX_DOMAIN_OCTETS = 253;
 /** RFC 5321 §4.5.3.1.3: a 256-octet path, of which `<` and `>` take two. */
 const MAX_REVERSE_PATH_ADDRESS_OCTETS = 254;
-/** RFC 5322 §2.1.1 line limit: the most a `From:` header value can be. */
+/**
+ * Nexus's own cap on the sender value as entered, in UTF-16 code units, before
+ * any encoding or folding. It is an input limit, not an SMTP or RFC 5322 one;
+ * the header lines the transport writes are checked separately.
+ */
 const MAX_SENDER_VALUE_LENGTH = 998;
 /** RFC 5322 §2.1.1 / RFC 5321 §4.5.3.1.6: one header line, without its CRLF. */
 const MAX_HEADER_LINE_OCTETS = 998;
@@ -309,7 +318,7 @@ function canonicalAddressLiteral(literal: string): string | null {
  */
 function asciiDomain(domain: string): string | null {
   if (domain.startsWith('[')) return canonicalAddressLiteral(domain);
-  const written = domain.split('.');
+  const written = domain.split(LABEL_SEPARATOR);
   if (!written.every((label) => label !== '' && !WRITTEN_LABEL_FORBIDDEN.test(label))) {
     return null;
   }
