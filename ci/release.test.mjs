@@ -1871,3 +1871,56 @@ test('extractChangelogSection and rewriteRelativeLinks stop quoted titles at blo
     /\[Relative entity\]\(https:\/\/github\.com\/ferrum-edge\/ferrum-nexus\/blob\/abc123\/docs\/getting-started\.md\)/,
   );
 });
+
+test('resolveReleaseNotes and releaseNotesMatchesNexusTag handle quoted-list multiline refs, multiline link-title comments, quoted out-of-section footnotes, escaped angle brackets, and ref defs before Setext titles', () => {
+  const root = mkdtempSync(join(tmpdir(), 'nexus-release-edge5-'));
+  mkdirSync(join(root, 'docs'), { recursive: true });
+  writeFileSync(join(root, 'README.md'), '# README\n');
+  writeFileSync(join(root, 'docs', 'getting-started.md'), '# Getting Started\n');
+  writeFileSync(join(root, 'docs', 'operations.md'), '# Operations\n');
+  writeFileSync(
+    join(root, 'CHANGELOG.md'),
+    [
+      '## [1.2.3] - 2026-12-05',
+      '',
+      '10. > [guide]:',
+      '    > docs/getting-started.md',
+      '',
+      '    See [guide], [Example](<README.md?text=a\\>b>), [ops](docs/operations.md "Marker is <!--',
+      '    continues here"), and back up first.[^upgrade]',
+      '',
+      '## [1.2.2] - 2026-11-01',
+      '',
+      '- Older release notes must not bleed into 1.2.3.',
+      '',
+      '> [^upgrade]: Back up the database before upgrading.',
+    ].join('\n'),
+  );
+
+  const resolved = resolveReleaseNotes({
+    root,
+    tag: 'v1.2.3',
+    repo: 'ferrum-edge/ferrum-nexus',
+    ref: 'abc123',
+  });
+  assert.equal(resolved.source, 'CHANGELOG.md');
+  assert.match(
+    resolved.body,
+    / {4}> https:\/\/github\.com\/ferrum-edge\/ferrum-nexus\/blob\/abc123\/docs\/getting-started\.md/,
+  );
+  assert.match(
+    resolved.body,
+    /\[Example\]\(<https:\/\/github\.com\/ferrum-edge\/ferrum-nexus\/blob\/abc123\/README\.md\?text=a%3Eb>\)/,
+  );
+  assert.match(resolved.body, /\[\^upgrade\]: Back up the database before upgrading\./);
+  assert.doesNotMatch(resolved.body, /Older release notes must not bleed/);
+
+  // Fallback docs/release-notes.md with a link reference definition immediately before a Setext title.
+  assert.equal(
+    releaseNotesMatchesNexusTag(
+      ['[ref]: https://example.com', 'Ferrum Nexus v1.2.3', '==================='].join('\n'),
+      'v1.2.3',
+    ),
+    true,
+  );
+});
