@@ -1815,3 +1815,59 @@ test('extractChangelogSection recognizes reference definitions inside a newly op
   assert.match(extracted, /\[install\]: docs\/getting-started\.md/);
   assert.doesNotMatch(extracted, /wrong-destination/);
 });
+
+test('extractChangelogSection and rewriteRelativeLinks stop quoted titles at blockquote exits, parse defs after Setext underlines, and decode character references in link targets', () => {
+  // Multiline quoted reference title must not continue past the end of its blockquote into ## [1.2.2].
+  const quotedTitleExit = [
+    '## [1.2.3] - 2026-12-05',
+    '',
+    'See [Guide].',
+    '',
+    '> [Guide]: docs/getting-started.md "Install guide',
+    '## [1.2.2] - 2026-11-01',
+    'Prior-release setup steps',
+    'Title ends here"',
+  ].join('\n');
+  const extractedQuoted = extractChangelogSection(quotedTitleExit, '1.2.3');
+  assert.ok(extractedQuoted);
+  assert.doesNotMatch(extractedQuoted, /Prior-release setup steps/);
+  assert.doesNotMatch(extractedQuoted, /## \[1\.2\.2\]/);
+
+  // Reference definitions immediately following `===`, `--`, or `-` Setext underlines must be preserved.
+  for (const underline of ['=============', '--', '-']) {
+    const setextRefChangelog = [
+      '## [1.2.3] - 2026-12-05',
+      '',
+      'See [Guide].',
+      '',
+      'Release Notes',
+      underline,
+      '[Guide]: docs/getting-started.md',
+    ].join('\n');
+    const extracted = extractChangelogSection(setextRefChangelog, '1.2.3');
+    assert.ok(extracted, `Expected extraction to succeed for Setext underline ${underline}`);
+    assert.match(extracted, /\[Guide\]: docs\/getting-started\.md/);
+  }
+
+  // Character references encoding URL schemes (`&colon;`, `&#58;`, `&#x3a;`, `&sol;&sol;`) must not be rewritten as repo paths.
+  const entityMarkdown = [
+    '- [Named colon](https&colon;//example.com/guide)',
+    '- [Decimal colon](https&#58;//example.com/guide)',
+    '- [Hex colon](https&#x3a;//example.com/guide)',
+    '- [Protocol relative](&sol;&sol;example.com/guide)',
+    '- [Relative entity](docs&sol;getting-started.md)',
+  ].join('\n');
+  const rewritten = rewriteRelativeLinks(entityMarkdown, {
+    repo: 'ferrum-edge/ferrum-nexus',
+    ref: 'abc123',
+    sourceFile: 'CHANGELOG.md',
+  });
+  assert.match(rewritten, /\[Named colon\]\(https&colon;\/\/example\.com\/guide\)/);
+  assert.match(rewritten, /\[Decimal colon\]\(https&#58;\/\/example\.com\/guide\)/);
+  assert.match(rewritten, /\[Hex colon\]\(https&#x3a;\/\/example\.com\/guide\)/);
+  assert.match(rewritten, /\[Protocol relative\]\(&sol;&sol;example\.com\/guide\)/);
+  assert.match(
+    rewritten,
+    /\[Relative entity\]\(https:\/\/github\.com\/ferrum-edge\/ferrum-nexus\/blob\/abc123\/docs\/getting-started\.md\)/,
+  );
+});
