@@ -56,6 +56,8 @@ const WRITTEN_LABEL_FORBIDDEN = /[\s\p{Cc}/\\?#:@%[\]<>^|]/u;
 const LABEL_SEPARATOR = /[.\u3002\uff0e\uff61]/u;
 /** One DNS label after IDNA conversion: letters, digits, inner hyphens, at most 63 octets. */
 const LDH_LABEL = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/;
+/** A label of digits only: as the last label, an IPv4 address and not a host name. */
+const NUMERIC_LABEL = /^[0-9]+$/u;
 const IPV6_LITERAL_TAG = /^IPv6:/i;
 const SMTP_IPV4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/u;
 // Any C0 or C1 control character, DEL included, except the horizontal tab: a
@@ -319,8 +321,9 @@ function canonicalAddressLiteral(literal: string): string | null {
  * The domain as the relay receives it in plain DNS form: an address literal
  * in canonical spelling, a host name IDNA-encoded and lowercased, so an A-label and its
  * U-label (`xn--ll-0ea` and `l·l`) compare equal. `null` when it is neither a
- * valid literal nor a host name whose every label encodes to one LDH label, or
- * when a label holds URL syntax the encoder would normalise away.
+ * valid literal nor a host name whose every label encodes to one LDH label,
+ * when a label holds URL syntax the encoder would normalise away, or when the
+ * name is an unbracketed IPv4 address (its last label a number).
  */
 function asciiDomain(domain: string): string | null {
   if (domain.startsWith('[')) return canonicalAddressLiteral(domain);
@@ -334,6 +337,11 @@ function asciiDomain(domain: string): string | null {
   if (labels.length !== written.length || !labels.every((label) => LDH_LABEL.test(label))) {
     return null;
   }
+  // The encoder reads a name that ends in a number as an IPv4 address and
+  // rewrites it (`0300.0.2.1` becomes `192.0.2.1`). A host name never has that
+  // form (RFC 1123 §2.1), and SMTP brackets an address (RFC 5321 §4.1.3):
+  // `portal@[192.0.2.1]`.
+  if (NUMERIC_LABEL.test(labels.at(-1) ?? '')) return null;
   return ascii;
 }
 

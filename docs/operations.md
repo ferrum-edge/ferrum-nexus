@@ -1015,7 +1015,9 @@ carry, such as `no-reply@example.com` or `Ferrum Nexus <no-reply@example.com>`
 (quote a display name with a comma: `"Acme, Inc." <no-reply@example.com>`).
 Comments, quoted local parts, internationalised domains (labels separated by
 `.` or by the ideographic and fullwidth full stops IDNA treats as `.`) and IPv4
-or `IPv6:` address literals are accepted. Limits:
+or `IPv6:` address literals are accepted. An IPv4 address must be in brackets
+(`portal@[192.0.2.1]`): a domain whose last label is a number, such as
+`portal@192.0.2.1` or `portal@0300.0.2.1`, is refused. Limits:
 
 - At most 64 octets before the `@` and 254 in all, counted as Nexus sends the
   address: the domain IDNA-encoded, and the local part in one canonical

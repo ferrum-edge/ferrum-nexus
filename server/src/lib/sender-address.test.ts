@@ -315,6 +315,13 @@ describe('parseSenderAddress', () => {
     'portal@[IPv6:::ffff:192.000.002.256]',
     'portal@[IPv6:not-an-address]',
     'portal@[192.0.2.1',
+    // An IPv4 address needs brackets; the IDNA encoder would rewrite the octal
+    // and hexadecimal forms to a different spelling (RFC 5321 §4.1.3).
+    'portal@192.0.2.1',
+    'portal@0300.0.2.1',
+    'portal@0xc0.0.2.1',
+    'portal@3221225985',
+    'portal@example.123',
     'Acme <portal@acme.example> <other@acme.example>',
     'Acme <portal@acme.example',
     'Acme (unterminated <portal@acme.example>',

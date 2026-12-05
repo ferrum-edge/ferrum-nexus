@@ -270,6 +270,9 @@ describe('loadConfig', () => {
       'Senders: one@example.com;',
       'portal@example.com/team',
       'portal@[IPv6:fe80::1%eth0]',
+      // An unbracketed IPv4 address, which the IDNA encoder would also rewrite.
+      'portal@192.0.2.1',
+      'portal@0300.0.2.1',
       '. <portal@example.com>',
       'portal\ud800@example.com',
     ]) {
