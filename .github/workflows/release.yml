@@ -142,7 +142,7 @@ jobs:
             --jq '.workflow_runs[]' \
             | jq -s 'sort_by(.run_number) | last // empty')
           if [ -z "$latest_run" ]; then
-            echo "::error::No completed main push CI run found for $TAG ($COMMIT_SHA); wait for CI on main to succeed and re-run."
+            echo "::error::No retained main push CI run found for $TAG ($COMMIT_SHA); wait for CI on main to succeed (within GitHub Actions run retention) and re-run."
             exit 1
           fi
           run_id=$(jq -r '.id' <<< "$latest_run")
@@ -212,6 +212,10 @@ jobs:
   publish:
     name: Publish GitHub Release
     needs: [verify, quickstart]
+    concurrency:
+      group: release-publish
+      cancel-in-progress: false
+      queue: max
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:

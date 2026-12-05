@@ -359,8 +359,11 @@ test('extractChangelogSection preserves inline-code labels, paragraph continuati
     '',
     '   ## [1.2.3] - 2026-12-05',
     '',
-    'Summary for `v1.2.3` mentioning `<!--` in inline code, with [guide][Guide   Link], [Docs][], [release `guide`], [Esc][release\\]guide], [Tight][tight], [Multi][multi], and `[1.2.3]`.',
+    'Summary for `v1.2.3` mentioning `<!--` in inline code, with [guide][Guide   Link], [Docs][], [release `guide`], [Esc][release\\]guide], [Tight][tight], [Multi][multi], [NestedExt][nested-ext], and `[1.2.3]`.',
     '[example]: docs/a.md',
+    '',
+    'Also mentions multiline `<!--',
+    'code span` without hiding later headings.',
     '',
     '[Important]: use the migration command first.',
     '',
@@ -397,6 +400,11 @@ test('extractChangelogSection preserves inline-code labels, paragraph continuati
     '',
     'Old 1.2.2 body must not bleed into 1.2.3.',
     '',
+    '- Outer old item',
+    '  - Inner old item',
+    '',
+    '    [nested-ext]: docs/operations.md#nested-ext',
+    '',
     '# Appendix',
     '',
     'Should not appear in 1.2.3 notes.',
@@ -430,10 +438,11 @@ test('extractChangelogSection preserves inline-code labels, paragraph continuati
   assert.match(extracted, /- ```bash\n  npm run migrate\n  ```/);
   assert.match(extracted, /- Follow-up change after nested list heading/);
   assert.match(extracted, /\[comment-ref\]: https:\/\/example\.com\/comment-ref/);
+  assert.match(extracted, /\n\[nested-ext\]: docs\/operations\.md#nested-ext/);
   assert.doesNotMatch(extracted, /1\.2\.2/);
-  assert.equal(
+  assert.match(
     extractChangelogSection(changelog, '1.2.2'),
-    'Old 1.2.2 body must not bleed into 1.2.3.',
+    /Old 1\.2\.2 body must not bleed into 1\.2\.3\./,
   );
   assert.doesNotMatch(extracted, /# Appendix/);
   assert.doesNotMatch(extracted, /Should not appear/);
@@ -600,10 +609,15 @@ test('rewriteRelativeLinks skips indented code and escaped brackets, handles tit
     'end --> and [ops](docs/operations.md) <!-- next',
     '[still-hidden](README.md) --> and [after](SECURITY.md)',
     '',
+    'Multiline `<!--',
+    'code` followed by [post-span](README.md).',
+    '',
     '- Upgrades',
-    '  - Restart the server.',
+    '  - Restart the server using [nested guide][nested-def].',
     '',
     '    See [migration guide](docs/operations.md#schema-and-upgrades).',
+    '',
+    '    [nested-def]: docs/operations.md#nested-def',
     '',
     '        [nested-indented-code](README.md)',
     '',
@@ -693,7 +707,15 @@ test('rewriteRelativeLinks skips indented code and escaped brackets, handles tit
   );
   assert.match(
     rewritten,
+    /code` followed by \[post-span\]\(https:\/\/github\.com\/ferrum-edge\/ferrum-nexus\/blob\/abc123\/README\.md\)\./,
+  );
+  assert.match(
+    rewritten,
     / {4}See \[migration guide\]\(https:\/\/github\.com\/ferrum-edge\/ferrum-nexus\/blob\/abc123\/docs\/operations\.md#schema-and-upgrades\)\./,
+  );
+  assert.match(
+    rewritten,
+    / {4}\[nested-def\]: https:\/\/github\.com\/ferrum-edge\/ferrum-nexus\/blob\/abc123\/docs\/operations\.md#nested-def/,
   );
   assert.match(rewritten, / {8}\[nested-indented-code\]\(README\.md\)/);
   assert.match(rewritten, /> \[quoted-fence\]\(README\.md\)/);

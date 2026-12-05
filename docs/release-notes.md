@@ -133,7 +133,10 @@ See [known limitations](known-limitations.md) for the current standing limits.
      already-published tag leaves the existing release untouched.
 4. If a tag push event was suppressed by GitHub (for example, pushing more than three tags
    in one command or pushing with `GITHUB_TOKEN`), run **Actions → Release → Run workflow**
-   from `main` with `tag` set to the pushed `v<version>` tag.
+   from `main` with `tag` set to the pushed `v<version>` tag. Manual dispatch must be run
+   while the tagged commit's `CI` `push` run on `main` is still within GitHub Actions'
+   workflow-run retention window (default 90 days); once that run expires, cut a new
+   release commit and tag on `main` instead.
 5. The verbatim quickstart gate can also be run on demand for any release from
    **Actions → Verbatim quickstart gate → Run workflow**; `ref` defaults to `latest`,
    which resolves the latest published stable (non-prerelease) release.
