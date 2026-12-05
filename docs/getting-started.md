@@ -33,12 +33,23 @@ without the web UI. The matching UI steps are noted as you go.
 ## 1. Prerequisites
 
 - **Node.js `^22.22.2 || ^24.15.0 || >=26.0.0`**. Node 23 and 25 are not supported.
+- **Python 3 and `make`**, for `npm install` (see below).
 - **Docker**, for the Ferrum Edge gateway.
 - `curl` and `jq` for the examples.
 
 No database server is needed: Nexus defaults to SQLite.
 
 [`.nvmrc`](../.nvmrc) pins Node 22.22.2, the lowest supported version.
+
+The npm bundled with Node 22.22.2 and 24.15.0 runs `node-gyp rebuild` while
+installing `better-sqlite3`. The package ships prebuilt binaries, so nothing is
+compiled, but node-gyp still needs Python 3 and `make` and fails without them
+(`gyp ERR! … Could not find any Python installation to use`). On Debian or
+Ubuntu, `sudo apt-get install python3 make` provides them. On macOS, the Xcode
+Command Line Tools (`xcode-select --install`) do. For other systems, see
+[node-gyp's installation notes](https://github.com/nodejs/node-gyp#installation).
+Without them, install the way the Docker image does:
+`npm install --ignore-scripts && npm rebuild esbuild`.
 
 ---
 

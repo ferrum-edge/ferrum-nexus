@@ -7,6 +7,13 @@ see [docs/contributing.md](docs/contributing.md).
 ## Prerequisites
 
 - Node.js `^22.22.2 || ^24.15.0 || >=26.0.0` (`.nvmrc` pins 22.22.2).
+- Python 3 and `make`. With the npm that Node 22.22.2 and 24.15.0 bundle,
+  `npm install` runs `node-gyp rebuild` for `better-sqlite3`. Nothing is
+  compiled, since the package ships prebuilt binaries, but node-gyp fails
+  without them. Without them, install with
+  `npm install --ignore-scripts && npm rebuild esbuild`, as the Docker image
+  does. See
+  [Getting started, prerequisites](docs/getting-started.md#1-prerequisites).
 - A Ferrum Edge gateway, only for end-to-end work. Unit and integration tests run against a
   built-in mock Admin API.
 

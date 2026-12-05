@@ -142,7 +142,9 @@ See [`docs/architecture.md`](docs/architecture.md) for the full design.
 ## Quickstart
 
 ```bash
-# Node ^22.22.2 || ^24.15.0 || >=26.0.0 (see .nvmrc)
+# Node ^22.22.2 || ^24.15.0 || >=26.0.0 (see .nvmrc), plus Python 3 and make,
+# which node-gyp needs while installing better-sqlite3 (nothing is compiled).
+# Without them: npm install --ignore-scripts && npm rebuild esbuild
 npm install
 
 cp .env.example .env
