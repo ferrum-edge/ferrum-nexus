@@ -1055,7 +1055,11 @@ const TYPE1_HTML_END_PATTERNS = {
 function matchHtmlBlockStart(line, { allowType7 = false } = {}) {
   const type1 = /^ {0,3}<(pre|script|style|textarea)(?:[ \t>]|$)/i.exec(line);
   if (type1) {
-    return { endPattern: TYPE1_HTML_END_PATTERNS[type1[1].toLowerCase()] };
+    const tag = type1[1].toLowerCase();
+    return {
+      endPattern: TYPE1_HTML_END_PATTERNS[tag],
+      isPreBlock: tag === 'pre',
+    };
   }
   if (/^ {0,3}<\?/.test(line)) {
     return { endPattern: /\?>/ };
@@ -1322,6 +1326,7 @@ function classifyMarkdownLine(lines, index, state) {
         return {
           kind: 'html-block',
           isRawHtmlBlock: true,
+          isPreHtmlBlock: Boolean(state.htmlBlock.isPreBlock),
           visibleText: line,
           startedInsideComment: false,
           unclosedCommentIdx: -1,
@@ -1342,6 +1347,7 @@ function classifyMarkdownLine(lines, index, state) {
         htmlLeadingIndent >= state.htmlBlock.containerIndent
       ) {
         const isRawHtmlBlock = Boolean(state.htmlBlock.endPattern);
+        const isPreHtmlBlock = Boolean(state.htmlBlock.isPreBlock);
         if (state.htmlBlock.endPattern && state.htmlBlock.endPattern.test(htmlRest)) {
           state.htmlBlock = null;
           state.canStartBlock = true;
@@ -1352,6 +1358,7 @@ function classifyMarkdownLine(lines, index, state) {
         return {
           kind: 'html-block',
           isRawHtmlBlock,
+          isPreHtmlBlock,
           visibleText: line,
           startedInsideComment: false,
           unclosedCommentIdx: -1,
@@ -1702,12 +1709,14 @@ function classifyMarkdownLine(lines, index, state) {
   });
   if (htmlStart) {
     state.comment.codeSpanTicks = 0;
+    const isPreHtmlBlock = Boolean(htmlStart.isPreBlock);
     if (htmlStart.endPattern && htmlStart.endPattern.test(content)) {
       state.htmlBlock = null;
       state.canStartBlock = true;
     } else {
       state.htmlBlock = {
         endPattern: htmlStart.endPattern,
+        isPreBlock: isPreHtmlBlock,
         containerIndent,
         blockquoteDepth: effectiveBqDepth,
         preBqIndent: nestedBqInsideList ? nestedBqPreIndent : 0,
@@ -1717,6 +1726,7 @@ function classifyMarkdownLine(lines, index, state) {
     return {
       kind: 'html-block',
       isRawHtmlBlock: Boolean(htmlStart.endPattern),
+      isPreHtmlBlock,
       visibleText: line,
       startedInsideComment: false,
       unclosedCommentIdx: -1,
@@ -2514,6 +2524,7 @@ function stripContainerForTableCheck(line, bqDepth, baseIndent) {
 
 function collectReferenceUsage(lines) {
   const chunks = [];
+  const definedLabels = new Set();
   let current = [];
   let currentBqDepth = 0;
   let gfmTablePhase = 0;
@@ -2544,6 +2555,7 @@ function collectReferenceUsage(lines) {
     ) {
       const def = parseReferenceDefinition(lines, i, canStartDef, info);
       if (def) {
+        if (def.key) definedLabels.add(def.key);
         flushCurrent();
         gfmTablePhase = 0;
         state.comment.inComment = false;
@@ -2721,7 +2733,7 @@ function collectReferenceUsage(lines) {
       state.htmlBlock && state.htmlBlock.endPattern && state.htmlBlock.blockquoteDepth === 0,
     ) ||
     (state.comment.inComment && state.comment.blockquoteDepth === 0);
-  return { referenced, footnotes, hasUnclosedTrailingBlock, ...usage };
+  return { referenced, footnotes, definedLabels, hasUnclosedTrailingBlock, ...usage };
 }
 
 function canInterruptFootnoteParagraph(line, indent) {
@@ -4475,6 +4487,154 @@ function rewriteHtmlBlockText(blockText, ctx, { blockquoteDepth = 0 } = {}) {
   return out;
 }
 
+function normalizeLabelWithBlockquoteContinuation(rawLabel, allowBlockquoteContinuation) {
+  if (!rawLabel) return '';
+  const cleaned = allowBlockquoteContinuation
+    ? rawLabel.replace(/\n(?:[ \t]*>)+/g, '\n')
+    : rawLabel;
+  return normalizeLabel(cleaned);
+}
+
+/**
+ * Return true if `text` contains a bracketed Markdown link (inline link or
+ * defined reference link, including one nested inside an image's alt text).
+ * Per CommonMark §6.5, links may not contain other bracketed links, so an
+ * outer `[...](target)` whose label contains a link renders `(target)` as
+ * literal text and must not be rewritten into a bare URL that GFM autolinks.
+ */
+function containsMarkdownLink(
+  text,
+  definedLabels,
+  { allowBlockquoteContinuation = false, blockquoteDepth = 0 } = {},
+) {
+  let i = 0;
+  while (i < text.length) {
+    const ch = text[i];
+    if (ch === '\\' && i + 1 < text.length) {
+      i += 2;
+      continue;
+    }
+    if (ch === '`') {
+      let ticks = 1;
+      while (i + ticks < text.length && text[i + ticks] === '`') ticks += 1;
+      const closeIdx = findClosingCodeSpan(text, i + ticks, ticks);
+      i = closeIdx !== -1 ? closeIdx + ticks : i + ticks;
+      continue;
+    }
+    if (text.startsWith('<!--', i)) {
+      const closeIdx = text.indexOf('-->', i + 4);
+      if (closeIdx !== -1) {
+        i = closeIdx + 3;
+        continue;
+      }
+      i += 4;
+      continue;
+    }
+    if (ch === '<') {
+      const autolinkEnd = findAutolinkEnd(text, i);
+      if (autolinkEnd !== -1) {
+        i = autolinkEnd + 1;
+        continue;
+      }
+      const htmlTagEnd = findInlineHtmlTagEnd(text, i, { blockquoteDepth });
+      if (htmlTagEnd !== -1) {
+        i = htmlTagEnd + 1;
+        continue;
+      }
+    }
+    if (ch === 'h' || ch === 'H' || ch === 'w' || ch === 'W') {
+      const bareAutolinkEnd = findGfmBareAutolinkEnd(text, i);
+      if (bareAutolinkEnd !== -1) {
+        i = bareAutolinkEnd + 1;
+        continue;
+      }
+    }
+    if (ch === '[') {
+      const isImg = isUnescapedBangBefore(text, i);
+      const close = findMatchingBracket(text, i, {
+        allowNested: true,
+        allowBlockquoteContinuation,
+      });
+      if (close !== -1) {
+        const inner = text.slice(i + 1, close);
+        const next = text[close + 1];
+        if (next === '(') {
+          const tail = parseInlineLinkTail(text, close + 1, {
+            allowBlockquoteContinuation,
+          });
+          if (tail) {
+            if (!isImg) return true;
+            if (
+              inner.includes('[') &&
+              containsMarkdownLink(inner, definedLabels, {
+                allowBlockquoteContinuation,
+                blockquoteDepth,
+              })
+            ) {
+              return true;
+            }
+            i = tail.closeIdx + 1;
+            continue;
+          }
+        }
+        if (next === '[') {
+          const secondClose = findMatchingBracket(text, close + 1, {
+            allowBlockquoteContinuation,
+          });
+          if (secondClose !== -1) {
+            const labelText = text.slice(close + 2, secondClose);
+            const hasUnescapedNestedBracket =
+              findMatchingBracket(text, i, { allowBlockquoteContinuation }) !== close;
+            if (
+              !FOOTNOTE_LABEL_PATTERN.test(labelText) &&
+              (labelText.length > 0 ||
+                (!hasUnescapedNestedBracket && !FOOTNOTE_LABEL_PATTERN.test(inner)))
+            ) {
+              const rawLabel = labelText.length > 0 ? labelText : inner;
+              const norm = normalizeLabelWithBlockquoteContinuation(
+                rawLabel,
+                allowBlockquoteContinuation,
+              );
+              if (norm && definedLabels && definedLabels.has(norm)) {
+                if (!isImg) return true;
+                if (
+                  labelText.length > 0 &&
+                  inner.includes('[') &&
+                  containsMarkdownLink(inner, definedLabels, {
+                    allowBlockquoteContinuation,
+                    blockquoteDepth,
+                  })
+                ) {
+                  return true;
+                }
+                i = secondClose + 1;
+                continue;
+              }
+            }
+          }
+        }
+        const noNestClose = findMatchingBracket(text, i, { allowBlockquoteContinuation });
+        if (
+          noNestClose === close &&
+          next !== '[' &&
+          !FOOTNOTE_LABEL_PATTERN.test(inner) &&
+          inner &&
+          definedLabels &&
+          definedLabels.has(
+            normalizeLabelWithBlockquoteContinuation(inner, allowBlockquoteContinuation),
+          )
+        ) {
+          if (!isImg) return true;
+          i = close + 1;
+          continue;
+        }
+      }
+    }
+    i += 1;
+  }
+  return false;
+}
+
 function rewriteInlineLinksInText(
   text,
   ctx,
@@ -4552,19 +4712,29 @@ function rewriteInlineLinksInText(
           allowBlockquoteContinuation,
         });
         if (tail) {
-          const innerLabel = rewriteInlineLinksInText(text.slice(i + 1, closeBracket), ctx, {
-            allowBlockquoteContinuation,
-            blockquoteDepth,
-          });
-          const rawTarget = text.slice(tail.targetStart, tail.targetEnd);
-          const rewritten = rewriteRelativeTarget(rawTarget, { ...ctx, isImage });
-          out +=
-            `[${innerLabel}]` +
-            text.slice(closeBracket + 1, tail.targetStart) +
-            rewritten +
-            text.slice(tail.targetEnd, tail.closeIdx + 1);
-          i = tail.closeIdx + 1;
-          continue;
+          const rawInner = text.slice(i + 1, closeBracket);
+          if (
+            isImage ||
+            !rawInner.includes('[') ||
+            !containsMarkdownLink(rawInner, ctx.definedLabels, {
+              allowBlockquoteContinuation,
+              blockquoteDepth,
+            })
+          ) {
+            const innerLabel = rewriteInlineLinksInText(rawInner, ctx, {
+              allowBlockquoteContinuation,
+              blockquoteDepth,
+            });
+            const rawTarget = text.slice(tail.targetStart, tail.targetEnd);
+            const rewritten = rewriteRelativeTarget(rawTarget, { ...ctx, isImage });
+            out +=
+              `[${innerLabel}]` +
+              text.slice(closeBracket + 1, tail.targetStart) +
+              rewritten +
+              text.slice(tail.targetEnd, tail.closeIdx + 1);
+            i = tail.closeIdx + 1;
+            continue;
+          }
         }
       }
     }
@@ -4605,6 +4775,7 @@ export function rewriteRelativeLinks(
     sourceFile,
   };
   const refUsage = collectReferenceUsage(lines);
+  ctx.definedLabels = refUsage.definedLabels;
   const out = [];
   const proseBuffer = [];
   const htmlBlockBuffer = [];
@@ -4646,7 +4817,7 @@ export function rewriteRelativeLinks(
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i];
     const info = classifyMarkdownLine(lines, i, state);
-    if (info.kind === 'html-block' && !info.isRawHtmlBlock) {
+    if (info.kind === 'html-block' && (!info.isRawHtmlBlock || info.isPreHtmlBlock)) {
       flushProse();
       gfmTablePhase = 0;
       if (htmlBlockBuffer.length > 0 && info.blockquoteDepth !== htmlBlockBqDepth) {
@@ -4656,6 +4827,9 @@ export function rewriteRelativeLinks(
         htmlBlockBqDepth = info.blockquoteDepth;
       }
       htmlBlockBuffer.push(line);
+      if (!state.htmlBlock) {
+        flushHtmlBlock();
+      }
       canStartDef = true;
       continue;
     }

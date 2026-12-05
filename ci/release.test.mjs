@@ -2761,7 +2761,7 @@ test('extractChangelogSection preserves ordered-list boundaries across dropped d
       listsOut.indexOf(`<!-- ${commentEnd}`) < listsOut.indexOf('5. Restart Nexus.'),
   );
 
-  // 2. HTML blocks and inline HTML rewrite repo-relative img/a/source/video URLs without touching comments/pre/external URLs.
+  // 2. HTML blocks (including `<pre>`) and inline HTML rewrite repo-relative img/a/source/video URLs without touching comments/script/textarea/external URLs.
   writeFileSync(
     join(root, 'CHANGELOG.md'),
     [
@@ -2785,8 +2785,13 @@ test('extractChangelogSection preserves ordered-list boundaries across dropped d
       'Inline <a href="docs/operations.md?plain=1&amp;view=full">operations</a> and <img src="docs/screenshots/catalog.png" width="400">.',
       '',
       '<pre>',
+      '<a href="docs/operations.md">Operations</a>',
       '<img src="docs/screenshots/catalog.png">',
       '</pre>',
+      '',
+      '<textarea>',
+      '<img src="docs/screenshots/catalog.png">',
+      '</textarea>',
     ].join('\n'),
   );
 
@@ -2823,7 +2828,14 @@ test('extractChangelogSection preserves ordered-list boundaries across dropped d
       'Inline <a href="https://github.com/ferrum-edge/ferrum-nexus/blob/abc123/docs/operations.md?plain=1&amp;view=full">operations</a> and <img src="https://github.com/ferrum-edge/ferrum-nexus/raw/abc123/docs/screenshots/catalog.png" width="400">.',
     ),
   );
-  assert.ok(resolved.body.includes('<pre>\n<img src="docs/screenshots/catalog.png">\n</pre>'));
+  assert.ok(
+    resolved.body.includes(
+      '<pre>\n<a href="https://github.com/ferrum-edge/ferrum-nexus/blob/abc123/docs/operations.md">Operations</a>\n<img src="https://github.com/ferrum-edge/ferrum-nexus/raw/abc123/docs/screenshots/catalog.png">\n</pre>',
+    ),
+  );
+  assert.ok(
+    resolved.body.includes('<textarea>\n<img src="docs/screenshots/catalog.png">\n</textarea>'),
+  );
 });
 
 test('rewriteRelativeLinks quotes rewritten unquoted HTML attrs, encodes pipes in HTML queries for GFM tables, and decodes srcset once', () => {
@@ -2989,5 +3001,98 @@ test('extractChangelogSection preserves list-item continuity across dropped in-l
       '    >   src="https://github.com/ferrum-edge/ferrum-nexus/raw/abc123/images/demo.png"',
       '    >   alt="Screenshot">',
     ].join('\n'),
+  );
+});
+
+test('rewriteRelativeLinks pins HTML links/images in <pre> blocks and preserves literal outer destinations of nested Markdown links', () => {
+  const root = mkdtempSync(join(tmpdir(), 'nexus-release-pre-nested-links-'));
+  mkdirSync(join(root, 'docs', 'screenshots'), { recursive: true });
+  writeFileSync(join(root, 'docs', 'operations.md'), '# Operations\n');
+  writeFileSync(join(root, 'docs', 'screenshots', 'catalog.png'), 'png');
+  writeFileSync(join(root, 'README.md'), '# README\n');
+
+  writeFileSync(
+    join(root, 'CHANGELOG.md'),
+    [
+      '## [1.2.3] - 2026-12-05',
+      '',
+      '<pre><a href="docs/operations.md">Operations</a> and &lt;a href="README.md"&gt;escaped&lt;/a&gt; and [literal](README.md)</pre>',
+      '',
+      '<pre>',
+      '<img',
+      '',
+      'src="docs/screenshots/catalog.png">',
+      '</pre>',
+      '',
+      '<script>',
+      'const u = \'<a href="docs/operations.md">ops</a>\';',
+      '</script>',
+      '',
+      '[See [operations](docs/operations.md)](README.md)',
+      '[See [operations][ops]](README.md)',
+      '[See [ops] guide](README.md)',
+      '[See ![alt [nested](docs/operations.md)](docs/screenshots/catalog.png)](README.md)',
+      '[See [missing][undef]](README.md)',
+      '[See <https://example.com>](README.md)',
+      '[![Operations diagram](docs/screenshots/catalog.png)](docs/operations.md)',
+      '',
+      '[ops]: docs/operations.md',
+    ].join('\n'),
+  );
+
+  const resolved = resolveReleaseNotes({
+    root,
+    tag: 'v1.2.3',
+    repo: 'ferrum-edge/ferrum-nexus',
+    ref: 'abc123',
+  });
+  assert.equal(resolved.source, 'CHANGELOG.md');
+
+  // 1. `<pre>` rewrites live HTML tags while ignoring escaped HTML, literal Markdown, and `<script>`.
+  assert.ok(
+    resolved.body.includes(
+      '<pre><a href="https://github.com/ferrum-edge/ferrum-nexus/blob/abc123/docs/operations.md">Operations</a> and &lt;a href="README.md"&gt;escaped&lt;/a&gt; and [literal](README.md)</pre>',
+    ),
+  );
+  assert.ok(
+    resolved.body.includes(
+      '<pre>\n<img\n\nsrc="https://github.com/ferrum-edge/ferrum-nexus/raw/abc123/docs/screenshots/catalog.png">\n</pre>',
+    ),
+  );
+  assert.ok(
+    resolved.body.includes(
+      '<script>\nconst u = \'<a href="docs/operations.md">ops</a>\';\n</script>',
+    ),
+  );
+
+  // 2. Outer destinations of nested Markdown links stay literal instead of becoming autolinked URLs.
+  assert.ok(
+    resolved.body.includes(
+      '[See [operations](https://github.com/ferrum-edge/ferrum-nexus/blob/abc123/docs/operations.md)](README.md)',
+    ),
+  );
+  assert.ok(resolved.body.includes('[See [operations][ops]](README.md)'));
+  assert.ok(resolved.body.includes('[See [ops] guide](README.md)'));
+  assert.ok(
+    resolved.body.includes(
+      '[See ![alt [nested](https://github.com/ferrum-edge/ferrum-nexus/blob/abc123/docs/operations.md)](https://github.com/ferrum-edge/ferrum-nexus/raw/abc123/docs/screenshots/catalog.png)](README.md)',
+    ),
+  );
+
+  // 3. Valid outer links (undefined ref text, autolink inside label, or linked image) still rewrite.
+  assert.ok(
+    resolved.body.includes(
+      '[See [missing][undef]](https://github.com/ferrum-edge/ferrum-nexus/blob/abc123/README.md)',
+    ),
+  );
+  assert.ok(
+    resolved.body.includes(
+      '[See <https://example.com>](https://github.com/ferrum-edge/ferrum-nexus/blob/abc123/README.md)',
+    ),
+  );
+  assert.ok(
+    resolved.body.includes(
+      '[![Operations diagram](https://github.com/ferrum-edge/ferrum-nexus/raw/abc123/docs/screenshots/catalog.png)](https://github.com/ferrum-edge/ferrum-nexus/blob/abc123/docs/operations.md)',
+    ),
   );
 });
