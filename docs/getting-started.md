@@ -219,7 +219,7 @@ If `edge` is not `ok`, the overall `status` is `degraded`:
   is healthy but does not route the namespace this portal publishes into. An
   anonymous request sees only that verdict; an admin session also sees the
   portal's configured namespace
-  ([step 4](#if-edgestatus-reported-degraded-read-the-namespace-detail)). With
+  ([step 4](#if-edgereason-was-namespace_unserved-read-the-namespace-detail)). With
   this walkthrough's gateway, the gateway does not tell the portal its own
   namespace, so read that from the gateway's configuration (step 4 shows how).
 - **`edge: "degraded"`** with any other `reason` (`unspecified` to an anonymous
@@ -290,7 +290,7 @@ needs the CSRF token in a header, so save it:
 ADMIN_CSRF=$(curl -sS -b admin.txt http://127.0.0.1:8787/api/auth/me | jq -r .csrf_token)
 ```
 
-### If `edge.status` reported `degraded`: read the namespace detail
+### If `edge.reason` was `namespace_unserved`: read the namespace detail
 
 With an admin session, the health route includes the gateway's side of the
 namespace check:
@@ -357,6 +357,12 @@ result. An operator holding a fleet admin token (one without an `ns` claim) can
 also read it from the gateway's own `GET /health`; see
 [namespace routability](operations.md#namespace-routability). Make the two
 match as described in [step 3](#3-set-up-ferrum-nexus).
+
+On the Compose stack, `.env` plays no part: the Compose file sets
+`FERRUM_NAMESPACE` on both the `nexus` and `ferrum-edge` services. Give them the
+same value there, then run `docker compose up -d` again from the same directory
+with the same exported variables, so Compose recreates the changed containers.
+`docker compose restart` keeps the old environment.
 
 > Create a **second** `super_admin` before you go to production. The last
 > active super admin cannot be demoted or disabled, so with only one you have
