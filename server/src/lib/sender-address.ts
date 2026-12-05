@@ -17,7 +17,7 @@
  * {@link SenderAddress.envelope} as `MAIL FROM`, never Nodemailer's re-rendering
  * of the raw value.
  */
-import { isIPv4, isIPv6 } from 'node:net';
+import { isIPv6 } from 'node:net';
 import { domainToASCII } from 'node:url';
 
 import addressparser from 'nodemailer/lib/addressparser';
@@ -50,6 +50,7 @@ const WRITTEN_LABEL_FORBIDDEN = /[\s\p{Cc}/\\?#:@%[\]<>^|]/u;
 /** One DNS label after IDNA conversion: letters, digits, inner hyphens, at most 63 octets. */
 const LDH_LABEL = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/;
 const IPV6_LITERAL_TAG = /^IPv6:/i;
+const SMTP_IPV4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/u;
 // Any C0 or C1 control character, DEL included, except the horizontal tab: a
 // header value never needs one, and a CR or LF is a header-injection attempt.
 const CONTROL_CHARACTER = /[\u0000-\u0008\u000a-\u001f\u007f-\u009f]/u;
@@ -74,6 +75,8 @@ const MAX_DOMAIN_OCTETS = 253;
 const MAX_REVERSE_PATH_ADDRESS_OCTETS = 254;
 /** RFC 5322 §2.1.1 line limit: the most a `From:` header value can be. */
 const MAX_SENDER_VALUE_LENGTH = 998;
+/** RFC 5322 §2.1.1 / RFC 5321 §4.5.3.1.6: one header line, without its CRLF. */
+const MAX_HEADER_LINE_OCTETS = 998;
 
 /** Human-readable rule quoted by the config error, the settings 400 and the send refusal. */
 export const SENDER_ADDRESS_RULE =
@@ -261,27 +264,50 @@ function canonicalParsedLocalPart(raw: string): string | null {
   return canonicalLocalPart(raw) ?? (raw.includes('"') ? null : canonicalLocalPart(`"${raw}"`));
 }
 
-/** An SMTP address literal (RFC 5321 §4.1.3): IPv4, or `IPv6:` without a zone identifier. */
-function isAddressLiteral(literal: string): boolean {
-  if (!literal.startsWith('[') || !literal.endsWith(']')) return false;
+/**
+ * An IPv4 address in SMTP's form (RFC 5321 §4.1.3: four 1-3 digit decimal
+ * octets, leading zeros allowed), as ordinary dotted decimal, or `null`.
+ */
+function canonicalIPv4(text: string): string | null {
+  const match = SMTP_IPV4.exec(text);
+  if (match === null) return null;
+  const octets = match.slice(1).map(Number);
+  return octets.every((octet) => octet <= 255) ? octets.join('.') : null;
+}
+
+/**
+ * An SMTP address literal (RFC 5321 §4.1.3), IPv4 or `IPv6:` without a zone
+ * identifier, in one canonical spelling: decimal octets without leading zeros
+ * (an embedded IPv4 tail included), and the tag and hex digits lowercased, as
+ * Nodemailer writes them. `null` when it is not one.
+ */
+function canonicalAddressLiteral(literal: string): string | null {
+  if (!literal.startsWith('[') || !literal.endsWith(']')) return null;
   const inner = literal.slice(1, -1);
   if (IPV6_LITERAL_TAG.test(inner)) {
-    const address = inner.slice('IPv6:'.length);
-    return !address.includes('%') && isIPv6(address);
+    let address = inner.slice('IPv6:'.length);
+    if (address.includes('%')) return null;
+    const tail = /^(.*:)(\d[\d.]*)$/u.exec(address);
+    if (tail?.[2]?.includes('.')) {
+      const ipv4 = canonicalIPv4(tail[2]);
+      if (ipv4 === null) return null;
+      address = `${tail[1] ?? ''}${ipv4}`;
+    }
+    return isIPv6(address) ? `[ipv6:${address.toLowerCase()}]` : null;
   }
-  return isIPv4(inner);
+  const ipv4 = canonicalIPv4(inner);
+  return ipv4 === null ? null : `[${ipv4}]`;
 }
 
 /**
  * The domain as the relay receives it in plain DNS form: an address literal
- * lowercased, a host name IDNA-encoded and lowercased, so an A-label and its
+ * in canonical spelling, a host name IDNA-encoded and lowercased, so an A-label and its
  * U-label (`xn--ll-0ea` and `l·l`) compare equal. `null` when it is neither a
  * valid literal nor a host name whose every label encodes to one LDH label, or
  * when a label holds URL syntax the encoder would normalise away.
  */
 function asciiDomain(domain: string): string | null {
-  // Literal tags and IPv6 hex digits are case-insensitive; Nodemailer lowercases them.
-  if (domain.startsWith('[')) return isAddressLiteral(domain) ? domain.toLowerCase() : null;
+  if (domain.startsWith('[')) return canonicalAddressLiteral(domain);
   const written = domain.split('.');
   if (!written.every((label) => label !== '' && !WRITTEN_LABEL_FORBIDDEN.test(label))) {
     return null;
@@ -345,10 +371,12 @@ export function sameEnvelopeSender(rendered: string, expected: SenderAddress): b
  * comment, a control character, a sender SMTP cannot carry (see
  * {@link reversePathProblem}), or a value Nodemailer would read differently.
  *
- * A UTF-8 local part is accepted (it needs a relay that offers SMTPUTF8); a
- * quoted local part may not hold `"`, `\`, angle brackets or whitespace other
- * than space; the domain may be internationalised. Every limit is checked on
- * {@link SenderAddress.envelope}, the reverse path the transport sends.
+ * A UTF-8 local part is accepted (the transport requires a relay that offers
+ * SMTPUTF8); a quoted local part may not hold angle brackets or whitespace
+ * other than space, and is sent with only `"` and `\` escaped; the domain may
+ * be internationalised. Every SMTP limit is checked on
+ * {@link SenderAddress.envelope}, the reverse path the transport sends, and the
+ * `From:` line the transport writes must fit one 998-octet header line.
  */
 export function parseSenderAddress(raw: string): SenderAddress | null {
   const value = raw.trim();
@@ -415,5 +443,13 @@ export function parseSenderAddress(raw: string): SenderAddress | null {
 
   // The name v1.0.0 rendered: Nodemailer's reading of the phrase, or of a
   // trailing comment when there is no phrase.
-  return { name: only.name ?? '', address: `${local}@${domain}`, envelope };
+  const name = only.name ?? '';
+  // Nodemailer writes an ASCII display name as one quoted string, with `"` and
+  // `\` escaped, that it cannot fold: the `From:` line must still fit RFC
+  // 5322's 998-octet limit, or every message would exceed it.
+  const quotedName = name === '' ? '' : `"${name.replace(/["\\]/gu, '\\$&')}" `;
+  if (Buffer.byteLength(`From: ${quotedName}<${local}@${domain}>`) > MAX_HEADER_LINE_OCTETS) {
+    return null;
+  }
+  return { name, address: `${local}@${domain}`, envelope };
 }

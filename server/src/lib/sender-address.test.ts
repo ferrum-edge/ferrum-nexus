@@ -90,6 +90,12 @@ describe('parseSenderAddress', () => {
       '"service desk"@acme.example',
     );
     assert.equal(parseSenderAddress('portal@[192.0.2.1]')?.envelope, 'portal@[192.0.2.1]');
+    // SMTP allows 1-3 digit octets (RFC 5321 §4.1.3): sent in ordinary decimal.
+    assert.equal(parseSenderAddress('portal@[192.000.002.001]')?.envelope, 'portal@[192.0.2.1]');
+    assert.equal(
+      parseSenderAddress('portal@[IPv6:::ffff:192.000.002.001]')?.envelope,
+      'portal@[ipv6:::ffff:192.0.2.1]',
+    );
     // Every limit holds for the envelope as sent: the canonical local part, the A-label domain.
     const quoted = parseSenderAddress(QUOTED_PAIR_64)?.envelope ?? '';
     assert.equal(Buffer.byteLength(quoted.slice(0, quoted.lastIndexOf('@'))), 64);
@@ -121,6 +127,22 @@ describe('parseSenderAddress', () => {
       assert.ok(parseSenderAddress(`portal@acme.example (Acme${space}Portal)`));
       assert.equal(parseSenderAddress(`"a${space}b"@acme.example`), null);
     }
+  });
+
+  it('keeps the From: line Nodemailer writes within one 998-octet header line', async () => {
+    const renderer = nodemailer.createTransport({ streamTransport: true, buffer: true });
+    // A comment becomes the display name, and each `"` in it is escaped once quoted.
+    assert.equal(parseSenderAddress(`portal@example.test (${'"'.repeat(520)})`), null);
+    const fits = parseSenderAddress(`portal@example.test (${'"'.repeat(480)})`);
+    assert.ok(fits);
+    const info = await renderer.sendMail({
+      from: { name: fits.name, address: fits.address },
+      to: 'reader@example.test',
+      text: 'x',
+    });
+    const head = (info.message as Buffer).toString().split(/\r\n\r\n/u)[0] ?? '';
+    for (const line of head.split('\r\n'))
+      assert.ok(Buffer.byteLength(line) <= 998, line.slice(0, 40));
   });
 
   it('refuses an unpaired UTF-16 surrogate, which UTF-8 would turn into U+FFFD', () => {
@@ -158,6 +180,9 @@ describe('parseSenderAddress', () => {
     // 63 characters, but 69 octets once IDNA-encoded.
     `portal@${'\u00e9'.repeat(63)}.test`,
     'portal@[999.0.2.1]',
+    'portal@[256.0.2.1]',
+    'portal@[0192.0.2.1]',
+    'portal@[IPv6:::ffff:192.000.002.256]',
     'portal@[IPv6:not-an-address]',
     'portal@[192.0.2.1',
     'Acme <portal@acme.example> <other@acme.example>',

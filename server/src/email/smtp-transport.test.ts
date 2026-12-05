@@ -42,7 +42,7 @@ async function startRelay() {
   const commands: string[] = [];
   const messages: string[] = [];
   const credentials: string[] = [];
-  const state = { rejectRecipient: false };
+  const state = { rejectRecipient: false, smtputf8: true };
   const server = createServer((socket) => {
     sockets.add(socket);
     socket.on('close', () => sockets.delete(socket));
@@ -70,7 +70,11 @@ async function startRelay() {
         }
         commands.push(line);
         if (line.startsWith('EHLO ') || line.startsWith('HELO ')) {
-          socket.write('250-nexus-fixture\r\n250 AUTH PLAIN\r\n');
+          socket.write(
+            state.smtputf8
+              ? '250-nexus-fixture\r\n250-SMTPUTF8\r\n250 AUTH PLAIN\r\n'
+              : '250-nexus-fixture\r\n250 AUTH PLAIN\r\n',
+          );
         } else if (line.startsWith('AUTH PLAIN ')) {
           const credential = Buffer.from(line.slice('AUTH PLAIN '.length), 'base64').toString();
           credentials.push(credential);
@@ -454,11 +458,46 @@ describe('real SMTP transport compatibility', { timeout: 30_000 }, () => {
         const row = await harness.store.emailOutbox.findById(queued.entry.id);
         assert.equal(row?.status, 'sent', `${from_address}: ${row?.last_error ?? ''}`);
         assert.equal(row?.attempts, 1);
-        assert.ok(relay.commands.includes(`MAIL FROM:<${mailFrom}>`), relay.commands.join('\n'));
+        // A UTF-8 reverse path goes out with the SMTPUTF8 parameter (RFC 6531).
+        const utf8 = /[^\x00-\x7f]/u.test(mailFrom) ? ' SMTPUTF8' : '';
+        assert.ok(
+          relay.commands.includes(`MAIL FROM:<${mailFrom}>${utf8}`),
+          relay.commands.join('\n'),
+        );
         assert.ok(Buffer.byteLength(mailFrom) <= 254);
       } finally {
         await harness.store.settings.delete('smtp');
       }
+    }
+  });
+
+  it('refuses a UTF-8 sender before MAIL FROM when the relay does not offer SMTPUTF8', async () => {
+    relay.state.smtputf8 = false;
+    try {
+      const saved = await harness.authed(admin, {
+        method: 'PUT',
+        url: '/api/admin/settings',
+        payload: { smtp: { from_address: 'p\u00f6rtal@example.test' } },
+      });
+      assert.equal(saved.statusCode, 200, saved.body);
+      relay.commands.length = 0;
+      const probe = await harness.authed(admin, {
+        method: 'POST',
+        url: '/api/admin/settings/smtp-test',
+        payload: { to_email: 'reader@example.test' },
+      });
+      const result = probe.json<SmtpTestResponse>();
+      assert.equal(result.ok, false);
+      assert.match(result.error ?? '', /does not offer SMTPUTF8/);
+      assert.equal(
+        relay.commands.some((line) => line.startsWith('MAIL FROM:')),
+        false,
+        relay.commands.join('\n'),
+      );
+      assert.deepEqual(relay.messages, []);
+    } finally {
+      relay.state.smtputf8 = true;
+      await harness.store.settings.delete('smtp');
     }
   });
 

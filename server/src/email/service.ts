@@ -63,6 +63,8 @@ import {
 
 const DOMAIN_CHARACTER = /[A-Za-z0-9.:-]/;
 const WHITESPACE_OR_ANGLE_BRACKET = /[\s<>]/;
+/** Any character outside ASCII: an address holding one needs SMTPUTF8 (RFC 6531). */
+const NON_ASCII = /[^\x00-\x7f]/u;
 
 /* ── Transport abstraction ──────────────────────────────────────────────── */
 
@@ -402,7 +404,11 @@ export function createSmtpTransport(
       // Its readable end includes the SMTP terminator, unlike the MIME source
       // which Nodemailer also drains on envelope rejection. This narrow view
       // of the pinned client's internal stream is covered by real relay tests.
-      const smtp = connection as SMTPConnection & { _currentDataStream?: Readable | false };
+      const smtp = connection as SMTPConnection & {
+        _currentDataStream?: Readable | false;
+        /** The relay's EHLO extensions, as the pinned client recorded them. */
+        _supportedExtensions?: string[];
+      };
       await new Promise<void>((resolve, reject) => {
         rejectSmtp = reject;
         let finished = false;
@@ -435,6 +441,20 @@ export function createSmtpTransport(
                 phase = 'data-sent';
               });
             });
+            // RFC 6531: a UTF-8 address needs a relay that offers SMTPUTF8. The
+            // pinned client adds the parameter only when it is offered, and
+            // would otherwise send the address without it.
+            if (
+              [sender.envelope, ...envelopeTo].some((address) => NON_ASCII.test(address)) &&
+              !(smtp._supportedExtensions ?? []).includes('SMTPUTF8')
+            ) {
+              throw Object.assign(
+                new Error(
+                  'The SMTP relay does not offer SMTPUTF8, which this sender or recipient needs',
+                ),
+                { code: 'EENVELOPE' },
+              );
+            }
             // MAIL FROM is the reverse path parseSenderAddress measured, with
             // the domain IDNA-encoded; Nodemailer would decode it beside a
             // UTF-8 local part and make the path longer than the one checked.

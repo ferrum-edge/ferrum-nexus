@@ -1024,13 +1024,17 @@ address literals are accepted. Limits:
   octets.
 - A quoted local part may not contain angle brackets or whitespace other than a
   space.
-- A UTF-8 local part, quoted or not, works only through a relay that offers
-  SMTPUTF8, and a relay may refuse other valid but unusual senders, such as an
-  empty quoted local part (`""@example.com`). **Send test email** shows whether
-  yours accepts the sender.
+- A UTF-8 local part, quoted or not, needs a relay that offers SMTPUTF8; Nexus
+  refuses to send it through one that does not. A relay may also refuse other
+  valid but unusual senders, such as an empty quoted local part
+  (`""@example.com`). **Send test email** shows whether yours accepts the
+  sender.
+- An IPv4 literal may write its octets with leading zeros (`[192.000.002.001]`);
+  it is sent as `[192.0.2.1]`.
 - The whole value, display name and comments included, is at most 998
-  characters in `NEXUS_EMAIL_FROM` (one header line) and 320 in the settings
-  field.
+  characters in `NEXUS_EMAIL_FROM` and 320 in the settings field, and the
+  `From:` line Nexus writes from it (an ASCII display name quoted, with `"` and
+  `\` escaped) must fit one 998-octet header line.
 
 Startup and `npm run migrate` refuse any other non-blank `NEXUS_EMAIL_FROM`,
 and the settings API refuses any other From address with
