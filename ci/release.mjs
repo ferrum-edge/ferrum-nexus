@@ -228,7 +228,7 @@ export function highestStableTag(tags) {
   for (const raw of tags) {
     const tag = typeof raw === 'string' ? raw.trim() : '';
     if (!tag) continue;
-    if (!/^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:\+.*)?$/.test(tag)) continue;
+    if (!/^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(tag)) continue;
     if (highest === null || compareReleaseTags(tag, highest) > 0) {
       highest = tag;
     }
@@ -806,6 +806,34 @@ function splitContainerPrefix(line, blockquoteDepth, baseIndent, { requireExactB
   return { prefix: line.slice(0, pos), content: line.slice(pos) };
 }
 
+const HTML_BLOCK_TYPE6_START =
+  /^ {0,3}<\/?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h1|h2|h3|h4|h5|h6|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?:[ \t]|\/?>|$)/i;
+
+/**
+ * Match CommonMark §4.6 HTML block start conditions for types 1, 3, 4, 5, and 6
+ * (type 2 `<!--` is handled by `scanLineHtmlComments`).
+ * Returns `{ endPattern: RegExp | null }` (`null` means ends on blank line) or `null`.
+ */
+function matchHtmlBlockStart(line) {
+  const type1 = /^ {0,3}<(pre|script|style|textarea)(?:[ \t>]|$)/i.exec(line);
+  if (type1) {
+    return { endPattern: new RegExp(`<\\/${type1[1]}>`, 'i') };
+  }
+  if (/^ {0,3}<\?/.test(line)) {
+    return { endPattern: /\?>/ };
+  }
+  if (/^ {0,3}<![A-Za-z]/.test(line)) {
+    return { endPattern: />/ };
+  }
+  if (/^ {0,3}<!\[CDATA\[/.test(line)) {
+    return { endPattern: /\]\]>/ };
+  }
+  if (HTML_BLOCK_TYPE6_START.test(line)) {
+    return { endPattern: null };
+  }
+  return null;
+}
+
 function isParagraphInterruptingLine(line, blockquoteDepth, baseListIndent) {
   const { depth, rest } = stripBlockquoteMarkers(line);
   if (depth > blockquoteDepth) return true;
@@ -816,6 +844,7 @@ function isParagraphInterruptingLine(line, blockquoteDepth, baseListIndent) {
   if (/^ {0,3}(?:`{3,}|~{3,})/.test(stripped)) return true;
   if (/^ {0,3}#{1,6}(?:[ \t]|$)/.test(stripped)) return true;
   if (/^ {0,3}(?:[-*_][ \t]*){3,}$/.test(stripped)) return true;
+  if (matchHtmlBlockStart(stripped)) return true;
   const relIndent = leadingIndent - stripCols;
   if (relIndent <= 3 && matchListItemMarker(stripped.replace(/^[ \t]+/, ''), leadingIndent)) {
     return true;
@@ -848,6 +877,7 @@ function isBlockBoundaryLine(line) {
 function createMarkdownState() {
   return {
     fence: { inFence: false, char: '', len: 0, containerIndent: 0, blockquoteDepth: 0 },
+    htmlBlock: null,
     comment: { inComment: false, codeSpanTicks: 0 },
     inIndentedCode: false,
     canStartBlock: true,
@@ -874,6 +904,58 @@ function classifyMarkdownLine(lines, index, state) {
       containerBaseIndent:
         state.listStack.length > 0 ? state.listStack[state.listStack.length - 1] : 0,
     };
+  }
+
+  if (state.htmlBlock) {
+    const { depth: htmlBqDepth, rest: htmlRest } = stripBlockquoteMarkers(
+      line,
+      state.htmlBlock.blockquoteDepth,
+    );
+    state.comment.codeSpanTicks = 0;
+    if (htmlRest.trim() === '') {
+      if (state.htmlBlock.endPattern && htmlBqDepth >= state.htmlBlock.blockquoteDepth) {
+        return {
+          kind: 'html-block',
+          visibleText: line,
+          startedInsideComment: false,
+          unclosedCommentIdx: -1,
+          inContainer: state.blockquoteDepth > 0 || state.listStack.length > 0,
+          blockquoteDepth: state.blockquoteDepth,
+          containerBaseIndent:
+            state.listStack.length > 0 ? state.listStack[state.listStack.length - 1] : 0,
+        };
+      }
+      // Blank line terminates Type 6 HTML blocks (or leaving owning blockquote terminates Types 1/3/4/5).
+      state.htmlBlock = null;
+      state.canStartBlock = true;
+    } else {
+      const htmlLeadingIndent = measureLeadingIndent(htmlRest);
+      if (
+        htmlBqDepth >= state.htmlBlock.blockquoteDepth &&
+        htmlLeadingIndent >= state.htmlBlock.containerIndent
+      ) {
+        if (state.htmlBlock.endPattern && state.htmlBlock.endPattern.test(htmlRest)) {
+          state.htmlBlock = null;
+          state.canStartBlock = true;
+        } else {
+          state.canStartBlock = false;
+        }
+        state.inIndentedCode = false;
+        return {
+          kind: 'html-block',
+          visibleText: line,
+          startedInsideComment: false,
+          unclosedCommentIdx: -1,
+          inContainer: state.blockquoteDepth > 0 || state.listStack.length > 0,
+          blockquoteDepth: state.blockquoteDepth,
+          containerBaseIndent:
+            state.listStack.length > 0 ? state.listStack[state.listStack.length - 1] : 0,
+        };
+      }
+      // Dedented out of owning container; end the HTML block and classify normally.
+      state.htmlBlock = null;
+      state.canStartBlock = true;
+    }
   }
 
   if (state.fence.inFence) {
@@ -1061,6 +1143,31 @@ function classifyMarkdownLine(lines, index, state) {
     };
   }
 
+  const htmlStart = matchHtmlBlockStart(content);
+  if (htmlStart) {
+    state.comment.codeSpanTicks = 0;
+    if (htmlStart.endPattern && htmlStart.endPattern.test(content)) {
+      state.htmlBlock = null;
+      state.canStartBlock = true;
+    } else {
+      state.htmlBlock = {
+        endPattern: htmlStart.endPattern,
+        containerIndent,
+        blockquoteDepth: state.blockquoteDepth,
+      };
+      state.canStartBlock = false;
+    }
+    return {
+      kind: 'html-block',
+      visibleText: line,
+      startedInsideComment: false,
+      unclosedCommentIdx: -1,
+      inContainer,
+      blockquoteDepth: state.blockquoteDepth,
+      containerBaseIndent: baseIndent,
+    };
+  }
+
   const blockBoundary = isBlockBoundaryLine(content);
   if (blockBoundary) {
     state.comment.codeSpanTicks = 0;
@@ -1086,24 +1193,64 @@ function classifyMarkdownLine(lines, index, state) {
   };
 }
 
-const LINK_TITLE_PATTERN =
-  '(?:"(?:\\\\.|[^"\\\\])*"|\'(?:\\\\.|[^\'\\\\])*\'|\\((?:\\\\.|[^()\\\\])*\\))';
-const LINK_DEST_AND_OPT_TITLE = new RegExp(
-  `^(?:<[^>\\r\\n]+>|[^\\s<>]+)(?:[ \\t]+${LINK_TITLE_PATTERN})?$`,
-);
-const STANDALONE_LINK_DEST = /^(?:<[^>\r\n]+>|[^\s<>]+)$/;
-const STANDALONE_LINK_TITLE = new RegExp(`^ {0,3}${LINK_TITLE_PATTERN}[ \\t]*$`);
-
 const REF_DEF_HEADER = /^ {0,3}\[((?:\\.|[^\\\]])+)\]:[ \t]*(.*)$/;
+
+/**
+ * Consume a CommonMark §4.7 single-line or multiline link title starting at
+ * `openerIdx` within `firstLineContent` (on `lines[startLineIdx]`). Blank lines
+ * inside the title or trailing non-whitespace after the closing delimiter fail.
+ * Returns `{ endIndex, extraDedentedLines }` or `null`.
+ */
+function consumeReferenceTitle(
+  lines,
+  startLineIdx,
+  firstLineContent,
+  openerIdx,
+  blockquoteDepth,
+  continuationIndent,
+) {
+  const opener = firstLineContent[openerIdx];
+  if (opener !== '"' && opener !== "'" && opener !== '(') return null;
+  const closer = opener === '(' ? ')' : opener;
+
+  let lineIdx = startLineIdx;
+  let content = firstLineContent;
+  let k = openerIdx + 1;
+  const extraDedentedLines = [];
+
+  while (true) {
+    while (k < content.length) {
+      const ch = content[k];
+      if (ch === '\\' && k + 1 < content.length) {
+        k += 2;
+        continue;
+      }
+      if (opener === '(' && ch === '(') return null;
+      if (ch === closer) {
+        if (!/^[ \t]*$/.test(content.slice(k + 1))) return null;
+        return { endIndex: lineIdx, extraDedentedLines };
+      }
+      k += 1;
+    }
+
+    lineIdx += 1;
+    if (lineIdx >= lines.length) return null;
+    if (lines[lineIdx].trim() === '') return null;
+    const nextSplit = splitContainerPrefix(lines[lineIdx], blockquoteDepth, continuationIndent, {
+      requireExactBq: false,
+    });
+    if (!nextSplit || nextSplit.content.trim() === '') return null;
+    content = nextSplit.content;
+    extraDedentedLines.push(content);
+    k = 0;
+  }
+}
 
 /**
  * Parse a CommonMark §4.7 link reference definition starting at `lines[index]`,
  * accounting for any enclosing blockquote/list container indentation (including
- * definitions starting on the same line as a list item marker, e.g. `- [ref]: ...`).
- * Respects CommonMark's rule that link reference definitions cannot interrupt a
- * paragraph (`canStartDef`), supports escaped brackets in labels and escaped
- * quotes inside link titles, and returns dedented `lines`, `firstSplit`,
- * `continuationIndent`, and `endIndex`.
+ * definitions starting on the same line as a list item marker, e.g. `- [ref]: ...`)
+ * and single-line or multiline link titles.
  */
 function parseReferenceDefinition(
   lines,
@@ -1132,49 +1279,64 @@ function parseReferenceDefinition(
   const first = REF_DEF_HEADER.exec(firstSplit.content);
   if (!first) return null;
   const label = first[1];
-  const rest = first[2].trim();
-  let endIndex = index;
+  const restRaw = first[2];
+  let destLineIdx = index;
+  let destLineContent = restRaw;
   const dedentedLines = [firstSplit.content];
 
-  if (rest !== '') {
-    if (!LINK_DEST_AND_OPT_TITLE.test(rest)) {
-      return null;
-    }
-    if (index + 1 < lines.length && STANDALONE_LINK_DEST.test(rest)) {
-      const nextSplit = splitContainerPrefix(
-        lines[index + 1],
-        blockquoteDepth,
-        continuationIndent,
-        {
-          requireExactBq: false,
-        },
-      );
-      if (nextSplit && STANDALONE_LINK_TITLE.test(nextSplit.content)) {
-        endIndex = index + 1;
-        dedentedLines.push(nextSplit.content);
-      }
-    }
-  } else {
+  if (restRaw.trim() === '') {
     if (index + 1 >= lines.length) return null;
     const nextSplit = splitContainerPrefix(lines[index + 1], blockquoteDepth, continuationIndent, {
       requireExactBq: false,
     });
-    const nextLine = nextSplit ? nextSplit.content.trim() : '';
-    if (!nextLine || !LINK_DEST_AND_OPT_TITLE.test(nextLine)) {
-      return null;
-    }
-    endIndex = index + 1;
-    dedentedLines.push(nextSplit.content);
-    if (endIndex + 1 < lines.length && STANDALONE_LINK_DEST.test(nextLine)) {
-      const titleSplit = splitContainerPrefix(
-        lines[endIndex + 1],
-        blockquoteDepth,
-        continuationIndent,
-        { requireExactBq: false },
-      );
-      if (titleSplit && STANDALONE_LINK_TITLE.test(titleSplit.content)) {
-        endIndex += 1;
-        dedentedLines.push(titleSplit.content);
+    if (!nextSplit || nextSplit.content.trim() === '') return null;
+    destLineIdx = index + 1;
+    destLineContent = nextSplit.content;
+    dedentedLines.push(destLineContent);
+  }
+
+  const destMatch = /^([ \t]*)(<[^>\r\n]+>|[^\s<>]+)(.*)$/.exec(destLineContent);
+  if (!destMatch) return null;
+  const afterDest = destMatch[3];
+  let endIndex = destLineIdx;
+
+  if (afterDest.trim() !== '') {
+    const titleStartMatch = /^([ \t]+)(["'(])/.exec(afterDest);
+    if (!titleStartMatch) return null;
+    const openerIdx = destMatch[1].length + destMatch[2].length + titleStartMatch[1].length;
+    const titleRes = consumeReferenceTitle(
+      lines,
+      destLineIdx,
+      destLineContent,
+      openerIdx,
+      blockquoteDepth,
+      continuationIndent,
+    );
+    if (!titleRes) return null;
+    endIndex = titleRes.endIndex;
+    dedentedLines.push(...titleRes.extraDedentedLines);
+  } else if (destLineIdx + 1 < lines.length && lines[destLineIdx + 1].trim() !== '') {
+    const titleSplit = splitContainerPrefix(
+      lines[destLineIdx + 1],
+      blockquoteDepth,
+      continuationIndent,
+      { requireExactBq: false },
+    );
+    if (titleSplit) {
+      const nextTitleMatch = /^( {0,3})(["'(])/.exec(titleSplit.content);
+      if (nextTitleMatch) {
+        const titleRes = consumeReferenceTitle(
+          lines,
+          destLineIdx + 1,
+          titleSplit.content,
+          nextTitleMatch[1].length,
+          blockquoteDepth,
+          continuationIndent,
+        );
+        if (titleRes) {
+          endIndex = titleRes.endIndex;
+          dedentedLines.push(titleSplit.content, ...titleRes.extraDedentedLines);
+        }
       }
     }
   }
@@ -1192,7 +1354,7 @@ function hasVisibleMarkdownContent(lines) {
   const state = createMarkdownState();
   for (let i = 0; i < lines.length; i += 1) {
     const { kind, visibleText } = classifyMarkdownLine(lines, i, state);
-    if (kind === 'fence' || kind === 'indented-code') return true;
+    if (kind === 'fence' || kind === 'indented-code' || kind === 'html-block') return true;
     if (visibleText.trim() !== '') return true;
   }
   return false;
@@ -1317,7 +1479,7 @@ function collectReferenceUsage(lines) {
 
   for (let i = 0; i < lines.length; i += 1) {
     const info = classifyMarkdownLine(lines, i, state);
-    if (info.kind === 'fence' || info.kind === 'indented-code') {
+    if (info.kind === 'fence' || info.kind === 'indented-code' || info.kind === 'html-block') {
       if (current.length > 0) {
         chunks.push(current.join('\n'));
         current = [];
@@ -1447,6 +1609,7 @@ export function extractChangelogSection(markdown, version) {
       if (
         info.kind === 'fence' ||
         info.kind === 'indented-code' ||
+        info.kind === 'html-block' ||
         info.startedInsideComment ||
         info.inContainer
       ) {
@@ -1537,7 +1700,7 @@ export function releaseNotesMatchesNexusTag(markdown, tag) {
   const nexusRowPattern =
     /^[ \t]*\|?[ \t]*(?:\*\*)?Ferrum Nexus(?:\*\*)?[ \t]*\|[ \t]*([^|\r\n]+?)[ \t]*(?:\||$)/i;
   const nexusTitleTagPattern = new RegExp(
-    `^\`?Ferrum Nexus\`?(?:[ \\t]*[—–:-])?[ \\t]+\`?${escapeRegExp(tag)}\`?(?![0-9A-Za-z_+-]|\\.[0-9A-Za-z])`,
+    `^\`?Ferrum Nexus\`?(?:[ \\t]*[—–:-])?[ \\t]+\`?${escapeRegExp(tag)}\`?(?![0-9A-Za-z_+-]|\\.[0-9A-Za-z_-])`,
     'i',
   );
 
@@ -1548,6 +1711,7 @@ export function releaseNotesMatchesNexusTag(markdown, tag) {
     if (
       info.kind !== 'fence' &&
       info.kind !== 'indented-code' &&
+      info.kind !== 'html-block' &&
       !info.startedInsideComment &&
       !info.inContainer &&
       info.visibleText.trim() !== ''
@@ -1854,7 +2018,7 @@ export function rewriteRelativeLinks(
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i];
     const info = classifyMarkdownLine(lines, i, state);
-    if (info.kind === 'fence' || info.kind === 'indented-code') {
+    if (info.kind === 'fence' || info.kind === 'indented-code' || info.kind === 'html-block') {
       flushProse();
       out.push(line);
       canStartDef = true;

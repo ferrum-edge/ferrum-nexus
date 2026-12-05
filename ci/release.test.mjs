@@ -89,6 +89,8 @@ test('shouldMarkLatest prevents older stable releases or prereleases from demoti
   assert.equal(compareReleaseTags('v1.0.0', 'v1.0.0'), 0);
   assert.equal(shouldMarkLatest('v1.0.1', 'v1.0.0'), true);
   assert.equal(shouldMarkLatest('v1.0.0', 'v1.0.1'), false);
+  assert.equal(shouldMarkLatest('v1.2.0', 'v1.3.0+build.1'), false);
+  assert.equal(shouldMarkLatest('v1.4.0', 'v1.3.0+build.1'), true);
   assert.equal(shouldMarkLatest('v1.1.0-rc.1', 'v1.0.0'), false);
   assert.equal(shouldMarkLatest('v1.0.0', null), true);
   assert.equal(
@@ -109,7 +111,14 @@ test('shouldMarkLatest prevents older stable releases or prereleases from demoti
   );
 
   assert.equal(
-    highestStableTag(['v1.2.0', 'v1.10.0', 'v2.0.0-rc.1', 'legacy-tag', 'v1.3.0']),
+    highestStableTag([
+      'v1.2.0',
+      'v1.10.0',
+      'v2.0.0-rc.1',
+      'v9.9.9+build.1',
+      'legacy-tag',
+      'v1.3.0',
+    ]),
     'v1.10.0',
   );
   assert.equal(highestStableTag(['v2.0.0-rc.1', 'not-a-tag']), null);
@@ -372,7 +381,7 @@ test('extractChangelogSection preserves inline-code labels, paragraph continuati
     '',
     '   ## [1.2.3] - 2026-12-05',
     '',
-    'Summary for `v1.2.3` mentioning `<!--` in inline code, with [guide][Guide   Link], [Docs][], [release `guide`], [Esc][release\\]guide], [Tight][tight], [Multi][multi], [NestedExt][nested-ext], and `[1.2.3]`.',
+    'Summary for `v1.2.3` mentioning `<!--` in inline code, with [guide][Guide   Link], [Docs][], [release `guide`], [Esc][release\\]guide], [Tight][tight], [Multi][multi], [MultiTitle][multi-title], [NestedExt][nested-ext], and `[1.2.3]`.',
     '[example]: docs/a.md',
     '',
     'Also mentions multiline `<!--',
@@ -393,6 +402,12 @@ test('extractChangelogSection preserves inline-code labels, paragraph continuati
     '## [9.9.9] - fake heading inside code block after quoted backticks',
     '# Fake H1 inside code block',
     '```',
+    '',
+    '<pre>',
+    '## Sample configuration inside HTML block must not truncate',
+    '',
+    'value = 1',
+    '</pre>',
     '',
     '### Added',
     '',
@@ -434,6 +449,8 @@ test('extractChangelogSection preserves inline-code labels, paragraph continuati
     '[tight]:https://example.com/tight',
     '[multi]:',
     '  https://example.com/multi',
+    '[multi-title]: docs/operations.md "Upgrade',
+    'guide for Nexus"',
     '[comment-ref]: https://example.com/comment-ref',
     '[unreleased]: https://github.com/ferrum-edge/ferrum-nexus/compare/v1.2.3...HEAD',
     '[1.2.3]: https://github.com/ferrum-edge/ferrum-nexus/releases/tag/v1.2.3',
@@ -474,7 +491,9 @@ test('extractChangelogSection preserves inline-code labels, paragraph continuati
   assert.match(extracted, /\[release `guide`\]: https:\/\/example\.com\/release-guide/);
   assert.match(extracted, /\[release\\\]guide\]: docs\/getting-started\.md/);
   assert.match(extracted, /\[tight\]:https:\/\/example\.com\/tight/);
-  assert.match(extracted, /\[multi\]:\n  https:\/\/example\.com\/multi/);
+  assert.match(extracted, /\[multi\]:\n {2}https:\/\/example\.com\/multi/);
+  assert.match(extracted, /\[multi-title\]: docs\/operations\.md "Upgrade\nguide for Nexus"/);
+  assert.match(extracted, /## Sample configuration inside HTML block must not truncate/);
   assert.doesNotMatch(extracted, /\[unreleased\]:/);
   assert.doesNotMatch(extracted, /\[1\.2\.3\]:/);
 
@@ -597,6 +616,17 @@ test('releaseNotesMatchesNexusTag checks Nexus table row or anchored first H1 ti
     false,
   );
   assert.equal(
+    releaseNotesMatchesNexusTag('# Ferrum Nexus v1.2.3-rc.-hotfix — release notes\n', 'v1.2.3-rc'),
+    false,
+  );
+  assert.equal(
+    releaseNotesMatchesNexusTag(
+      '# Ferrum Nexus v1.2.3-rc.-hotfix — release notes\n',
+      'v1.2.3-rc.-hotfix',
+    ),
+    true,
+  );
+  assert.equal(
     releaseNotesMatchesNexusTag('# Release Notes\n\nPairs with Ferrum Edge `v2.0.0`.\n', 'v2.0.0'),
     false,
   );
@@ -684,6 +714,8 @@ test('rewriteRelativeLinks skips indented code and escaped brackets, handles tit
     '[release\\]guide]: docs/operations.md',
     '[multi]:',
     '  SECURITY.md',
+    '[multi-title]: docs/operations.md "Upgrade',
+    'guide for Nexus"',
   ].join('\n');
 
   const rewritten = rewriteRelativeLinks(input, {
@@ -809,7 +841,11 @@ test('rewriteRelativeLinks skips indented code and escaped brackets, handles tit
   );
   assert.match(
     rewritten,
-    /\[multi\]:\n  https:\/\/github\.com\/ferrum-edge\/ferrum-nexus\/blob\/abc123\/SECURITY\.md/,
+    /\[multi\]:\n {2}https:\/\/github\.com\/ferrum-edge\/ferrum-nexus\/blob\/abc123\/SECURITY\.md/,
+  );
+  assert.match(
+    rewritten,
+    /\[multi-title\]: https:\/\/github\.com\/ferrum-edge\/ferrum-nexus\/blob\/abc123\/docs\/operations\.md "Upgrade\nguide for Nexus"/,
   );
 
   const fromDocs = rewriteRelativeLinks(
