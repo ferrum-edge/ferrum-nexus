@@ -3186,3 +3186,89 @@ test('releaseNotesMatchesNexusTag ignores compatibility tables inside <details>,
   );
   assert.equal(evalResult, 'true');
 });
+
+test('rewriteRelativeLinks pins link definitions on the opening line of a footnote and releaseNotesMatchesNexusTag rejects unmatched tilde/emphasis range prefixes', () => {
+  const root = mkdtempSync(join(tmpdir(), 'nexus-release-fn-inline-def-tilde-'));
+  mkdirSync(join(root, 'docs'), { recursive: true });
+  writeFileSync(join(root, 'docs', 'operations.md'), '# Operations\n');
+  writeFileSync(join(root, 'README.md'), '# README\n');
+
+  // 1. Link definitions on the opening line of a footnote (single-line, multiline, and inside a blockquote).
+  writeFileSync(
+    join(root, 'CHANGELOG.md'),
+    [
+      '## [1.2.3] - 2026-12-05',
+      '',
+      'See [the guide][guide], [multiline][ops], and [readme][readme].[^migration][^multi][^bq]',
+      '',
+      '## [1.2.2] - 2026-11-01',
+      '',
+      '[^migration]: [guide]: docs/operations.md',
+      '    Note body.',
+      '',
+      '[^multi]: [ops]:',
+      '    docs/operations.md',
+      '    [extra]: README.md',
+      '',
+      '> [^bq]: [readme]: README.md',
+    ].join('\n'),
+  );
+
+  const resolved = resolveReleaseNotes({
+    root,
+    tag: 'v1.2.3',
+    repo: 'ferrum-edge/ferrum-nexus',
+    ref: 'abc123',
+  });
+  assert.equal(resolved.source, 'CHANGELOG.md');
+  assert.ok(
+    resolved.body.includes(
+      '[^migration]: [guide]: https://github.com/ferrum-edge/ferrum-nexus/blob/abc123/docs/operations.md',
+    ),
+  );
+  assert.ok(
+    resolved.body.includes(
+      '[^multi]: [ops]:\n    https://github.com/ferrum-edge/ferrum-nexus/blob/abc123/docs/operations.md\n    [extra]: https://github.com/ferrum-edge/ferrum-nexus/blob/abc123/README.md',
+    ),
+  );
+  assert.ok(
+    resolved.body.includes(
+      '[^bq]: [readme]: https://github.com/ferrum-edge/ferrum-nexus/blob/abc123/README.md',
+    ),
+  );
+
+  // Direct rewriteRelativeLinks also pins blockquoted opening-line footnote defs in place.
+  const directBq = rewriteRelativeLinks('> [^bq]: [readme]: README.md', {
+    root,
+    repo: 'ferrum-edge/ferrum-nexus',
+    ref: 'abc123',
+    sourceFile: 'CHANGELOG.md',
+  });
+  assert.equal(
+    directBq,
+    '> [^bq]: [readme]: https://github.com/ferrum-edge/ferrum-nexus/blob/abc123/README.md',
+  );
+
+  // 2. Unmatched tilde/emphasis range prefixes must NOT match as exact release tags.
+  const makeTable = (cell) =>
+    [
+      '# Release notes',
+      '',
+      '## Supported combination',
+      '',
+      '| Component | Version |',
+      '| --- | --- |',
+      `| Ferrum Nexus | ${cell} |`,
+    ].join('\n');
+
+  assert.equal(releaseNotesMatchesNexusTag(makeTable('~v1.2.3'), 'v1.2.3'), false);
+  assert.equal(releaseNotesMatchesNexusTag(makeTable('~~v1.2.3'), 'v1.2.3'), false);
+  assert.equal(releaseNotesMatchesNexusTag(makeTable('~~~v1.2.3~~~'), 'v1.2.3'), false);
+  assert.equal(releaseNotesMatchesNexusTag(makeTable('*v1.2.3'), 'v1.2.3'), false);
+  assert.equal(releaseNotesMatchesNexusTag(makeTable('_v1.2.3'), 'v1.2.3'), false);
+  assert.equal(releaseNotesMatchesNexusTag(makeTable('**v1.2.3*'), 'v1.2.3'), false);
+  assert.equal(releaseNotesMatchesNexusTag(makeTable('**v1.2.3**'), 'v1.2.3'), true);
+  assert.equal(releaseNotesMatchesNexusTag(makeTable('*v1.2.3*'), 'v1.2.3'), true);
+  assert.equal(releaseNotesMatchesNexusTag(makeTable('_v1.2.3_'), 'v1.2.3'), true);
+  assert.equal(releaseNotesMatchesNexusTag(makeTable('`v1.2.3`'), 'v1.2.3'), true);
+});

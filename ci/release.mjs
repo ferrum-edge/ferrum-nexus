@@ -1903,6 +1903,7 @@ function parseReferenceDefinition(
     nestedBqPreIndent = 0,
     nestedBqInnerIndent = 0,
     listContentIndent = 0,
+    isFootnoteDefStart = false,
     lineContent = null,
     lineContentPrefix = null,
   } = {},
@@ -1914,7 +1915,7 @@ function parseReferenceDefinition(
     firstSplit = { prefix: lineContentPrefix, content: lineContent };
     continuationIndent = listContentIndent;
   } else {
-    if (!canStartDef && !enteredBlockquote) return null;
+    if (!canStartDef && !enteredBlockquote && !isFootnoteDefStart) return null;
     if (nestedBqPreIndent > 0 && blockquoteDepth > 0) {
       const preSplit = splitContainerPrefix(lines[index], 0, nestedBqPreIndent);
       const bqSplit = preSplit
@@ -1930,6 +1931,19 @@ function parseReferenceDefinition(
     }
   }
   if (!firstSplit) return null;
+
+  if (isFootnoteDefStart) {
+    // A GFM footnote definition starts a fresh block immediately after `[^id]:`
+    // and may begin with a link reference definition on the same opening line
+    // (e.g. `[^migration]: [guide]: docs/operations.md`).
+    const fnHeadMatch = /^( {0,3}\[\^[^\s[\]]+\]:[ \t]*)(.*)$/.exec(firstSplit.content);
+    if (!fnHeadMatch) return null;
+    firstSplit = {
+      prefix: firstSplit.prefix + fnHeadMatch[1],
+      content: fnHeadMatch[2],
+    };
+    continuationIndent = listContentIndent;
+  }
 
   const openBracketMatch = /^( {0,3})\[/.exec(firstSplit.content);
   if (!openBracketMatch) return null;
@@ -3155,7 +3169,7 @@ function parseGfmTableCells(row) {
 }
 
 function extractRenderedInlineText(text, definedLabels = null) {
-  let out = '';
+  const pieces = [];
   let i = 0;
   while (i < text.length) {
     const ch = text[i];
@@ -3164,7 +3178,7 @@ function extractRenderedInlineText(text, definedLabels = null) {
       i + 1 < text.length &&
       /[!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~]/.test(text[i + 1])
     ) {
-      out += text[i + 1];
+      pieces.push({ type: 'text', value: text[i + 1] });
       i += 2;
       continue;
     }
@@ -3182,11 +3196,11 @@ function extractRenderedInlineText(text, definedLabels = null) {
         ) {
           content = content.slice(1, -1);
         }
-        out += content;
+        pieces.push({ type: 'text', value: content });
         i = closeIdx + ticks;
         continue;
       }
-      out += '`'.repeat(ticks);
+      pieces.push({ type: 'text', value: '`'.repeat(ticks) });
       i += ticks;
       continue;
     }
@@ -3196,14 +3210,14 @@ function extractRenderedInlineText(text, definedLabels = null) {
         i = closeIdx + 3;
         continue;
       }
-      out += '<!--';
+      pieces.push({ type: 'text', value: '<!--' });
       i += 4;
       continue;
     }
     if (ch === '<') {
       const autolinkEnd = findAutolinkEnd(text, i);
       if (autolinkEnd !== -1) {
-        out += text.slice(i + 1, autolinkEnd);
+        pieces.push({ type: 'text', value: text.slice(i + 1, autolinkEnd) });
         i = autolinkEnd + 1;
         continue;
       }
@@ -3222,7 +3236,7 @@ function extractRenderedInlineText(text, definedLabels = null) {
         if (next === '(') {
           const tail = parseInlineLinkTail(text, closeBracket + 1);
           if (tail) {
-            out += extractRenderedInlineText(inner, definedLabels);
+            pieces.push({ type: 'text', value: extractRenderedInlineText(inner, definedLabels) });
             i = tail.closeIdx + 1;
             continue;
           }
@@ -3233,14 +3247,14 @@ function extractRenderedInlineText(text, definedLabels = null) {
             const labelText = text.slice(closeBracket + 2, secondClose);
             const rawLabel = labelText.length > 0 ? labelText : inner;
             if (rawLabel && definedLabels.has(normalizeLabel(rawLabel))) {
-              out += extractRenderedInlineText(inner, definedLabels);
+              pieces.push({ type: 'text', value: extractRenderedInlineText(inner, definedLabels) });
               i = secondClose + 1;
               continue;
             }
           }
         }
         if (definedLabels && inner && definedLabels.has(normalizeLabel(inner))) {
-          out += extractRenderedInlineText(inner, definedLabels);
+          pieces.push({ type: 'text', value: extractRenderedInlineText(inner, definedLabels) });
           i = closeBracket + 1;
           continue;
         }
@@ -3249,15 +3263,28 @@ function extractRenderedInlineText(text, definedLabels = null) {
     if (ch === '*' || ch === '_' || ch === '~') {
       let runEnd = i;
       while (runEnd < text.length && text[runEnd] === ch) runEnd += 1;
+      const count = runEnd - i;
       const prev = i > 0 ? text[i - 1] : '';
       const next = runEnd < text.length ? text[runEnd] : '';
-      const intraword =
-        (ch === '_' || ch === '~') && /[A-Za-z0-9]/.test(prev) && /[A-Za-z0-9]/.test(next);
-      if (!intraword) {
-        i = runEnd;
-        continue;
+      const prevWs = !prev || /\s/.test(prev);
+      const nextWs = !next || /\s/.test(next);
+      const prevPunct = Boolean(prev) && /[\p{P}\p{S}]/u.test(prev);
+      const nextPunct = Boolean(next) && /[\p{P}\p{S}]/u.test(next);
+      const leftFlanking = !nextWs && (!nextPunct || prevWs || prevPunct);
+      const rightFlanking = !prevWs && (!prevPunct || nextWs || nextPunct);
+      let canOpen = false;
+      let canClose = false;
+      if (ch === '~') {
+        canOpen = count <= 2 && leftFlanking;
+        canClose = count <= 2 && rightFlanking;
+      } else if (ch === '*') {
+        canOpen = leftFlanking;
+        canClose = rightFlanking;
+      } else {
+        canOpen = leftFlanking && (!rightFlanking || prevPunct);
+        canClose = rightFlanking && (!leftFlanking || nextPunct);
       }
-      out += text.slice(i, runEnd);
+      pieces.push({ type: 'delim', ch, count, origCount: count, canOpen, canClose });
       i = runEnd;
       continue;
     }
@@ -3267,14 +3294,52 @@ function extractRenderedInlineText(text, definedLabels = null) {
           text.slice(i),
         );
       if (entityMatch) {
-        out += decodeHtmlEntitiesOnly(entityMatch[0]);
+        pieces.push({ type: 'text', value: decodeHtmlEntitiesOnly(entityMatch[0]) });
         i += entityMatch[0].length;
         continue;
       }
     }
-    out += ch;
+    pieces.push({ type: 'text', value: ch });
     i += 1;
   }
+
+  for (let c = 0; c < pieces.length; c += 1) {
+    const closer = pieces[c];
+    if (closer.type !== 'delim' || !closer.canClose || closer.count <= 0) continue;
+    while (closer.count > 0) {
+      let openerIdx = -1;
+      for (let o = c - 1; o >= 0; o -= 1) {
+        const cand = pieces[o];
+        if (cand.type !== 'delim' || !cand.canOpen || cand.count <= 0 || cand.ch !== closer.ch) {
+          continue;
+        }
+        if (closer.ch === '~') {
+          if (cand.count !== closer.count) continue;
+        } else if (
+          (cand.canClose || closer.canOpen) &&
+          (cand.origCount + closer.origCount) % 3 === 0 &&
+          (cand.origCount % 3 !== 0 || closer.origCount % 3 !== 0)
+        ) {
+          continue;
+        }
+        openerIdx = o;
+        break;
+      }
+      if (openerIdx === -1) break;
+      const opener = pieces[openerIdx];
+      const used =
+        closer.ch === '~' ? closer.count : opener.count >= 2 && closer.count >= 2 ? 2 : 1;
+      opener.count -= used;
+      closer.count -= used;
+      for (let m = openerIdx + 1; m < c; m += 1) {
+        if (pieces[m].type === 'delim') pieces[m].canOpen = false;
+      }
+    }
+  }
+
+  const out = pieces
+    .map((p) => (p.type === 'text' ? p.value : p.count > 0 ? p.ch.repeat(p.count) : ''))
+    .join('');
   return out.replace(/[ \t\r\n]+/g, ' ').trim();
 }
 
