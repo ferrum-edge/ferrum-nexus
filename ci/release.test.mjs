@@ -3711,3 +3711,43 @@ test('extractChangelogSection prepends external footnotes that carry a winning l
         extracted.indexOf('- [ops]: docs/wrong-ops.md'),
   );
 });
+
+test('rewriteRelativeLinks trims spaces inside angle-bracketed Markdown links and decodes semicolon-less HTML5 character references', () => {
+  const root = mkdtempSync(join(tmpdir(), 'nexus-release-angle-spaces-html5-semicolonless-'));
+  mkdirSync(join(root, 'docs'), { recursive: true });
+  writeFileSync(join(root, 'docs', 'operations.md'), '# Operations\n');
+  writeFileSync(join(root, 'docs', 'always©.png'), 'png');
+
+  const input = [
+    '[Upgrade guide](< docs/operations.md >)',
+    '',
+    '<a href="https&#58//example.org/docs">External decimal</a>',
+    '<a href="https&#x3a//example.org/docs">External hex</a>',
+    '<img src="docs/always&copy.png">',
+    '<a href="docs/operations.md?x=1&copy=2">Attr equals not decoded</a>',
+  ].join('\n');
+
+  const rewritten = rewriteRelativeLinks(input, {
+    root,
+    repo: 'ferrum-edge/ferrum-nexus',
+    ref: 'abc123',
+    sourceFile: 'CHANGELOG.md',
+  });
+  assert.ok(
+    rewritten.includes(
+      '[Upgrade guide](<https://github.com/ferrum-edge/ferrum-nexus/blob/abc123/docs/operations.md>)',
+    ),
+  );
+  assert.ok(rewritten.includes('<a href="https&#58//example.org/docs">External decimal</a>'));
+  assert.ok(rewritten.includes('<a href="https&#x3a//example.org/docs">External hex</a>'));
+  assert.ok(
+    rewritten.includes(
+      '<img src="https://github.com/ferrum-edge/ferrum-nexus/raw/abc123/docs/always%C2%A9.png">',
+    ),
+  );
+  assert.ok(
+    rewritten.includes(
+      '<a href="https://github.com/ferrum-edge/ferrum-nexus/blob/abc123/docs/operations.md?x=1&amp;copy=2">Attr equals not decoded</a>',
+    ),
+  );
+});

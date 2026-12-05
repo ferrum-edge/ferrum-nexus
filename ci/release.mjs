@@ -25,7 +25,11 @@ import {
 import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, parse, posix, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { HTML5_NAMED_ENTITIES, unicodeCaseFold } from './html5-entities.mjs';
+import {
+  HTML5_LEGACY_NAMED_ENTITIES,
+  HTML5_NAMED_ENTITIES,
+  unicodeCaseFold,
+} from './html5-entities.mjs';
 
 // SemVer 2.0.0 §9 with lowercase prerelease identifiers (so tags remain unique
 // under GitHub Actions' case-insensitive concurrency groups). Numeric
@@ -3381,9 +3385,9 @@ const HTML5_NUMERIC_REPLACEMENTS = {
 
 function decodeHtmlEntitiesOnly(value, { html5Numeric = false } = {}) {
   const pattern = html5Numeric
-    ? /&#([0-9]+);|&#[xX]([0-9A-Fa-f]+);|&([A-Za-z][A-Za-z0-9]{1,31});/g
+    ? /&#([0-9]+);?|&#[xX]([0-9A-Fa-f]+);?|&([A-Za-z][A-Za-z0-9]{1,31});|&([A-Za-z][A-Za-z0-9]{1,6})(?![A-Za-z0-9=])/g
     : /&#([0-9]{1,7});|&#[xX]([0-9A-Fa-f]{1,6});|&([A-Za-z][A-Za-z0-9]{1,31});/g;
-  return value.replace(pattern, (full, dec, hex, named) => {
+  return value.replace(pattern, (full, dec, hex, named, legacyNamed) => {
     if (dec !== undefined || hex !== undefined) {
       const cp = Number.parseInt(dec ?? hex, dec !== undefined ? 10 : 16);
       if (!Number.isFinite(cp) || cp === 0 || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) {
@@ -3392,7 +3396,13 @@ function decodeHtmlEntitiesOnly(value, { html5Numeric = false } = {}) {
       const mapped = html5Numeric ? (HTML5_NUMERIC_REPLACEMENTS[cp] ?? cp) : cp;
       return String.fromCodePoint(mapped);
     }
-    return HTML5_NAMED_ENTITIES[named] ?? full;
+    if (named !== undefined) {
+      return HTML5_NAMED_ENTITIES[named] ?? full;
+    }
+    if (legacyNamed !== undefined && HTML5_LEGACY_NAMED_ENTITIES.has(legacyNamed)) {
+      return HTML5_NAMED_ENTITIES[legacyNamed];
+    }
+    return full;
   });
 }
 
@@ -4508,12 +4518,14 @@ function rewriteRelativeTarget(
   const effectiveRaw = inGfmTableCell ? rawTarget.replace(/\\\|/g, '|') : rawTarget;
   const trimmed = effectiveRaw.trim();
   const isAngleBracketed = !forHtml && trimmed.startsWith('<') && trimmed.endsWith('>');
-  const unwrapped = forHtml
-    ? (alreadyDecoded ? trimmed : decodeHtmlEntitiesOnly(trimmed, { html5Numeric: true })).replace(
-        /[\t\r\n]/g,
-        '',
-      )
-    : decodeCommonMarkDestination(isAngleBracketed ? trimmed.slice(1, -1) : trimmed);
+  const unwrapped = (
+    forHtml
+      ? (alreadyDecoded
+          ? trimmed
+          : decodeHtmlEntitiesOnly(trimmed, { html5Numeric: true })
+        ).replace(/[\t\r\n]/g, '')
+      : decodeCommonMarkDestination(isAngleBracketed ? trimmed.slice(1, -1) : trimmed)
+  ).trim();
   if (!unwrapped || unwrapped.startsWith('//') || /^[A-Za-z][A-Za-z0-9+.-]*:/.test(unwrapped)) {
     return rawTarget;
   }
