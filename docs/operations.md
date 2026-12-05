@@ -1820,6 +1820,8 @@ investigating.
 
 ### Single container
 
+Build the image and create the deployment's environment file once:
+
 ```bash
 docker build -t ferrum-nexus -f docker/Dockerfile .
 
@@ -1830,7 +1832,7 @@ if [ ! -e nexus.env ]; then
     umask 077
     printf 'NEXUS_SECRET_KEY=%s\n' "$(openssl rand -hex 32)" > nexus.env
     cat >> nexus.env <<'ENV'
-FERRUM_ADMIN_URL=http://host.docker.internal:9000
+FERRUM_ADMIN_URL=http://ferrum-edge:9000
 FERRUM_ADMIN_ALLOW_INSECURE_HTTP=true
 FERRUM_ADMIN_JWT_SECRET=change-me-at-least-32-characters-long
 FERRUM_GATEWAY_PUBLIC_URL=https://api.example.com
@@ -1838,25 +1840,13 @@ NEXUS_PUBLIC_URL=https://portal.example.com
 ENV
   )
 fi
-
-# Every start, including after the container is removed, reuses that file.
-# Publish on loopback only and put a TLS terminator in front (see §4).
-# A bare -p 8787:8787 exposes an unbootstrapped portal on every interface.
-docker run -d --rm --name nexus -p 127.0.0.1:8787:8787 \
-  --env-file nexus.env \
-  -v nexus-data:/app/data \
-  ferrum-nexus
-
-# First run only: the generated bootstrap token is in the log.
-docker logs nexus 2>&1 | grep -A8 'FIRST-RUN BOOTSTRAP'
 ```
 
 `nexus.env` holds the only copy of `NEXUS_SECRET_KEY`. Back it up with the
 volume and never regenerate it for an existing volume: a different key leaves
 the stored SMTP password, CAPTCHA secret, single sign-on client secrets and
 gateway recovery records unreadable and signs everyone out
-([§7](#7-rotating-nexus_secret_key)). `docker stop nexus` followed by the same
-`docker run` resumes the same portal.
+([§7](#7-rotating-nexus_secret_key)).
 
 The checkout ignores `/nexus.env` because it contains deployment secrets.
 Keep it out of version control; an ignore rule does not remove a file that
@@ -1866,39 +1856,77 @@ If it was committed and exposed, rotate its credentials
 and follow the master-key rotation procedure in §7 while retaining the key
 needed for existing backups.
 
-Choose the gateway's backend egress mode with the portal's:
+Before the first start, edit `nexus.env`:
 
-- **Default (`NEXUS_ALLOW_PRIVATE_UPSTREAMS` unset or `false`).** Run the gateway
-  with `FERRUM_BACKEND_ALLOW_IPS=public` and no `FERRUM_BACKEND_ALLOW_CIDRS`
-  override, as the [Compose](#compose) example does. Nexus publishes only to a
-  gateway that proves public-only backend egress. Against one that cannot, such
-  as Edge's default `both`, `/api/health` reports `degraded` (an admin session
-  sees `edge.reason: "backend_egress_unverified"`) and publishing a valid API
-  fails with `502 EDGE_ERROR` (`details.kind: "backend_egress_unverified"`).
-- **Private upstreams on purpose.** Add `NEXUS_ALLOW_PRIVATE_UPSTREAMS=true` to
-  `nexus.env` and configure the gateway to admit those upstreams. Its default
-  mode does; under `FERRUM_BACKEND_ALLOW_IPS=public`, list them in
-  `FERRUM_BACKEND_ALLOW_CIDRS`. See
-  [backend egress admission](#backend-egress-admission-and-the-public-only-guarantee).
+- **`FERRUM_ADMIN_JWT_SECRET`**: replace the placeholder with the gateway's own
+  `FERRUM_ADMIN_JWT_SECRET`. A mismatch does not prevent startup, but gateway
+  operations fail authentication.
+- **`FERRUM_ADMIN_URL`**: the gateway's Admin API as reached from inside the
+  Nexus container. The value above suits a gateway container named
+  `ferrum-edge` on the same host, such as the one from
+  [Getting started, step 2](getting-started.md#2-start-a-ferrum-edge-gateway):
+  the start command below puts both containers on one Docker network and
+  reaches the gateway by container name. For a gateway elsewhere, use its
+  address. `host.docker.internal` resolves on Docker Desktop only, and even
+  with `--add-host=host.docker.internal:host-gateway` on Linux Docker Engine it
+  does not reach a port the gateway publishes only on `127.0.0.1`.
+  `FERRUM_ADMIN_ALLOW_INSECURE_HTTP=true` is needed for a plain `http://` URL
+  whose host is not loopback, a container name included; drop it for an
+  `https://` Admin URL.
+- **`FERRUM_GATEWAY_PUBLIC_URL`**: the gateway's proxy listener as API clients
+  reach it. It becomes each API's `invoke_url` unless a **Gateway** URL is saved
+  in the admin settings, which takes precedence; with neither, `invoke_url` is
+  `null`. Nexus refuses an upstream on any gateway host (the saved Gateway URL,
+  this value and `FERRUM_ADMIN_URL`, whatever the port), so every one of those
+  host names must resolve from inside the container. A publish that reaches that
+  check fails with `400 SPEC_INVALID` (`details.reason: "gateway_unresolvable"`)
+  while any of them does not, even if the others resolve.
+- **`NEXUS_PUBLIC_URL`**: the `https://` origin of the TLS terminator in front
+  of the portal (§4).
+- **Backend egress.** Choose the gateway's egress mode with the portal's:
+  - **Default (`NEXUS_ALLOW_PRIVATE_UPSTREAMS` unset or `false`).** Run the
+    gateway with `FERRUM_BACKEND_ALLOW_IPS=public` and no
+    `FERRUM_BACKEND_ALLOW_CIDRS` override, as the [Compose](#compose) example
+    does. Nexus publishes only to a gateway that proves public-only backend
+    egress. Against one that cannot, such as Edge's default `both`,
+    `/api/health` reports `degraded` (an admin session sees
+    `edge.reason: "backend_egress_unverified"`; other callers see
+    `"unspecified"`), and a publish that reaches the gateway fails with
+    `502 EDGE_ERROR` (`details.kind: "backend_egress_unverified"`).
+  - **Private upstreams on purpose.** Add `NEXUS_ALLOW_PRIVATE_UPSTREAMS=true`
+    to `nexus.env` and configure the gateway to admit those upstreams. Its
+    default mode does; under `FERRUM_BACKEND_ALLOW_IPS=public`, list them in
+    `FERRUM_BACKEND_ALLOW_CIDRS`. Nexus still refuses an upstream on a gateway
+    host. See
+    [backend egress admission](#backend-egress-admission-and-the-public-only-guarantee).
 
-Replace both placeholder URLs. `FERRUM_GATEWAY_PUBLIC_URL` is the gateway's proxy
-listener as API clients reach it. Without it, and without a **Gateway** URL saved
-in the admin settings (which overrides it), every API's `invoke_url` is `null`.
-Nexus resolves its host name when it publishes, to refuse an upstream that
-loops back to the gateway, so the name must resolve from inside the container.
-A name that does not resolve fails every publish with `400 SPEC_INVALID`
-(`details.reason: "gateway_unresolvable"`).
+Then start the portal:
 
-`FERRUM_ADMIN_URL` must reach the gateway's Admin API from inside the container.
-`host.docker.internal` resolves on Docker Desktop. On Linux Docker Engine, add
-`--add-host=host.docker.internal:host-gateway` to `docker run`, and note that
-it does not reach a port the gateway publishes only on `127.0.0.1`. For a
-gateway container on the same host, put both containers on one Docker network
-and use the gateway's container name instead, as the
-[README's Docker example](../README.md#docker) does.
+```bash
+# Once, for a gateway container on this host: share a Docker network with it.
+docker network create ferrum-nexus
+docker network connect ferrum-nexus ferrum-edge
 
-`FERRUM_ADMIN_ALLOW_INSECURE_HTTP=true` is needed because
-`host.docker.internal` (or a container name) is not loopback. The recipe leaves `NEXUS_BOOTSTRAP_TOKEN`
+# Every start, including after the container is removed, reuses nexus.env.
+# Publish on loopback only and put a TLS terminator in front (see §4).
+# A bare -p 8787:8787 exposes an unbootstrapped portal on every interface.
+docker run -d --rm --name nexus -p 127.0.0.1:8787:8787 \
+  --network ferrum-nexus \
+  --env-file nexus.env \
+  -v nexus-data:/app/data \
+  ferrum-nexus
+
+# First run only: the generated bootstrap token is in the log.
+docker logs nexus 2>&1 | grep -A8 'FIRST-RUN BOOTSTRAP'
+```
+
+For a gateway on another host, skip the two network commands and drop
+`--network ferrum-nexus`. Joining the network changes how Nexus reaches the
+gateway only: the gateway's own `-p 127.0.0.1:…` bindings stay as they were,
+on host loopback. `docker stop nexus` followed by the same `docker run` resumes
+the same portal.
+
+The recipe leaves `NEXUS_BOOTSTRAP_TOKEN`
 unset, so each start generates a token and logs it while the portal has no
 super admin ([First run](#first-run-and-the-bootstrap-token)); a restart before
 you register replaces it. If you set `NEXUS_BOOTSTRAP_TOKEN` instead, put it in

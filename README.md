@@ -249,8 +249,9 @@ refuses to start against a standalone server unless
 This runs the portal against the gateway from
 [Getting started, step 2](docs/getting-started.md#2-start-a-ferrum-edge-gateway)
 (container `ferrum-edge`, with `FERRUM_ADMIN_JWT_SECRET` still exported). Nexus
-reaches its Admin API over a shared Docker network by container name, so the
-Admin API stays off every host interface. By default Nexus publishes only to a
+joins a shared Docker network and reaches the gateway's Admin API by container
+name. The gateway's own port bindings from that step are unchanged and stay on
+host loopback (`127.0.0.1`). By default Nexus publishes only to a
 gateway that proves it reaches public backend addresses only, so **add
 `-e FERRUM_BACKEND_ALLOW_IPS=public` when you start that gateway** (the Compose
 example below sets it too). Without it, `/api/health` reports `degraded` (an
@@ -290,8 +291,12 @@ network and use its name as the upstream host.
 - The container listens on `0.0.0.0`, so publish the port on loopback as shown
   rather than `-p 8787:8787`, which exposes it on every host interface.
 - `FERRUM_GATEWAY_PUBLIC_URL` is the gateway's proxy listener as API clients
-  reach it. Without it, and without a **Gateway** URL saved in the admin
-  settings (which overrides it), every API's `invoke_url` is `null`.
+  reach it, and each API's `invoke_url` unless a **Gateway** URL saved in the
+  admin settings takes precedence. With neither, `invoke_url` is `null`.
+- Nexus refuses an upstream on any gateway host: the saved Gateway URL,
+  `FERRUM_GATEWAY_PUBLIC_URL` and `FERRUM_ADMIN_URL`. Every one of those host
+  names must resolve inside the container, or a publish that reaches that check
+  fails with `400 SPEC_INVALID` (`details.reason: "gateway_unresolvable"`).
 - Without a volume on `/app/data`, the SQLite database is lost with the
   container.
 
