@@ -1,12 +1,12 @@
 # Public-only DNS rebinding fixture
 
-This fixture runs against published Edge `v0.9.21`, source
-`f9915358c8032214f4034a17c28cdf72d14006c3`, through the multi-architecture image
-`ferrumedge/ferrum-edge:v0.9.21@sha256:e6b0e4801609ea928b561494c6c5ed518ba97908d6e2dfcb6dd59998eb4f93be`
-that the compatibility record on `main` pins. Canonical
-`contracts-edge-0.9.21` at `92d8da5be93ea1ece9f47729b1f7aa10ae8a7c3f` is adopted
+This fixture runs against published Edge `v1.0.1`, source
+`a2974b9f1594de32fec3722612f899946486a8ab`, through the multi-architecture image
+`ferrumedge/ferrum-edge:v1.0.1@sha256:c86003cf66cf4906e9c9753f6570525c9b5a477b32eeebdf313a1821e9bce631`
+that the compatibility record pins. Canonical
+`contracts-edge-1.0.1` at `fe3d0661d5262fb920fe44c481b73f1bd1c5df7d` is adopted
 byte-for-byte. See
-[upgrading to Edge v0.9.21](../../docs/operations.md#upgrading-to-edge-v0921). It needs a
+[upgrading to Edge v1.0.1](../../docs/operations.md#upgrading-to-edge-v101). It needs a
 packaged Nexus image and runs on demand; it is not part of the required CI checks. The
 fixture exercises the local data-plane profile, one of the two pairings Nexus grants
 the public-only guarantee; for the other, an attested control plane, see

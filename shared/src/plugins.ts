@@ -232,9 +232,9 @@ const HEADER_VALUE_PATTERN = '[\\t\\u0020-\\u007E]*';
 /**
  * Header names Edge rejects for `correlation_id.header_name`.
  *
- * An exact copy of Edge's closed `RESERVED_HEADER_NAMES` set at `v0.9.21`
- * (unchanged since `v0.9.19`, which added `x-real-ip`), lowercased in Edge's
- * own order (`src/plugins/correlation_id.rs:20-69`).
+ * An exact copy of Edge's closed `RESERVED_HEADER_NAMES` set at `v1.0.1`
+ * (verified against vendored `vocabularies/reserved-header-names.json`),
+ * lowercased in Edge's own order (`src/plugins/correlation_id.rs`).
  * {@link isGatewayOwnedConsumerHeader} covers the separate `x-consumer-*`
  * prefix rule, and {@link isGeoCountryHeader} and
  * {@link isProxyHopsHeader} the other gateway-owned names. Edge also refuses
@@ -699,7 +699,7 @@ export const PROVIDER_PLUGINS: readonly ProviderPluginDescriptor[] = [
         item_pattern: '\\S(?:.*\\S)?',
         item_max_length: 200,
         // Edge's own default list (`default_blocked_patterns` in
-        // `src/plugins/bot_detection.rs`, unchanged from v0.9.15 to v0.9.21),
+        // `src/plugins/bot_detection.rs`, verified at Edge v1.0.1),
         // so a config saved without the key opens showing what Edge enforces,
         // and an untouched save does not narrow it.
         default: [

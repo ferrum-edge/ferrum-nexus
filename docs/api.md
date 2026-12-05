@@ -262,7 +262,7 @@ Example for an admin session:
 ```json
 {
   "status": "ok",
-  "version": "0.6.0",
+  "version": "1.0.0",
   "uptime_seconds": 1284,
   "checked_at": "2026-08-31T09:12:44.117Z",
   "database": { "status": "ok", "latency_ms": 1, "error": null, "driver": "postgres" },
@@ -375,10 +375,10 @@ writes without changing that verdict. Egress policy schema 1 (Edge v0.9.12 and e
 `unsupported_egress_policy_schema`.
 See the
 [topology decision](operations.md#backend-egress-admission-and-the-public-only-guarantee).
-The published Edge v0.9.21 image and `contracts-edge-0.9.21` are pinned in
+The published Edge v1.0.1 image and `contracts-edge-1.0.1` are pinned in
 [`release/compatibility.env`](../release/compatibility.env) and
 [`contracts/ferrum-contracts/PIN`](../contracts/ferrum-contracts/PIN); see
-[upgrading to Edge v0.9.21](operations.md#upgrading-to-edge-v0921).
+[upgrading to Edge v1.0.1](operations.md#upgrading-to-edge-v101).
 
 Whole-consumer metadata replacements pair complete server-only verification with
 the original strong row `If-Match`, using Edge's masked projection and hidden-type

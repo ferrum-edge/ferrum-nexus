@@ -1,0 +1,79 @@
+{
+  "$schema": "https://github.com/ferrum-edge/ferrum-contracts/schemas/vocabulary-reserved-header-names/v1.schema.json",
+  "vocabulary": "reserved-header-names",
+  "version": 1,
+  "edge_release": "v1.0.1",
+  "description": "Closed header-name sets that Ferrum Edge refuses for an operator-configured header field, so a product that writes the configuration can refuse the same names before the write reaches Edge.",
+  "provenance": [
+    {
+      "repo": "ferrum-edge/ferrum-edge",
+      "ref": "v1.0.1",
+      "commit": "a2974b9f1594de32fec3722612f899946486a8ab",
+      "path": "src/plugins/correlation_id.rs",
+      "symbols": [
+        "RESERVED_HEADER_NAMES",
+        "is_reserved_header_name",
+        "CorrelationId::new_with_real_ip_header"
+      ],
+      "note": "Transcribed verbatim (45 lowercase names, in source order)."
+    }
+  ],
+  "sets": [
+    {
+      "name": "correlation_id.header_name",
+      "plugin": "correlation_id",
+      "field": "header_name",
+      "symbol": "RESERVED_HEADER_NAMES",
+      "matching": "The configured name is trimmed with Rust str::trim (leading and trailing Unicode White_Space), lowercased (Edge parses it as an HTTP field name, which lowercases it), and compared exactly with names.",
+      "names": [
+        "api-key",
+        "authentication-info",
+        "authorization",
+        "connection",
+        "content-encoding",
+        "content-length",
+        "cookie",
+        "early-data",
+        "expect",
+        "forwarded",
+        "grpc-message",
+        "grpc-status",
+        "grpc-status-details-bin",
+        "host",
+        "keep-alive",
+        "proxy-authenticate",
+        "proxy-authentication-info",
+        "proxy-authorization",
+        "proxy-connection",
+        "sec-websocket-accept",
+        "sec-websocket-extensions",
+        "sec-websocket-key",
+        "sec-websocket-protocol",
+        "sec-websocket-version",
+        "set-cookie",
+        "te",
+        "traceparent",
+        "tracestate",
+        "trailer",
+        "transfer-encoding",
+        "upgrade",
+        "via",
+        "www-authenticate",
+        "x-api-key",
+        "x-auth-token",
+        "x-csrf-token",
+        "x-ferrum-original-content-encoding",
+        "x-forwarded-authorization",
+        "x-forwarded-for",
+        "x-forwarded-host",
+        "x-forwarded-proto",
+        "x-goog-api-key",
+        "x-grpc-web-mode",
+        "x-real-ip",
+        "x-xsrf-token"
+      ],
+      "also_refused": "Edge's is_reserved_header_name also refuses every backend-visible gateway assertion header (the x-consumer-* namespace, X-Authenticated-Identity and X-Geo-Country, each with _ equivalent to -) and the X-Ferrum-Hops loop-guard count. Those names are gateway-owned and recorded, with their roles, in vocabularies/gateway-headers.json; this set does not repeat them.",
+      "deployment_dependent": "Edge also refuses a header_name equal, ASCII case-insensitively, to the deployment's effective FERRUM_REAL_IP_HEADER (CorrelationId::new_with_real_ip_header). It depends on configuration and is not listed in names."
+    }
+  ]
+}

@@ -2,8 +2,8 @@ import { performance } from 'node:perf_hooks';
 import { isDeepStrictEqual } from 'node:util';
 
 /**
- * Owner contract: Edge v0.9.21 (f9915358c8032214f4034a17c28cdf72d14006c3), schema v2
- * (`backend-egress-policy` v2 in contracts-edge-0.9.21). `public_only_guaranteed` is
+ * Owner contract: Edge v1.0.1 (a2974b9f1594de32fec3722612f899946486a8ab), schema v2
+ * (`backend-egress-policy` v2 in contracts-edge-1.0.1). `public_only_guaranteed` is
  * true only for `local-data-plane`. Control planes (`admission-only`) may include the
  * optional `data_plane_attestation` object (`openapi.yaml` `DataPlaneEgressAttestation`,
  * `src/admin/backend_egress_policy.rs`).

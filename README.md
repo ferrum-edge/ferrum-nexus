@@ -29,8 +29,8 @@ row before calling Edge.
 
 The [releases page](https://github.com/ferrum-edge/ferrum-nexus/releases) lists every release,
 and the [release notes](docs/release-notes.md) give each one's supported Ferrum Edge release,
-upgrade steps and known limitations. `main` currently pins Ferrum Edge `v0.9.21` in
-[`release/compatibility.env`](release/compatibility.env).
+upgrade steps and known limitations. `v1.0.0` pairs with Ferrum Edge `v1.0.1`
+(`contracts-edge-1.0.1`), pinned in [`release/compatibility.env`](release/compatibility.env).
 
 **Versioning.** Nexus follows [semantic versioning](https://semver.org/). From `1.0.0` onward,
 an incompatible change to the documented `/api` surface or to configuration ships only in a new

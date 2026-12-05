@@ -2527,7 +2527,7 @@ describe('packaged Nexus against a real Ferrum Edge', { concurrency: false }, ()
   // serving, with no portal repair. The Edge Main Drift workflow runs this
   // too, so a backup section or restore check Edge adds on `main` meets the
   // resources Nexus writes before a release ships it.
-  it('keeps every recorded Edge id resolving across an Edge backup and restore', async (t) => {
+  it('keeps every recorded Edge id resolving across an Edge backup and restore', async () => {
     const client = await newClient();
     const api = await publishApi(provider, {
       name: `E2E edge restore ${RUN}`,
@@ -2598,23 +2598,15 @@ describe('packaged Nexus against a real Ferrum Edge', { concurrency: false }, ()
     }
     assert.deepEqual(inventoryAfter, inventoryBefore, 'Edge restores every id it exported');
 
-    // The namespace registry row is not a resource. Edge v0.9.21 backups carry
-    // no registry section, so the namespace comes back derived from its
-    // resources, without the description the portal registered, and the
-    // portal does not register it again (it finds the derived namespace).
-    // ferrum-edge#7539 adds the section; once a backup carries it, the
-    // description must come back, and this case says so.
+    // Edge v1.0.1 backups carry the `namespace_registry` section
+    // (ferrum-edge#7539), so the namespace description comes back verbatim on
+    // restore into a fresh database.
+    assert.ok(
+      Object.hasOwn(backup, 'namespace_registry'),
+      'Edge v1.0.1 backup must carry namespace_registry',
+    );
     const registryAfter = await namespaceRecord();
-    if (Object.hasOwn(backup, 'namespace_registry')) {
-      t.diagnostic('the Edge backup carries namespace_registry (ferrum-edge#7539)');
-      assert.equal(registryAfter.description, registryBefore.description);
-    } else {
-      assert.notEqual(
-        registryAfter.description,
-        registryBefore.description,
-        'Edge restored the namespace description without a registry section in its backup',
-      );
-    }
+    assert.equal(registryAfter.description, registryBefore.description);
 
     await compose('start', 'nexus');
     await waitForStack();

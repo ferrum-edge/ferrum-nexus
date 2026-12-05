@@ -1,17 +1,18 @@
 # Service-manifest preview
 
-Nexus `v0.4.0` ships a read-only preview of Ferrum service manifests, the Nexus
+Nexus ships a read-only preview of Ferrum service manifests, the Nexus
 consumer portion of [Alloy #27](https://github.com/ferrum-edge/ferrum-alloy/issues/27),
 implemented in [#519](https://github.com/ferrum-edge/ferrum-nexus/pull/519). Its shared
-v1 contract is published in `contracts-edge-0.9.21`, commit
-`92d8da5be93ea1ece9f47729b1f7aa10ae8a7c3f` in
-[ferrum-contracts](https://github.com/ferrum-edge/ferrum-contracts/tree/92d8da5be93ea1ece9f47729b1f7aa10ae8a7c3f).
-That tag keeps v1 but narrows it to what Alloy's export and Edge accept
-(ferrum-contracts#74 and #82): Edge's field bounds, control-character and reserved
-path-character rules (`;`, `%`, `\`, `.` segments), and cleartext telemetry only to a
-loopback IP literal. It adds the shared valid fixtures `edge-limits.json` and
-`unicode-host.json` and 17 invalid fixtures, and moves `valid/orders-api.json` to an
-`https://` exporter.
+v1 contract is published in `contracts-edge-1.0.1`, commit
+`fe3d0661d5262fb920fe44c481b73f1bd1c5df7d` in
+[ferrum-contracts](https://github.com/ferrum-edge/ferrum-contracts/tree/fe3d0661d5262fb920fe44c481b73f1bd1c5df7d).
+It keeps the shared v1 schema and fixtures tightened in `contracts-edge-0.9.21`
+(ferrum-contracts#74 and #82: Edge's field bounds, control-character and
+reserved path-character rules (`;`, `%`, `\`, `.` segments), loopback-only
+cleartext telemetry, the valid fixtures `edge-limits.json`, `unicode-host.json`
+and `orders-api.json` over `https://`, and 17 invalid fixtures) while recording
+released Alloy `v0.1.0` (`c949978d7e90be33bac6a16e23744bcdd4ee3924`) owner
+provenance.
 The vendored [`PIN`](../contracts/ferrum-contracts/PIN) records SHA-256 for the
 schema, every shared manifest fixture and the shared expectations, with every other
 vendored contract file of the same publication. The copied `x-contract` metadata records the implemented shared
@@ -31,33 +32,32 @@ No manifest, diagnostic report, trace or secret is stored.
 
 ## Checks beyond the pinned contract
 
-The preview also applies these producer and Ferrum Edge checks, qualified against
-ferrum-alloy `main` at `2b206a4616586b6193d25958b646e2478fc40a94`
-(`ServiceManifest::validate`) and Ferrum Edge `main` at
-`812bbd1a01677525d7b664ba46ba574f546efe6b`:
+The preview also applies these producer and Ferrum Edge checks, aligned with
+released ferrum-alloy `v0.1.0` (`c949978d7e90be33bac6a16e23744bcdd4ee3924`,
+`ServiceManifest::validate`) and Ferrum Edge `v1.0.1`
+(`a2974b9f1594de32fec3722612f899946486a8ab`):
 
 - **Cleartext telemetry.** `gateway.otel_endpoint` must use `https://`, or `http://` to a
   canonical loopback IP literal (`127.d.d.d` or `[::1]`, optionally with a numeric port).
-  Edge v0.9.19 and later drop a cleartext exporter to any other host, `localhost`
-  included, unless `allow_plaintext` is set, which Alloy's export never writes. Alloy
-  refuses cleartext to a named host such as `otel-collector`, but still accepts some
-  loopback spellings Edge refuses, such as `[0:0:0:0:0:0:0:1]`
-  ([ferrum-alloy#319](https://github.com/ferrum-edge/ferrum-alloy/issues/319)); the
-  canonical-spelling rule here is Edge's, and the pinned v1 schema states the same rule
-  since `contracts-edge-0.9.21`. The preview accepts every shared valid fixture.
+  Edge `v0.9.19` and later drop a cleartext exporter to any other host, `localhost`
+  included, unless `allow_plaintext` is set, which Alloy's export never writes. Both the
+  pinned v1 schema (since `contracts-edge-0.9.21`) and Alloy `v0.1.0`
+  ([ferrum-alloy#327](https://github.com/ferrum-edge/ferrum-alloy/pull/327)) enforce the
+  same canonical-spelling rule. The preview accepts every shared valid fixture.
 - **Derived resource IDs.** Alloy derives `<proxy_id>-otel-tracing` for every export,
   with or without an exporter, plus `<proxy_id>-upstream` with a health check and
   `<proxy_id>-correlation-id` with correlation on. Each must fit Edge's 254-character
   resource ID limit, so an explicit `gateway.proxy_id` is at most 241 characters (239
   with correlation on).
-- **Edge field bounds**, now declared by the pinned v1 schema itself
-  (`contracts-edge-0.9.21`, ferrum-contracts#74), which the preview applies as published:
-  `api.public_path` at most 500 characters, `api.service_base_path` 2049 (Edge's
-  2048-byte `backend_path` plus the trailing `/`), `upstream.host` 255, `health.path`
-  2048, `health.interval_seconds` 3600, and `health.timeout_ms` and every `timeouts.*` 86400000. Like the schema's `maxLength`, the lengths count characters; Edge counts
-  UTF-8 bytes, so a non-ASCII value within the character bound can still exceed Edge's
-  byte limit. The pinned Alloy revision caps `api.service_base_path` at 2048 bytes
-  including the `/`, one below v1 and Edge; ferrum-alloy#319 tracks aligning it.
+- **Edge field bounds**, declared by the pinned v1 schema itself
+  (added in `contracts-edge-0.9.21`, ferrum-contracts#74), which the preview applies as
+  published: `api.public_path` at most 500 characters, `api.service_base_path` 2049
+  (Edge's 2048-byte `backend_path` plus the trailing `/`, matched by Alloy `v0.1.0` in
+  [ferrum-alloy#327](https://github.com/ferrum-edge/ferrum-alloy/pull/327)),
+  `upstream.host` 255, `health.path` 2048, `health.interval_seconds` 3600, and
+  `health.timeout_ms` and every `timeouts.*` 86400000. Like the schema's `maxLength`, the
+  lengths count characters; Edge counts UTF-8 bytes, so a non-ASCII value within the
+  character bound can still exceed Edge's byte limit.
 
 Intentionally narrower than v1: strings the schema leaves unbounded are capped at 2048
 characters; every string refuses C0 control characters and DEL, `upstream.host`
