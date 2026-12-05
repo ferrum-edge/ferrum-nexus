@@ -2551,3 +2551,48 @@ test('extractChangelogSection and rewriteRelativeLinks handle <details> in link 
     ),
   );
 });
+
+test('extractChangelogSection and releaseNotesMatchesNexusTag handle multiline inline comments in Setext headings and build-metadata comparison', () => {
+  const commentEnd = ['-', '-', '>'].join('');
+  const md = [
+    '## 1.2.3',
+    '',
+    'New fixes.',
+    '',
+    '<!-- keep block comment',
+    '---',
+    `${commentEnd}`,
+    '',
+    'After block comment.',
+    '',
+    '1.2.2 <!-- old',
+    `release ${commentEnd}`,
+    '---',
+    '',
+    'Old fixes.',
+  ].join('\n');
+
+  const extracted123 = extractChangelogSection(md, '1.2.3');
+  assert.ok(extracted123);
+  assert.ok(extracted123.includes('New fixes.'));
+  assert.ok(extracted123.includes('After block comment.'));
+  assert.ok(!extracted123.includes('1.2.2'));
+  assert.ok(!extracted123.includes('Old fixes.'));
+
+  const extracted122 = extractChangelogSection(md, '1.2.2');
+  assert.equal(extracted122, 'Old fixes.');
+
+  const setextFallback = [
+    'Ferrum Nexus <!-- multiline',
+    `title ${commentEnd} v1.2.3`,
+    '===',
+    '',
+    'Notes for v1.2.3.',
+  ].join('\n');
+  assert.equal(releaseNotesMatchesNexusTag(setextFallback, 'v1.2.3'), true);
+  assert.equal(releaseNotesMatchesNexusTag(setextFallback, 'v1.2.2'), false);
+
+  // Build-metadata SemVer comparison used by the post-publish audit.
+  assert.equal(compareReleaseTags('v2.0.0+hotfix.1', 'v1.2.3'), 1);
+  assert.equal(compareReleaseTags('v1.2.3+hotfix.1', 'v1.2.3'), 0);
+});

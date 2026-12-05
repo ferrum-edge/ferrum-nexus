@@ -3316,7 +3316,7 @@ export function extractChangelogSection(markdown, version) {
         info.kind === 'fence' ||
         info.kind === 'indented-code' ||
         info.kind === 'html-block' ||
-        info.startedInsideComment ||
+        (info.startedInsideComment && !info.isInlineComment) ||
         info.inContainer
       ) {
         if (info.kind === 'html-block' && !info.isRawHtmlBlock && !info.inContainer) {
@@ -3344,7 +3344,8 @@ export function extractChangelogSection(markdown, version) {
         continue;
       }
 
-      if (info.isBlank || info.visibleText.trim() === '') {
+      const isInlineCommentLine = info.kind === 'comment' && info.isInlineComment;
+      if (info.isBlank || (!isInlineCommentLine && info.visibleText.trim() === '')) {
         resetDetailsInline();
         resetPendingSetext();
         inLazyContainerParagraph = false;
@@ -3356,7 +3357,10 @@ export function extractChangelogSection(markdown, version) {
       // Setext heading underline (`===` level 1, `---` level 2) immediately
       // following an uninterrupted top-level paragraph line outside `<details>`.
       const setextMatch =
-        detailsDepth === 0 && pendingSetextTexts.length > 0
+        detailsDepth === 0 &&
+        !info.startedInsideComment &&
+        !state.comment.inComment &&
+        pendingSetextTexts.length > 0
           ? /^ {0,3}(=+|-+)[ \t]*$/.exec(line)
           : null;
       if (setextMatch) {
@@ -3442,7 +3446,7 @@ export function extractChangelogSection(markdown, version) {
       } else if (
         prevDetailsDepth === 0 &&
         detailsDepth === 0 &&
-        info.kind === 'prose' &&
+        (info.kind === 'prose' || isInlineCommentLine) &&
         !inLazyContainerParagraph &&
         !defLineIndices.has(i) &&
         !footnoteDefLineIndices.has(i)
@@ -3450,7 +3454,10 @@ export function extractChangelogSection(markdown, version) {
         if (pendingSetextTexts.length === 0) {
           pendingSetextStartIdx = captured.length;
         }
-        pendingSetextTexts.push(info.visibleText.trim());
+        const trimmedVisible = info.visibleText.trim();
+        if (trimmedVisible !== '') {
+          pendingSetextTexts.push(trimmedVisible);
+        }
       } else {
         resetPendingSetext();
       }
@@ -3611,7 +3618,7 @@ export function releaseNotesMatchesNexusTag(markdown, tag) {
       info.kind === 'fence' ||
       info.kind === 'indented-code' ||
       info.kind === 'html-block' ||
-      info.startedInsideComment ||
+      (info.startedInsideComment && !info.isInlineComment) ||
       info.inContainer
     ) {
       if (info.kind === 'html-block' && !info.isRawHtmlBlock && !info.inContainer) {
@@ -3634,7 +3641,8 @@ export function releaseNotesMatchesNexusTag(markdown, tag) {
       canStartDef = info.inContainer && info.kind === 'prose' ? state.canStartBlock : true;
       continue;
     }
-    if (info.isBlank || info.visibleText.trim() === '') {
+    const isInlineCommentLine = info.kind === 'comment' && info.isInlineComment;
+    if (info.isBlank || (!isInlineCommentLine && info.visibleText.trim() === '')) {
       resetDetailsInline();
       pendingSetext.length = 0;
       inLazyContainerParagraph = false;
@@ -3669,7 +3677,12 @@ export function releaseNotesMatchesNexusTag(markdown, tag) {
     }
 
     const setextMatch =
-      detailsDepth === 0 && pendingSetext.length > 0 ? /^ {0,3}(=+|-+)[ \t]*$/.exec(raw) : null;
+      detailsDepth === 0 &&
+      !info.startedInsideComment &&
+      !state.comment.inComment &&
+      pendingSetext.length > 0
+        ? /^ {0,3}(=+|-+)[ \t]*$/.exec(raw)
+        : null;
     if (setextMatch) {
       const level = setextMatch[1][0] === '=' ? 1 : 2;
       events.push({ type: 'heading', level, text: pendingSetext.join(' ').trim() });
@@ -3745,7 +3758,7 @@ export function releaseNotesMatchesNexusTag(markdown, tag) {
     if (
       prevDetailsDepth === 0 &&
       detailsDepth === 0 &&
-      info.kind === 'prose' &&
+      (info.kind === 'prose' || isInlineCommentLine) &&
       !inLazyContainerParagraph
     ) {
       pendingSetext.push(raw.trim());
