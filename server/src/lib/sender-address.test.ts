@@ -221,7 +221,7 @@ describe('parseSenderAddress', () => {
     // The transport's copy continues only on lines that start with a space or
     // tab, and removing the CRLFs gives back the one-line field.
     const sent = fromLines(await sentHeaderLines(NBSP_AT_FOLD));
-    for (const line of sent.slice(1)) assert.match(line, /^[ \t]/u);
+    for (const line of sent.slice(1)) assert.match(line, /^[ \t]+[^ \t]/u);
     assert.equal(sent.join(''), raw.join(''));
     assert.equal(
       sent.join(''),
@@ -237,6 +237,17 @@ describe('parseSenderAddress', () => {
     // A run with no space or tab stays on one line.
     const run = `From: ${'x'.repeat(200)} <a@b.example>`;
     assert.deepEqual(foldHeaderField(run), ['From:', ` ${'x'.repeat(200)}`, ' <a@b.example>']);
+    // A run of spaces past the limit is never left on a line of its own
+    // (RFC 5322 §3.2.2): it stays with the word after it.
+    const spaces = `From: Portal${' '.repeat(180)}Operations <portal@example.test>`;
+    const spaced = foldHeaderField(spaces);
+    assert.equal(spaced.join(''), spaces);
+    for (const line of spaced.slice(1)) assert.match(line, /^[ \t]+[^ \t]/u);
+    assert.deepEqual(spaced, [
+      `From: Portal${' '.repeat(64)}`,
+      `${' '.repeat(116)}Operations`,
+      ' <portal@example.test>',
+    ]);
   });
 
   it('refuses to send a From: field that is not the validated mailbox', async () => {
@@ -353,6 +364,7 @@ describe('parseSenderAddress', () => {
       'portal@\u4f8b\u3048\u3002\u30c6\u30b9\u30c8',
       'Portal <"ops\u00a0desk"@acme.example>',
       NBSP_AT_FOLD,
+      `Portal${' '.repeat(180)}Operations <portal@example.test>`,
       '"ops..desk"@acme.example',
       'Desk <"ops..desk"@acme.example>',
       'Desk <"ops\\"desk"@acme.example>',
@@ -377,7 +389,7 @@ describe('parseSenderAddress', () => {
       // The header as the transport sends it: every continuation line starts
       // with a space or tab, and unfolding removes only the CRLF.
       const lines = fromLines(await sentHeaderLines(value));
-      for (const line of lines.slice(1)) assert.match(line, /^[ \t]/u, value);
+      for (const line of lines.slice(1)) assert.match(line, /^[ \t]+[^ \t]/u, value);
       const header = lines.join('').slice('From: '.length);
       const [inHeader] = addressparser(header);
       const headerAddress = inHeader && 'address' in inHeader ? (inHeader.address ?? '') : '';

@@ -417,7 +417,8 @@ function renderedFromField(name: string, address: string): string | null {
 /**
  * Fold one unfolded header field into physical lines, without CRLF, breaking
  * only before a space or tab (RFC 5322 §2.2.3: a continuation line starts
- * with WSP, and unfolding removes just the CRLF). Lines are kept near
+ * with WSP, and unfolding removes just the CRLF), and never leaving a line of
+ * whitespace alone (RFC 5322 §3.2.2). Lines are kept near
  * {@link FOLD_LINE_LENGTH} where a space allows it; a longer run without one
  * stays on one line.
  */
@@ -437,9 +438,12 @@ export function foldHeaderField(field: string): string[] {
       }
     }
     if (cut === -1) {
-      const next = rest.slice(FOLD_LINE_LENGTH + 1).search(/[ \t]/u);
+      // No break fits: take the line past the limit, to the first space or
+      // tab after both the limit and the line's first other character.
+      const from = Math.max(FOLD_LINE_LENGTH, first) + 1;
+      const next = rest.slice(from).search(/[ \t]/u);
       if (next === -1) break;
-      cut = FOLD_LINE_LENGTH + 1 + next;
+      cut = from + next;
     }
     lines.push(rest.slice(0, cut));
     rest = rest.slice(cut);
@@ -455,7 +459,7 @@ export function foldHeaderField(field: string): string[] {
  * could start a continuation line, which no reader unfolds (RFC 5322 §2.2.3).
  * The field, unfolded, must be the one Nodemailer renders for `sender`, must
  * name the same mailbox when read back, and each folded line must fit 998
- * octets.
+ * octets and, after the first, start with a space or tab and hold more.
  */
 export function refoldFromHeader(message: Buffer, sender: SenderAddress): Buffer | null {
   const headerEnd = message.indexOf('\r\n\r\n');
@@ -471,6 +475,8 @@ export function refoldFromHeader(message: Buffer, sender: SenderAddress): Buffer
   if (!sameEnvelopeSender(only.address ?? '', sender)) return null;
   const folded = foldHeaderField(field);
   if (folded.some((line) => Buffer.byteLength(line) > MAX_HEADER_LINE_OCTETS)) return null;
+  // Each continuation starts with a space or tab and holds something else.
+  if (folded.slice(1).some((line) => !/^[ \t]+[^ \t]/u.test(line))) return null;
   lines.splice(span.start, span.end - span.start, ...folded);
   return Buffer.concat([Buffer.from(lines.join('\r\n'), 'utf8'), message.subarray(headerEnd)]);
 }

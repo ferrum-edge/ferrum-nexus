@@ -1055,10 +1055,11 @@ deployment's environment, and the From address under Administration → Settings
 → Email. Correct an invalid `NEXUS_EMAIL_FROM` (for example, put a folded value
 on one line, shorten or quote the display name, or choose another sender
 address) before you run the migration. A stored From address that is not valid does not stop the server,
-but **Send test email** reports `Invalid SMTP sender`, the server logs the
-problem once, and the outbox holds every message as `pending` without spending
-its retries. Save a valid address in Settings → Email, or clear the field to
-fall back to `NEXUS_EMAIL_FROM`, and delivery resumes on the next poll. Each
+and the outbox holds every message as `pending` without spending its retries.
+Once an SMTP host is configured, **Send test email** reports `Invalid SMTP
+sender` and the server logs the problem once; with no host it reports that SMTP
+is not configured, and mail is held for that reason first. Save a valid address
+in Settings → Email, or clear the field to fall back to `NEXUS_EMAIL_FROM`, and delivery resumes on the next poll. Each
 held message goes out once it is due: mail that 1.0.0 already scheduled for a
 later retry waits for that time, and a long queue drains a batch per poll.
 

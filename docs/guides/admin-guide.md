@@ -300,8 +300,9 @@ The **From address** must be exactly one mailbox, such as
 `no-reply@acme.example` or `Acme Portal <no-reply@acme.example>`; quote a name
 that contains a comma (`"Acme, Inc." <no-reply@acme.example>`). Anything else is
 refused on save. Leave it empty to use the deployment's `NEXUS_EMAIL_FROM`. If
-an earlier release stored an invalid one, **Send test email** reports it and
-queued mail waits, unsent, until you save a valid address or clear the field.
+an earlier release stored an invalid one, queued mail waits, unsent, until you
+save a valid address or clear the field, and once an SMTP host is set **Send
+test email** reports the invalid address.
 
 With **Use TLS (implicit)** off, the relay must offer STARTTLS: Nexus refuses to
 send credentials or mail over an unencrypted connection. Only the deployment's
