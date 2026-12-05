@@ -285,16 +285,23 @@ account-matching rules are in
 
 **Settings → Email → Email delivery**:
 
-| Field                   | Notes                                                                                                                                                                                                                                                                      |
-| ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **SMTP host**           | Until this is set, **all portal email queues and nothing is sent.**                                                                                                                                                                                                        |
-| **Port**                | 587 for STARTTLS, 465 for implicit TLS.                                                                                                                                                                                                                                    |
-| **Use TLS (implicit)**  | On for 465; off for STARTTLS on 587.                                                                                                                                                                                                                                       |
-| **Username / Password** | Leave both empty for an unauthenticated relay. The password is write-only and encrypted.                                                                                                                                                                                   |
-| **From address**        | One address: `no-reply@acme.example` or `Acme Portal <no-reply@acme.example>`. Quote a name with a comma (`"Acme, Inc." <no-reply@acme.example>`). Anything else is refused on save. Leave it empty to use the deployment's `NEXUS_EMAIL_FROM`. Your relay must accept it. |
+| Field                   | Notes                                                                                    |
+| ----------------------- | ---------------------------------------------------------------------------------------- |
+| **SMTP host**           | Until this is set, **all portal email queues and nothing is sent.**                      |
+| **Port**                | 587 for STARTTLS, 465 for implicit TLS.                                                  |
+| **Use TLS (implicit)**  | On for 465; off for STARTTLS on 587.                                                     |
+| **Username / Password** | Leave both empty for an unauthenticated relay. The password is write-only and encrypted. |
+| **From address**        | One address, e.g. `Acme Portal <no-reply@acme.example>`. Your relay must accept it.      |
 
 Saved settings override the deployment's environment variables. The email
 worker re-reads them every poll (5 seconds), so no restart is needed.
+
+The **From address** must be exactly one mailbox, such as
+`no-reply@acme.example` or `Acme Portal <no-reply@acme.example>`; quote a name
+that contains a comma (`"Acme, Inc." <no-reply@acme.example>`). Anything else is
+refused on save. Leave it empty to use the deployment's `NEXUS_EMAIL_FROM`. If
+an earlier release stored an invalid one, **Send test email** reports it and
+queued mail waits, unsent, until you save a valid address or clear the field.
 
 With **Use TLS (implicit)** off, the relay must offer STARTTLS: Nexus refuses to
 send credentials or mail over an unencrypted connection. Only the deployment's

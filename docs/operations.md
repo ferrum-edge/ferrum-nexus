@@ -1008,12 +1008,28 @@ it, fails the delivery before any credential or message is sent.
 relay on a trusted local network only. It is environment-only; stored settings
 cannot enable it.
 
-`NEXUS_EMAIL_FROM` and the **From address** setting must each be one mailbox:
+`NEXUS_EMAIL_FROM` and the **From address** setting (`smtp.from_address`) must
+each be exactly one RFC 5322 mailbox that SMTP can carry, such as
 `no-reply@example.com` or `Ferrum Nexus <no-reply@example.com>` (quote a display
-name with a comma: `"Acme, Inc." <no-reply@example.com>`). Startup refuses any
-other `NEXUS_EMAIL_FROM`, the settings API refuses any other From address, and a
-send with an invalid stored value fails instead of going out with no `From:`
-header.
+name with a comma: `"Acme, Inc." <no-reply@example.com>`). Comments, quoted
+local parts and IP-address literals are accepted. The address may not exceed
+SMTP's limits (64 octets before the `@`, 254 in all, 63 per encoded domain
+label), and the part before the `@` must be ASCII. Startup and
+`npm run migrate` refuse any other `NEXUS_EMAIL_FROM`, and the settings API
+refuses any other From address with `400 VALIDATION_FAILED`. Nexus 1.0.0
+accepted any text in both, and a value with no address in it sent mail with no
+`From:` header.
+
+**Before upgrading from 1.0.0**, check both sources: `NEXUS_EMAIL_FROM` in the
+deployment's environment, and the From address under Administration → Settings
+→ Email. A stored From address that is not valid does not stop the server, but
+**Send test email** reports `Invalid SMTP sender`, the server logs the problem
+once, and the outbox holds every message as `pending` without spending its
+retries. Save a valid address in Settings → Email, or clear the field to fall
+back to `NEXUS_EMAIL_FROM`, and the held mail is sent on the next poll. Mail that
+1.0.0 already sent without a `From:` header, or that its relay refused until the
+outbox gave up, is not resent. Those users request a new verification or password
+reset.
 
 `NEXUS_SMTP_PASSWORD` is only sent with the environment's own host, port, TLS
 mode and username. If stored settings change any of those, they need their own

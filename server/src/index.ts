@@ -61,7 +61,6 @@ import { createStore } from './db/index.js';
 import type { NexusStore } from './db/store.js';
 import {
   createEmailService,
-  createSmtpTransport,
   type EmailService,
   type MailTransportFactory,
 } from './email/service.js';
@@ -662,12 +661,7 @@ export async function buildServer(
     store: deps.store,
     crypto,
     log: warn,
-    transportFactory:
-      deps.mailTransportFactory ??
-      (async () => {
-        const smtp = await email.resolveSettings();
-        return smtp.host ? createSmtpTransport(smtp) : null;
-      }),
+    transportFactory: deps.mailTransportFactory ?? (() => email.openTransport()),
   });
 
   // Retries the gateway revocation a disable owes when Edge refused it. Without

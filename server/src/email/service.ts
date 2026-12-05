@@ -39,7 +39,11 @@ import type { NexusConfig } from '../config/index.js';
 import { OUTBOX_PRIORITY, type EmailOutboxRecord, type NexusStore } from '../db/store.js';
 import type { NexusCrypto } from '../lib/crypto.js';
 import { memoizeByRevision } from '../lib/revision-memo.js';
-import { parseSenderAddress, SENDER_ADDRESS_RULE } from '../lib/sender-address.js';
+import {
+  parseSenderAddress,
+  reversePathProblem,
+  SENDER_ADDRESS_RULE,
+} from '../lib/sender-address.js';
 import { readBoundToSetting } from '../lib/setting-generation.js';
 import { isBearerTemplate, sealedEnqueueInput } from './sealed-outbox.js';
 import {
@@ -279,6 +283,11 @@ function assertSingleMailboxRecipient(to: string): void {
   }
 }
 
+/** A refusal raised before any SMTP I/O, so the attempt never claims delivery. */
+function invalidSenderError(reason: string): Error {
+  return Object.assign(new Error(`Invalid SMTP sender: ${reason}`), { code: 'EENVELOPE' });
+}
+
 /** Build a Nodemailer MIME renderer and an explicitly cancellable SMTP connection. */
 export function createSmtpTransport(
   settings: ResolvedSmtpSettings,
@@ -327,16 +336,11 @@ export function createSmtpTransport(
       assertSingleMailboxRecipient(mail.to);
       // A sender Nodemailer cannot parse an address out of is dropped from the
       // message: no `From:` header, empty envelope sender, and the relay may
-      // still accept it (#789). Config and the settings route refuse such a
-      // value; this also covers one stored before they did.
-      const sender = parseSenderAddress(settings.from);
-      if (sender === null) {
-        throw Object.assign(
-          new Error(`Invalid SMTP sender: the From address ${SENDER_ADDRESS_RULE}`),
-          {
-            code: 'EENVELOPE',
-          },
-        );
+      // still accept it (#789). Config, the settings route and the email
+      // service's own transport factory refuse such a value first; this is the
+      // last line for any other caller.
+      if (parseSenderAddress(settings.from) === null) {
+        throw invalidSenderError(`the From address ${SENDER_ADDRESS_RULE}`);
       }
       const compiled = await renderer.sendMail({
         from: settings.from,
@@ -361,12 +365,13 @@ export function createSmtpTransport(
           code: 'EENVELOPE',
         });
       }
-      // And it must have kept the sender: never put an empty MAIL FROM on the wire.
+      // And it must have kept the sender, in a form SMTP can carry: never an
+      // empty or oversized MAIL FROM on the wire.
       const envelopeFrom: unknown = compiled.envelope.from;
-      if (typeof envelopeFrom !== 'string' || !envelopeFrom.includes('@')) {
-        throw Object.assign(new Error('Invalid SMTP sender: the rendered message has no sender'), {
-          code: 'EENVELOPE',
-        });
+      const senderProblem =
+        typeof envelopeFrom === 'string' ? reversePathProblem(envelopeFrom) : 'it has no address';
+      if (senderProblem !== null) {
+        throw invalidSenderError(`the rendered envelope sender is unusable: ${senderProblem}`);
       }
       if (!Buffer.isBuffer(compiled.message)) {
         throw new Error('SMTP MIME renderer returned no buffer');
@@ -527,6 +532,12 @@ export interface EmailService {
    */
   enqueue(input: EnqueueEmail): Promise<{ entry: EmailOutboxRecord; created: boolean }>;
   /**
+   * The transport the outbox worker sends through, built from the current
+   * settings, or `null` when mail must stay queued: no SMTP host, or a From
+   * address that is not one valid mailbox (logged once per value).
+   */
+  openTransport(): Promise<MailTransport | null>;
+  /**
    * Send a probe message straight through SMTP, bypassing the outbox, so the
    * admin settings page can report a configuration error immediately.
    */
@@ -550,6 +561,9 @@ export interface EmailServiceDeps {
    */
   getBrandingRevision?: () => number;
 }
+
+const NO_SMTP_HOST = 'SMTP is not configured: set a host first';
+const INVALID_SENDER = `Invalid SMTP sender: the From address ${SENDER_ADDRESS_RULE}`;
 
 /** Build the email service. */
 export function createEmailService(deps: EmailServiceDeps): EmailService {
@@ -758,17 +772,48 @@ export function createEmailService(deps: EmailServiceDeps): EmailService {
     };
   }
 
-  async function transportFor(): Promise<MailTransport | null> {
-    if (deps.transportFactory) return deps.transportFactory();
+  /** The last invalid sender logged, so the worker does not log it every poll. */
+  let lastSenderWarning: string | null = null;
+
+  /**
+   * The SMTP transport for the current settings, or why there is none. An
+   * invalid sender (one an earlier release stored without checking it) holds
+   * mail like a missing host does, instead of sending it without a `From:`
+   * header or spending its retries on a value only an administrator can fix.
+   */
+  async function resolveTransport(): Promise<
+    { transport: MailTransport } | { transport: null; reason: string }
+  > {
+    if (deps.transportFactory) {
+      const transport = await deps.transportFactory();
+      return transport ? { transport } : { transport: null, reason: NO_SMTP_HOST };
+    }
     const settings = await resolveSettings();
-    if (!settings.host) return null;
-    return createSmtpTransport(settings);
+    if (!settings.host) return { transport: null, reason: NO_SMTP_HOST };
+    if (parseSenderAddress(settings.from) === null) {
+      if (lastSenderWarning !== settings.from) {
+        lastSenderWarning = settings.from;
+        deps.log?.(
+          { setting: 'smtp.from_address' },
+          `The configured From address ${SENDER_ADDRESS_RULE}; email stays queued until an ` +
+            'administrator saves a valid one in Settings -> Email (or clears it to use ' +
+            'NEXUS_EMAIL_FROM)',
+        );
+      }
+      return { transport: null, reason: INVALID_SENDER };
+    }
+    lastSenderWarning = null;
+    return { transport: createSmtpTransport(settings) };
   }
 
   return {
     resolveSettings,
     render,
     prepareRenderer,
+
+    async openTransport() {
+      return (await resolveTransport()).transport;
+    },
 
     async enqueue(input) {
       const rendered = await render(input.templateKey, input.vars, input.rawHtmlVars);
@@ -798,10 +843,9 @@ export function createEmailService(deps: EmailServiceDeps): EmailService {
     async sendTest(to): Promise<{ ok: boolean; error: string | null }> {
       let transport: MailTransport | null = null;
       try {
-        transport = await transportFor();
-        if (!transport) {
-          return { ok: false, error: 'SMTP is not configured: set a host first' };
-        }
+        const resolved = await resolveTransport();
+        if (!resolved.transport) return { ok: false, error: resolved.reason };
+        transport = resolved.transport;
         const branding = await readBranding(store);
         await transport.send({
           to,

@@ -321,17 +321,20 @@ describe('real SMTP transport compatibility', { timeout: 30_000 }, () => {
         await invalid.close?.();
       }
     }
-    assert.deepEqual(relay.commands, [], 'no connection, no MAIL FROM');
+    assert.equal(relay.commands.length, 0, 'no connection, no MAIL FROM');
     assert.deepEqual(relay.messages, []);
   });
 
-  it('refuses to save a sender with no usable address, and the probe reports a stored one', async () => {
+  it('refuses to save a sender with no usable address, and holds mail behind a stored one', async () => {
     const settingsBefore = await harness.store.settings.all();
     const auditBefore = await harness.auditRows();
     for (const from_address of [
       'no-reply at nexus-audit dot test',
       'Audit Portal <not an address',
       'one@example.test, two@example.test',
+      // SMTP limits: a 65-octet local part, and an IDN label of 69 octets once encoded.
+      `${'a'.repeat(65)}@example.test`,
+      `portal@${'\u00e9'.repeat(63)}.test`,
     ]) {
       const response = await harness.authed(admin, {
         method: 'PUT',
@@ -346,8 +349,7 @@ describe('real SMTP transport compatibility', { timeout: 30_000 }, () => {
     assert.deepEqual(await harness.store.settings.all(), settingsBefore);
     assert.deepEqual(await harness.auditRows(), auditBefore);
 
-    // A value an earlier release stored without checking it: the probe fails
-    // instead of reporting success for a message with no `From:` header.
+    // A value an earlier release stored without checking it.
     await harness.store.settings.set(
       'smtp',
       {
@@ -360,6 +362,7 @@ describe('real SMTP transport compatibility', { timeout: 30_000 }, () => {
       false,
     );
     try {
+      // The probe fails instead of reporting success for a message with no `From:` header.
       const probe = await harness.authed(admin, {
         method: 'POST',
         url: '/api/admin/settings/smtp-test',
@@ -369,9 +372,20 @@ describe('real SMTP transport compatibility', { timeout: 30_000 }, () => {
       const result = probe.json<SmtpTestResponse>();
       assert.equal(result.ok, false);
       assert.match(result.error ?? '', INVALID_SMTP_SENDER);
-      assert.deepEqual(relay.commands, []);
 
-      // A valid sender saves, and the probe then delivers with that header.
+      // Queued mail is held, not sent and not charged a retry.
+      const queued = await harness.services.email.enqueue({
+        to: 'reader@example.test',
+        templateKey: 'password_reset',
+        vars: { reset_url: 'http://127.0.0.1:5173/reset-password?token=held-reset' },
+      });
+      assert.equal((await harness.tick()).sent, 0);
+      const held = await harness.store.emailOutbox.findById(queued.entry.id);
+      assert.equal(held?.status, 'pending');
+      assert.equal(held?.attempts, 0);
+      assert.equal(relay.commands.length, 0, 'no connection while the sender is invalid');
+
+      // A valid sender saves; the probe then delivers with that header, and so does the queue.
       const saved = await harness.authed(admin, {
         method: 'PUT',
         url: '/api/admin/settings',
@@ -386,6 +400,38 @@ describe('real SMTP transport compatibility', { timeout: 30_000 }, () => {
       assert.deepEqual(delivered.json<SmtpTestResponse>(), { ok: true, error: null });
       assert.ok(relay.commands.includes('MAIL FROM:<portal@example.test>'));
       assert.match(relay.messages[0]!, /^From: "Portal, Inc." <portal@example\.test>\r?$/m);
+      await harness.tick();
+      assert.equal((await harness.store.emailOutbox.findById(queued.entry.id))?.status, 'sent');
+    } finally {
+      await harness.store.settings.delete('smtp');
+    }
+  });
+
+  it('clears a stored From address back to NEXUS_EMAIL_FROM with null or blank', async () => {
+    try {
+      for (const cleared of [null, '', '   ']) {
+        const set = await harness.authed(admin, {
+          method: 'PUT',
+          url: '/api/admin/settings',
+          payload: { smtp: { from_address: 'Override <override@example.test>' } },
+        });
+        assert.equal(set.statusCode, 200, set.body);
+        const clear = await harness.authed(admin, {
+          method: 'PUT',
+          url: '/api/admin/settings',
+          payload: { smtp: { from_address: cleared } },
+        });
+        assert.equal(clear.statusCode, 200, clear.body);
+        assert.equal((await harness.services.email.resolveSettings()).from, FROM);
+      }
+      relay.commands.length = 0;
+      const probe = await harness.authed(admin, {
+        method: 'POST',
+        url: '/api/admin/settings/smtp-test',
+        payload: { to_email: 'reader@example.test' },
+      });
+      assert.deepEqual(probe.json<SmtpTestResponse>(), { ok: true, error: null });
+      assert.ok(relay.commands.includes('MAIL FROM:<portal@example.test>'));
     } finally {
       await harness.store.settings.delete('smtp');
     }

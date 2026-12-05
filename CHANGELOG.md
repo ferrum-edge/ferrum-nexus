@@ -13,10 +13,16 @@ notes remain at their respective git tags.
   Email accepted any text as the From address. A value with no address in it
   was sent with no `From:` header and an empty envelope sender, and **Send
   test email** still reported success. The settings API now refuses a From
-  address that is not exactly one mailbox (`name@example.com` or
-  `Display Name <name@example.com>`) with `400 VALIDATION_FAILED`, startup
-  refuses such a `NEXUS_EMAIL_FROM`, and every send (the test included) fails
-  before contacting the relay when the stored sender is invalid.
+  address that is not exactly one RFC 5322 mailbox within SMTP's length limits
+  with `400 VALIDATION_FAILED`. Startup and `npm run migrate` refuse such a
+  `NEXUS_EMAIL_FROM`. While an invalid From address stored by 1.0.0 remains,
+  the SMTP test reports it and the outbox holds mail unsent instead of sending
+  it without a sender.
+
+  **Upgrade note:** check `NEXUS_EMAIL_FROM` and the stored From address before
+  upgrading. See
+  [Email](docs/operations.md#email) in the
+  operations guide.
 
 ## [1.0.0] - 2026-12-04
 
