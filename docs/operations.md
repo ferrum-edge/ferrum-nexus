@@ -3763,8 +3763,11 @@ restore.
 To run both safely:
 
 1. Give the GitForgeOps environment that manages this gateway
-   `ownership.mode: shared` for the Nexus namespace. An `exclusive` environment
-   must not list that namespace in `ownership.namespaces`.
+   `ownership.mode: shared` with `apply_strategy: incremental` for the Nexus
+   namespace. GitForgeOps accepts `full_replace` only with `exclusive`, so
+   changing just the mode of a `full_replace` environment leaves an invalid
+   configuration. An `exclusive` environment must not list that namespace in
+   `ownership.namespaces`.
 2. Never declare in the GitForgeOps repository a resource Nexus created (the
    live row carries `provisioned-by: ferrum-nexus`). GitForgeOps would
    overwrite it with the repository's version.
@@ -3777,9 +3780,11 @@ To run both safely:
 If an exclusive apply already deleted Nexus rows:
 
 1. **Stop the deletions first.** Switch that GitForgeOps environment to
-   `shared` (or stop its applies) and merge the change before repairing.
-   Otherwise the next apply deletes the repaired rows, and the credentials
-   clients reissue, again.
+   `shared` with `incremental` apply (or stop its applies) and merge the
+   change before repairing. Otherwise the next apply deletes the repaired
+   rows, and the credentials clients reissue, again. Shared mode still deletes
+   rows its ledger records as applied by that repository, so also check that
+   its `gitforgeops plan` shows no `DELETE` of a Nexus row.
 2. If you have an Edge backup taken before the prune, restoring it is better
    than a repair: it keeps client credentials working, which no repair can
    ([§5](#5-backup-and-restore)).
