@@ -33,7 +33,11 @@ without the web UI. The matching UI steps are noted as you go.
 ## 1. Prerequisites
 
 - **Node.js `^22.22.2 || ^24.15.0 || >=26.0.0`**. Node 23 and 25 are not supported.
-- **Python 3 and `make`**, for `npm install` (see below).
+- **Build tools for `npm install`**: Python 3, plus `make` on Linux and macOS or
+  the Visual Studio C++ Build Tools on Windows. There is an install without them
+  (see below).
+- **Linux with glibc 2.34 or later** (or musl), macOS, or Windows, on x64 or
+  arm64, to run Nexus from source. On older Linux, use the Docker image.
 - **Docker**, for the Ferrum Edge gateway.
 - `curl` and `jq` for the examples.
 
@@ -41,15 +45,32 @@ No database server is needed: Nexus defaults to SQLite.
 
 [`.nvmrc`](../.nvmrc) pins Node 22.22.2, the lowest supported version.
 
-The npm bundled with Node 22.22.2 and 24.15.0 runs `node-gyp rebuild` while
-installing `better-sqlite3`. The package ships prebuilt binaries, so nothing is
-compiled, but node-gyp still needs Python 3 and `make` and fails without them
-(`gyp ERR! … Could not find any Python installation to use`). On Debian or
-Ubuntu, `sudo apt-get install python3 make` provides them. On macOS, the Xcode
-Command Line Tools (`xcode-select --install`) do. For other systems, see
-[node-gyp's installation notes](https://github.com/nodejs/node-gyp#installation).
-Without them, install the way the Docker image does:
-`npm install --ignore-scripts && npm rebuild esbuild`.
+#### Installing dependencies
+
+Nexus reaches SQLite through `better-sqlite3`, which ships prebuilt binaries for
+Linux (glibc 2.34 or later, or musl), macOS and Windows, on x64 and arm64. With
+a prebuild for your system nothing is compiled, but the npm bundled with Node
+22.22.2 and 24.15.0 still runs `node-gyp rebuild` for the package, and node-gyp
+fails without its build tools:
+
+- **Linux and macOS**: Python 3 and `make`. Without them, `npm install` stops
+  with `gyp ERR! … Could not find any Python installation to use`. On Debian or
+  Ubuntu, `sudo apt-get install python3 make` provides them. On macOS, the Xcode
+  Command Line Tools (`xcode-select --install`) do.
+- **Windows**: Python 3 and the Visual Studio C++ Build Tools. node-gyp looks
+  for both before it reads the package's build file, so Python alone is not
+  enough. See
+  [node-gyp's installation notes](https://github.com/nodejs/node-gyp#on-windows).
+
+To skip the build tools, install the way the Docker image does:
+`npm install --ignore-scripts && npm rebuild esbuild`. This needs a prebuild for
+your system too.
+
+**Older Linux.** The Linux prebuilds need glibc 2.34 or later (Debian 12,
+Ubuntu 22.04, RHEL 9 or newer). On an older distribution, either install
+completes, but Nexus fails to open its database with `ERR_DLOPEN_FAILED`,
+reporting a `GLIBC_2.33` or `GLIBC_2.34` version not found. Run the packaged
+Docker image instead (see [Docker in the README](../README.md#docker)).
 
 ---
 
@@ -161,6 +182,9 @@ curl -s -o /dev/null http://127.0.0.1:8000/ && echo "proxy listener up"
 ---
 
 ## 3. Set up Ferrum Nexus
+
+Install the dependencies. If `npm install` fails, see
+[Installing dependencies](#installing-dependencies).
 
 ```bash
 npm install
