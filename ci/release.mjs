@@ -500,9 +500,16 @@ function readWorkspaceVersions(repoRoot, rootManifest) {
         const relLoc = (isAbsolute(wsPath) ? relative(realRoot, realpathSync(wsPath)) : wsPath)
           .split(sep)
           .join('/');
-        if (relLoc && !relLoc.startsWith('../') && relLoc !== '..') {
-          locations.push(relLoc);
+        if (!relLoc || relLoc === '..' || relLoc.startsWith('../')) {
+          errors.push(`Resolved workspace path "${relLoc || wsPath}" escapes the repository root.`);
+          continue;
         }
+        locations.push(relLoc);
+      }
+      if (locations.length !== Object.keys(parsed).length) {
+        errors.push(
+          `Expected ${Object.keys(parsed).length} in-tree workspace locations for package-lock.json verification, found ${locations.length}.`,
+        );
       }
     }
     return { versions: parsed, locations, errors };
@@ -548,6 +555,23 @@ export function verifyReleaseTag({ root = process.cwd(), tag }) {
     errors.push(
       `Tag ${tag} does not match root package.json version (${String(rootManifest.version)}).`,
     );
+  }
+
+  const declaredWorkspacePatterns = Array.isArray(rootManifest.workspaces)
+    ? rootManifest.workspaces
+    : rootManifest.workspaces && Array.isArray(rootManifest.workspaces.packages)
+      ? rootManifest.workspaces.packages
+      : [];
+  for (const entry of declaredWorkspacePatterns) {
+    if (typeof entry !== 'string') continue;
+    const trimmed = entry.trim();
+    if (!trimmed || trimmed.startsWith('!')) continue;
+    // npm treats leading slashes in workspace patterns as repository-relative.
+    const normalized = trimmed.replace(/\\/g, '/').replace(/^\/+/, '');
+    const resolvedRel = relative(repoRoot, resolve(repoRoot, normalized)).split(sep).join('/');
+    if (/^[A-Za-z]:/.test(normalized) || resolvedRel === '..' || resolvedRel.startsWith('../')) {
+      errors.push(`Workspace declaration "${entry}" escapes the repository root.`);
+    }
   }
 
   const {
@@ -6204,6 +6228,7 @@ export function boundReleaseNotesBody(
     if (prefixBudget <= 0) return '';
     const state = createMarkdownState();
     let detailsDepth = 0;
+    const detailsOpenContainers = [];
     const detailsSkip = { untilLine: -1, untilCol: 0, codeSpanTicks: 0, inHtmlComment: false };
     const keptLines = [];
     let keptLen = 0;
@@ -6216,6 +6241,7 @@ export function boundReleaseNotesBody(
       const nextLen = keptLen + (keptLines.length > 0 ? 1 : 0) + line.length;
       if (nextLen > prefixBudget) break;
       const info = classifyMarkdownLine(lines, i, state);
+      const prevDetailsDepth = detailsDepth;
       if (info.kind === 'html-block' && !info.isRawHtmlBlock) {
         detailsSkip.codeSpanTicks = 0;
         detailsDepth = updateDetailsDepth(line, detailsDepth, {
@@ -6246,6 +6272,16 @@ export function boundReleaseNotesBody(
         detailsSkip.inHtmlComment = false;
       }
 
+      if (detailsDepth > prevDetailsDepth) {
+        const openPrefix =
+          ' '.repeat(info.nestedBqPreIndent ?? 0) + '> '.repeat(info.blockquoteDepth ?? 0);
+        for (let d = prevDetailsDepth; d < detailsDepth; d += 1) {
+          detailsOpenContainers.push(openPrefix);
+        }
+      } else if (detailsDepth < prevDetailsDepth) {
+        detailsOpenContainers.length = detailsDepth;
+      }
+
       const closeParts = [];
       // Only close a top-level fenced block explicitly: a fence inside a list
       // item or blockquote closes automatically when `\n\n---` exits the
@@ -6256,13 +6292,25 @@ export function boundReleaseNotesBody(
         state.fence.containerIndent === 0
       ) {
         closeParts.push(state.fence.char.repeat(state.fence.len));
-      } else if (state.comment.inComment || detailsSkip.inHtmlComment) {
-        closeParts.push(commentEnd);
+      } else if (state.comment.inComment) {
+        const commentPrefix =
+          ' '.repeat(state.comment.preBqIndent) +
+          '> '.repeat(state.comment.blockquoteDepth) +
+          ' '.repeat(state.comment.containerIndent);
+        closeParts.push(`${commentPrefix}${commentEnd}`);
+      } else if (detailsSkip.inHtmlComment) {
+        const commentPrefix =
+          ' '.repeat(info.nestedBqPreIndent ?? 0) + '> '.repeat(info.blockquoteDepth ?? 0);
+        closeParts.push(`${commentPrefix}${commentEnd}`);
       } else if (state.htmlBlock && state.htmlBlock.endClose) {
-        closeParts.push(state.htmlBlock.endClose);
+        const htmlPrefix =
+          ' '.repeat(state.htmlBlock.preBqIndent ?? 0) +
+          '> '.repeat(state.htmlBlock.blockquoteDepth ?? 0) +
+          ' '.repeat(state.htmlBlock.containerIndent ?? 0);
+        closeParts.push(`${htmlPrefix}${state.htmlBlock.endClose}`);
       }
-      for (let d = 0; d < detailsDepth; d += 1) {
-        closeParts.push('</details>');
+      for (let d = detailsOpenContainers.length - 1; d >= 0; d -= 1) {
+        closeParts.push(`${detailsOpenContainers[d]}</details>`);
       }
       const closingSuffix = closeParts.length > 0 ? `\n${closeParts.join('\n')}` : '';
 
@@ -6298,8 +6346,10 @@ export function boundReleaseNotesBody(
 
     // Single oversized first line: drop incomplete fence openers, and close any
     // open raw/collapsible HTML containers (e.g. `<pre>`, `<details>`, `<!--`)
-    // before appending the truncation notice.
-    if (/^ {0,3}(?:`{3,}|~{3,})/.test(lines[0])) return '';
+    // preserving any leading blockquote markers before appending the notice.
+    const firstBq = stripBlockquoteMarkers(lines[0]);
+    if (/^ {0,3}(?:`{3,}|~{3,})/.test(firstBq.rest)) return '';
+    const singleBqPrefix = firstBq.depth > 0 ? '> '.repeat(firstBq.depth) : '';
     let sliceLimit = Math.max(0, prefixBudget - 1);
     for (let pass = 0; pass < 4; pass += 1) {
       if (sliceLimit <= 0) return '';
@@ -6307,10 +6357,13 @@ export function boundReleaseNotesBody(
       let scan = scanSingleLineUnclosedHtml(rawSlice);
       if (scan.cutBeforeUnclosedLt !== -1) {
         rawSlice = rawSlice.slice(0, scan.cutBeforeUnclosedLt).trimEnd();
-        if (rawSlice === '') return '';
+        if (rawSlice === '' || stripBlockquoteMarkers(rawSlice).rest.trim() === '') return '';
         scan = scanSingleLineUnclosedHtml(rawSlice);
       }
-      const extraClose = scan.closeTags.length > 0 ? `\n${scan.closeTags.join('\n')}` : '';
+      const extraClose =
+        scan.closeTags.length > 0
+          ? `\n${scan.closeTags.map((tag) => `${singleBqPrefix}${tag}`).join('\n')}`
+          : '';
       if (rawSlice.length + 1 + extraClose.length <= prefixBudget) {
         return `${rawSlice}…${extraClose}`;
       }

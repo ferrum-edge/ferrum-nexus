@@ -4429,6 +4429,78 @@ test('resolveReleaseNotes and CLI bound oversized release notes to GitHub 125,00
       '[manual]: https://github.com/ferrum-edge/ferrum-nexus/blob/abc123/docs/getting-started.md',
     ),
   );
+
+  // 7. Oversized blockquoted HTML comments (multiline and single-line) preserve the blockquote
+  // prefix on the closing comment delimiter so the open comment never swallows the notice.
+  const commentEnd = ['-', '-', '>'].join('');
+  const bqMultilineComment = [
+    '> <!--',
+    ...Array.from({ length: 40 }, () => `> ${'c'.repeat(20)}`),
+    `> ${commentEnd}`,
+  ].join('\n');
+  const boundedBqComment = boundReleaseNotesBody(bqMultilineComment, {
+    source: 'CHANGELOG.md',
+    repo: 'ferrum-edge/ferrum-nexus',
+    ref: 'abc123',
+    maxChars: 340,
+  });
+  assert.equal(boundedBqComment.truncated, true);
+  assert.ok(boundedBqComment.body.length <= 340);
+  assert.ok(boundedBqComment.body.includes(`\n> ${commentEnd}\n\n---`));
+
+  const bqSingleComment = `> <!-- ${'c'.repeat(1000)} ${commentEnd}`;
+  const boundedBqSingle = boundReleaseNotesBody(bqSingleComment, {
+    source: 'CHANGELOG.md',
+    repo: 'ferrum-edge/ferrum-nexus',
+    ref: 'abc123',
+    maxChars: 340,
+  });
+  assert.equal(boundedBqSingle.truncated, true);
+  assert.ok(boundedBqSingle.body.length <= 340);
+  assert.ok(boundedBqSingle.body.includes(`…\n> ${commentEnd}\n\n---`));
+
+  // 8. verifyReleaseTag rejects out-of-tree workspace declarations (`../outside`) both when
+  // the sibling directory exists with a stale lock entry and when it is absent.
+  const tree = mkdtempSync(join(tmpdir(), 'nexus-release-ext-ws-'));
+  t.after(() => rmSync(tree, { recursive: true, force: true }));
+  const checkout = join(tree, 'checkout');
+  mkdirSync(join(checkout, 'release'), { recursive: true });
+  mkdirSync(join(checkout, 'inside'), { recursive: true });
+  mkdirSync(join(tree, 'outside'), { recursive: true });
+  writeFileSync(join(checkout, 'release', 'compatibility.env'), 'NEXUS_RELEASE_TAG=v1.2.3\n');
+  writeFileSync(
+    join(checkout, 'package.json'),
+    JSON.stringify({ name: 'root-pkg', version: '1.2.3', workspaces: ['inside', '../outside'] }),
+  );
+  writeFileSync(
+    join(checkout, 'inside', 'package.json'),
+    JSON.stringify({ name: 'inside', version: '1.2.3' }),
+  );
+  writeFileSync(
+    join(tree, 'outside', 'package.json'),
+    JSON.stringify({ name: 'outside', version: '1.2.3' }),
+  );
+  writeFileSync(
+    join(checkout, 'package-lock.json'),
+    JSON.stringify({
+      name: 'root-pkg',
+      version: '1.2.3',
+      lockfileVersion: 3,
+      packages: {
+        '': { name: 'root-pkg', version: '1.2.3', workspaces: ['inside', '../outside'] },
+        inside: { name: 'inside', version: '1.2.3' },
+        '../outside': { name: 'outside', version: '1.2.2' },
+      },
+    }),
+  );
+  const extPresent = verifyReleaseTag({ root: checkout, tag: 'v1.2.3' });
+  assert.equal(extPresent.ok, false);
+  assert.ok(extPresent.errors.some((e) => e.includes('escapes the repository root')));
+
+  rmSync(join(tree, 'outside'), { recursive: true, force: true });
+  const extMissing = verifyReleaseTag({ root: checkout, tag: 'v1.2.3' });
+  assert.equal(extMissing.ok, false);
+  assert.ok(extMissing.errors.some((e) => e.includes('escapes the repository root')));
 });
 
 test('extractChangelogSection preserves lazy continuation lines and their links in container-nested footnotes', (t) => {
