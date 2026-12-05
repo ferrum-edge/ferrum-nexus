@@ -3746,8 +3746,10 @@ what it may delete per environment with `ownership.mode`:
   plugins and consumers Nexus creates are reported as unmanaged and left
   alone. **Use `shared` for the namespace Nexus provisions into.**
 - **`exclusive`** prunes every row in its `ownership.namespaces` that its
-  repository does not declare. That includes the proxy and auth plugin of
-  every API Nexus published and the consumer of every account and application.
+  repository does not declare, except rows an API spec import owns, which it
+  deletes only with `--confirm-api-spec-deletion`. That includes the proxy and
+  auth plugin of every API Nexus published and the consumer of every account
+  and application.
   The `provisioned-by: ferrum-nexus` label ([attribution](#gateway-resource-attribution))
   does not exempt them, and GitForgeOps's large-prune guard (25% of the
   namespace by default) does not stop a few Nexus rows next to a larger
@@ -3773,9 +3775,12 @@ To run both safely:
    overwrite it with the repository's version.
 3. Before switching any environment to `exclusive`, run `gitforgeops plan`
    with the new setting against the gateway and check that no `DELETE`
-   removes a Nexus row. The plan only counts if it compared live state: it
-   must not report `SKIPPED (no live config available)` or a Live Data
-   Provenance warning. GitForgeOps releases that include
+   removes a Nexus row. Run it with the scope the apply will have: the same
+   environment, gateway and credentials, and no local `FERRUM_NAMESPACE`
+   (GitForgeOps reads it as a namespace filter, which can leave the Nexus
+   namespace out of the comparison). The plan only counts if it compared live
+   state: it must not report `SKIPPED (no live config available)` or a Live
+   Data Provenance warning. GitForgeOps releases that include
    ferrum-edge/ferrum-edge-git-forge-ops#808 mark such lines
    `[provisioned-by: ferrum-nexus]` and print a warning, but a missing or
    withheld label proves nothing, so compare every deleted id with the live
@@ -3790,18 +3795,23 @@ If an exclusive apply already deleted Nexus rows:
    workflow applies as soon as such a change merges, and shared mode still
    deletes rows its ledger (`.state/<env>.json`) records as applied by that
    repository. So check the switch on its branch first: run its
-   `gitforgeops plan` against the gateway and read the ledger, and if either
+   `gitforgeops plan` against the gateway, with the scope of step 3 above,
+   and read the ledger, and if either
    would delete a Nexus row, remove that ledger entry in the same pull
    request (GitForgeOps's `docs/ownership.md`, "Sharing a namespace with
    other tools") before merging.
 2. If you have an Edge backup taken before the prune, restoring it keeps
    client credentials working, which no repair can. It is a point-in-time
-   rollback of the whole namespace, not only of the Nexus rows: rows any tool,
-   GitForgeOps included, added since disappear, and keys revoked or rotated
-   since come back. Restore it with the matching Nexus backup and its
-   preserved secrets as [§5](#5-backup-and-restore) describes, then account
-   for every change made since the snapshot (re-run the GitForgeOps apply,
-   repeat revocations and rotations) before reopening traffic.
+   rollback, and its scope depends on the method: Edge's
+   `POST /restore?confirm=true` replaces the whole namespace (every row any
+   tool, GitForgeOps included, holds there), while restoring Edge's database
+   with its own tooling rolls back every namespace in that database. Across
+   that scope, rows added since the backup disappear and keys revoked or
+   rotated since come back. Restore it with the matching Nexus backup and its
+   preserved secrets as [§5](#5-backup-and-restore) describes, then reconcile
+   every change made since the snapshot across the restored scope (re-run the
+   GitForgeOps apply and any other tool's deployment, repeat revocations and
+   rotations) before reopening traffic.
 3. Otherwise follow steps 4 to 7 of the [cutover checklist](#cutover-checklist):
    reconcile, `POST /api/admin/gateway/repair`, then **Restore gateway
    deployment** for each API. **The repair revokes every credential the

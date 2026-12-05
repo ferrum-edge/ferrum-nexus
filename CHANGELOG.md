@@ -16,7 +16,8 @@ notes remain at their respective git tags.
   `shared` mode with `incremental` apply, how to check a live plan before
   switching to exclusive, and a safe recovery order (stop the deletions after
   checking the shared plan and ledger, restore an Edge backup with its matching
-  Nexus backup as a point-in-time rollback of the namespace, otherwise repair).
+  Nexus backup as a point-in-time rollback of the namespace, or of every
+  namespace for a database restore, otherwise repair).
   The
   provider guide's "Gateway deployment missing" notes the credential reissue
   when consumers were also lost (#790; GitForgeOps side:
