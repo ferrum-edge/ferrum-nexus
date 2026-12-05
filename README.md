@@ -246,31 +246,39 @@ refuses to start against a standalone server unless
 
 ## Docker
 
-This runs the portal against a gateway whose Admin API is on host port 9000
-and proxy listener on 8000, such as the one
-[Getting started, step 2](docs/getting-started.md#2-start-a-ferrum-edge-gateway) starts.
-By default Nexus publishes only to a gateway that proves it reaches public
-backend addresses only, so **start that gateway with
-`-e FERRUM_BACKEND_ALLOW_IPS=public`** (the Compose example below does).
-Without it `/api/health` reports `degraded` (`backend_egress_unverified`) and
-every publish fails with `502 EDGE_ERROR`. A local stack that publishes private
-upstreams on purpose, as the npm quickstart above does, can instead add
-`-e NEXUS_ALLOW_PRIVATE_UPSTREAMS=true` to the portal; see
-[backend egress admission](docs/operations.md#backend-egress-admission-and-the-public-only-guarantee).
+This runs the portal against the gateway from
+[Getting started, step 2](docs/getting-started.md#2-start-a-ferrum-edge-gateway)
+(container `ferrum-edge`, with `FERRUM_ADMIN_JWT_SECRET` still exported). Nexus
+reaches its Admin API over a shared Docker network by container name, so the
+Admin API stays off every host interface. By default Nexus publishes only to a
+gateway that proves it reaches public backend addresses only, so **add
+`-e FERRUM_BACKEND_ALLOW_IPS=public` when you start that gateway** (the Compose
+example below sets it too). Without it, `/api/health` reports `degraded` (an
+admin session sees `edge.reason: "backend_egress_unverified"`) and publishing
+a valid API fails with `502 EDGE_ERROR`.
 
 ```bash
+docker network create ferrum-nexus
+docker network connect ferrum-nexus ferrum-edge
 docker build -t ferrum-nexus -f docker/Dockerfile .
 docker run --rm -p 127.0.0.1:8787:8787 \
-  --add-host=host.docker.internal:host-gateway \
+  --network ferrum-nexus \
   -e NEXUS_SECRET_KEY=$(openssl rand -hex 32) \
   -e NEXUS_PUBLIC_URL=http://127.0.0.1:8787 \
   -e NEXUS_COOKIE_SECURE=false \
-  -e FERRUM_ADMIN_URL=http://host.docker.internal:9000 \
+  -e FERRUM_ADMIN_URL=http://ferrum-edge:9000 \
   -e FERRUM_ADMIN_ALLOW_INSECURE_HTTP=true \
   -e FERRUM_ADMIN_JWT_SECRET="$FERRUM_ADMIN_JWT_SECRET" \
   -e FERRUM_GATEWAY_PUBLIC_URL=http://127.0.0.1:8000 \
   ferrum-nexus
 ```
+
+To publish private upstreams on purpose instead, keep the gateway's default
+egress mode and add `-e NEXUS_ALLOW_PRIVATE_UPSTREAMS=true` to the portal (see
+[backend egress admission](docs/operations.md#backend-egress-admission-and-the-public-only-guarantee)).
+Nexus still refuses an upstream on a gateway host, `ferrum-edge` here, whatever
+the port. Run a private backend as its own container on the `ferrum-nexus`
+network and use its name as the upstream host.
 
 - Both secrets must be at least 32 characters, or the server refuses to start.
   `FERRUM_ADMIN_JWT_SECRET` must also match the gateway's; a mismatch does not
@@ -282,7 +290,8 @@ docker run --rm -p 127.0.0.1:8787:8787 \
 - The container listens on `0.0.0.0`, so publish the port on loopback as shown
   rather than `-p 8787:8787`, which exposes it on every host interface.
 - `FERRUM_GATEWAY_PUBLIC_URL` is the gateway's proxy listener as API clients
-  reach it; without it every API's `invoke_url` is `null`.
+  reach it. Without it, and without a **Gateway** URL saved in the admin
+  settings (which overrides it), every API's `invoke_url` is `null`.
 - Without a volume on `/app/data`, the SQLite database is lost with the
   container.
 
