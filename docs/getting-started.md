@@ -309,11 +309,16 @@ curl -s http://127.0.0.1:8787/api/health -b admin.txt | jq '.edge | {status, rea
     "serving_scope": "single-namespace-data-plane",
     "data_plane_single_namespace": true,
     "unserved": true,
-    "unserved_mutation_observed": false,
+    "unserved_mutation_observed": true,
     "checked_at": "2026-09-12T09:12:44.117Z"
   }
 }
 ```
+
+`unserved` is the verdict. `unserved_mutation_observed` is `true` once the
+gateway has flagged a write from Nexus as one it will not route; Nexus writes
+some resources at startup, so it is often already `true` here, and `false` when
+only the health check has seen the mismatch.
 
 `configured` is the portal's `FERRUM_NAMESPACE`. `active` is `null` because
 the portal's admin token is scoped to the portal's own namespace, and a gateway
