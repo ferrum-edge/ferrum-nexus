@@ -605,7 +605,8 @@ configs. With `routes` [enforcement](#enforcement-level) the proxy stays and
 the API serves without authentication; tell your administrator at once.
 
 GitForgeOps must manage the portal's namespace in `shared` mode and must not
-own it in `exclusive` mode, or every later apply deletes what you restore. Ask
+own it in `exclusive` mode, or a later apply can delete again what you
+restore. Ask
 your administrator to confirm that before you restore; see the operations
 guide,
 [Sharing the namespace with GitForgeOps](../operations.md#sharing-the-namespace-with-gitforgeops).

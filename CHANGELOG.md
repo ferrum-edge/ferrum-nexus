@@ -19,14 +19,15 @@ notes remain at their respective git tags.
   apply, which ledger (through GitForgeOps's state override), declaration and
   plan checks a switch to shared needs, how to check a correctly scoped plan
   against the portal's own inventory before switching to exclusive, and a
-  recovery order: block the traffic, stop the deletions, rebuild APIs whose
-  policy is incomplete, then either restore the matching Edge and Nexus
-  backup pair across an isolated restore scope or repair and restore, check
-  complete reconciliation scans and repair errors, and test each API through
-  Edge before reopening it. The provider guide's "Gateway deployment missing"
-  now gives one sequence (administrator's repair, then restore), says which
-  credentials survive, and states that the portal namespace must stay in
-  GitForgeOps `shared` mode (#790; GitForgeOps side:
+  recovery order: block the traffic, stop the deletions, then either restore
+  the matching Edge and Nexus backup pair across an isolated restore scope,
+  or rebuild surviving proxies that no longer match the portal, repair and
+  restore every flagged API, and check complete reconciliation scans and
+  repair errors; finally restore the operator's own policy and test each API
+  through Edge before reopening it. The provider guide's "Gateway deployment
+  missing" now gives one sequence (administrator's repair, then restore),
+  says which credentials survive, and states that the portal namespace must
+  stay in GitForgeOps `shared` mode (#790; GitForgeOps side:
   ferrum-edge/ferrum-edge-git-forge-ops#808).
 
 ## [1.0.0] - 2026-12-04
