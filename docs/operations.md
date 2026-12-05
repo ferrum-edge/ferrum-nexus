@@ -1867,18 +1867,21 @@ Before the first start, edit `nexus.env`:
   [Getting started, step 2](getting-started.md#2-start-a-ferrum-edge-gateway):
   the start command below puts both containers on one Docker network and
   reaches the gateway by container name. For a gateway elsewhere, use its
-  address. `host.docker.internal` resolves on Docker Desktop only, and even
-  with `--add-host=host.docker.internal:host-gateway` on Linux Docker Engine it
-  does not reach a port the gateway publishes only on `127.0.0.1`.
-  `FERRUM_ADMIN_ALLOW_INSECURE_HTTP=true` is needed for a plain `http://` URL
-  whose host is not loopback, a container name included; drop it for an
-  `https://` Admin URL.
-- **`FERRUM_GATEWAY_PUBLIC_URL`**: the gateway's proxy listener as API clients
-  reach it. It becomes each API's `invoke_url` unless a **Gateway** URL is saved
-  in the admin settings, which takes precedence; with neither, `invoke_url` is
-  `null`. Nexus refuses an upstream on any gateway host (the saved Gateway URL,
-  this value and `FERRUM_ADMIN_URL`, whatever the port), so every one of those
-  host names must resolve from inside the container. A publish that reaches that
+  `https://` Admin URL and remove `FERRUM_ADMIN_ALLOW_INSECURE_HTTP`: over plain
+  `http://`, Nexus sends its Admin API bearer tokens in cleartext, so keep that
+  override for a trusted private network such as this shared Docker network
+  ([security guide](security.md#9-ferrum-edge-admin-jwt-hygiene)).
+  `host.docker.internal` resolves on Docker Desktop only, and even with
+  `--add-host=host.docker.internal:host-gateway` on Linux Docker Engine it does
+  not reach a port the gateway publishes only on `127.0.0.1`.
+- **`FERRUM_GATEWAY_PUBLIC_URL`**: the origin of the gateway's proxy listener
+  as API clients reach it. Nexus appends each API's listen path to it to build
+  the API's `invoke_url` (for example `https://api.example.com/nexus/orders`),
+  unless a **Gateway** URL is saved in the admin settings, which takes
+  precedence; with neither, `invoke_url` is `null`. Nexus refuses an upstream
+  on any gateway host (the saved Gateway URL, this value and `FERRUM_ADMIN_URL`,
+  whatever the port), so every one of those host names must resolve from inside
+  the container. A publish that reaches that
   check fails with `400 SPEC_INVALID` (`details.reason: "gateway_unresolvable"`)
   while any of them does not, even if the others resolve.
 - **`NEXUS_PUBLIC_URL`**: the `https://` origin of the TLS terminator in front
@@ -1916,7 +1919,9 @@ docker run -d --rm --name nexus -p 127.0.0.1:8787:8787 \
   -v nexus-data:/app/data \
   ferrum-nexus
 
-# First run only: the generated bootstrap token is in the log.
+# First run only: once the portal answers, the generated bootstrap token is in
+# the log.
+until curl -sf http://127.0.0.1:8787/api/health >/dev/null; do sleep 1; done
 docker logs nexus 2>&1 | grep -A8 'FIRST-RUN BOOTSTRAP'
 ```
 

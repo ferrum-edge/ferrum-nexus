@@ -290,9 +290,10 @@ network and use its name as the upstream host.
   set `NEXUS_PUBLIC_URL` to the `https://` origin and drop it.
 - The container listens on `0.0.0.0`, so publish the port on loopback as shown
   rather than `-p 8787:8787`, which exposes it on every host interface.
-- `FERRUM_GATEWAY_PUBLIC_URL` is the gateway's proxy listener as API clients
-  reach it, and each API's `invoke_url` unless a **Gateway** URL saved in the
-  admin settings takes precedence. With neither, `invoke_url` is `null`.
+- `FERRUM_GATEWAY_PUBLIC_URL` is the origin of the gateway's proxy listener as
+  API clients reach it. Nexus appends each API's listen path to it to build the
+  API's `invoke_url`, unless a **Gateway** URL saved in the admin settings takes
+  precedence. With neither, `invoke_url` is `null`.
 - Nexus refuses an upstream on any gateway host: the saved Gateway URL,
   `FERRUM_GATEWAY_PUBLIC_URL` and `FERRUM_ADMIN_URL`. Every one of those host
   names must resolve inside the container, or a publish that reaches that check
