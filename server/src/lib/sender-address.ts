@@ -33,8 +33,14 @@ const LOCAL_ATOM = /^[A-Za-z0-9!#$%&'*+/=?^_`{|}~\u0080-\u{10ffff}-]+$/u;
  * plus UTF-8 (RFC 6531 `qtextSMTP`) other than whitespace.
  */
 const QUOTED_LOCAL_CONTENT = /^[\x20\x21\x23-\x3b\x3d\x3f-\x5b\x5d-\x7e\u0080-\u{10ffff}]+$/u;
-/** One host-name label as written: letters (any script), marks, digits, inner hyphens. */
-const WRITTEN_LABEL = /^[\p{L}\p{M}\p{N}](?:[\p{L}\p{M}\p{N}-]*[\p{L}\p{M}\p{N}])?$/u;
+/**
+ * What a host-name label as written may not hold: whitespace, control
+ * characters, or URL syntax (`/`, `\\`, `?`, `#`, `:`, `@`, `%`, brackets),
+ * which the IDNA encoder (a URL host parser) would treat as the end of the host
+ * or decode, so the encoded name would no longer be the one written. Anything
+ * else is left to IDNA (UTS #46), whose output must be LDH labels.
+ */
+const WRITTEN_LABEL_FORBIDDEN = /[\s\p{Cc}/\\?#:@%[\]<>^|]/u;
 /** One DNS label after IDNA conversion: letters, digits, inner hyphens, at most 63 octets. */
 const LDH_LABEL = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/;
 const IPV6_LITERAL_TAG = /^IPv6:/i;
@@ -209,6 +215,16 @@ function canonicalLocalPart(raw: string): string | null {
   return isDotAtom(raw) ? raw : null;
 }
 
+/**
+ * The canonical local part of an address Nodemailer parsed or rendered. Its
+ * parser drops the quotes around a quoted local part (`"ops..desk"` reads as
+ * `ops..desk`) and its renderer restores them, so a local part that is not
+ * valid unquoted is read as the quoted string it came from.
+ */
+function canonicalParsedLocalPart(raw: string): string | null {
+  return canonicalLocalPart(raw) ?? (raw.includes('"') ? null : canonicalLocalPart(`"${raw}"`));
+}
+
 /** An SMTP address literal (RFC 5321 §4.1.3): IPv4, or `IPv6:` without a zone identifier. */
 function isAddressLiteral(literal: string): boolean {
   if (!literal.startsWith('[') || !literal.endsWith(']')) return false;
@@ -222,16 +238,18 @@ function isAddressLiteral(literal: string): boolean {
 
 /**
  * The domain as the relay receives it in plain DNS form: an address literal
- * lowercased, a host name IDNA-encoded and lowercased. `null` when it is neither
- * a valid literal nor a host name of LDH labels, each label written as letters,
- * marks, digits and inner hyphens only, so URL syntax (`/`, `%`, `:`) can never
- * be normalised away by the encoder.
+ * lowercased, a host name IDNA-encoded and lowercased, so an A-label and its
+ * U-label (`xn--ll-0ea` and `l·l`) compare equal. `null` when it is neither a
+ * valid literal nor a host name whose every label encodes to one LDH label, or
+ * when a label holds URL syntax the encoder would normalise away.
  */
 function asciiDomain(domain: string): string | null {
   // Literal tags and IPv6 hex digits are case-insensitive; Nodemailer lowercases them.
   if (domain.startsWith('[')) return isAddressLiteral(domain) ? domain.toLowerCase() : null;
   const written = domain.split('.');
-  if (!written.every((label) => WRITTEN_LABEL.test(label))) return null;
+  if (!written.every((label) => label !== '' && !WRITTEN_LABEL_FORBIDDEN.test(label))) {
+    return null;
+  }
   const ascii = domainToASCII(domain);
   if (ascii === '' || ascii.length > MAX_DOMAIN_OCTETS) return null;
   const labels = ascii.split('.');
@@ -273,7 +291,7 @@ export function sameEnvelopeSender(rendered: string, expected: SenderAddress): b
   const at = rendered.lastIndexOf('@');
   const expectedAt = expected.envelope.lastIndexOf('@');
   if (at <= 0 || expectedAt <= 0) return false;
-  if (canonicalLocalPart(rendered.slice(0, at)) !== expected.envelope.slice(0, expectedAt)) {
+  if (canonicalParsedLocalPart(rendered.slice(0, at)) !== expected.envelope.slice(0, expectedAt)) {
     return false;
   }
   const domain = asciiDomain(rendered.slice(at + 1));
@@ -310,10 +328,11 @@ export function parseSenderAddress(raw: string): SenderAddress | null {
     if (!isSpecial(tokens.at(-1), '>')) return null;
     phrase = tokens.slice(0, open);
     spec = tokens.slice(open + 1, -1);
-    // An obsolete phrase may hold `.`; nothing else but words.
-    if (!phrase.every((t) => t.kind === 'atom' || t.kind === 'quoted' || isSpecial(t, '.'))) {
-      return null;
-    }
+    // An obsolete phrase (RFC 5322 §4.1) is a word followed by words and `.`;
+    // nothing else, and never a leading `.`.
+    const isWord = (t: Token | undefined): boolean => t?.kind === 'atom' || t?.kind === 'quoted';
+    if (phrase.length > 0 && !isWord(phrase[0])) return null;
+    if (!phrase.every((t) => isWord(t) || isSpecial(t, '.'))) return null;
   }
 
   const at = spec.findIndex((token) => isSpecial(token, '@'));
@@ -350,7 +369,7 @@ export function parseSenderAddress(raw: string): SenderAddress | null {
   const parsedAddress: string = only.address ?? '';
   const parsedAt = parsedAddress.lastIndexOf('@');
   if (parsedAt <= 0) return null;
-  if (canonicalLocalPart(parsedAddress.slice(0, parsedAt)) !== local) return null;
+  if (canonicalParsedLocalPart(parsedAddress.slice(0, parsedAt)) !== local) return null;
   if (parsedAddress.slice(parsedAt + 1) !== domain) return null;
 
   // The name v1.0.0 rendered: Nodemailer's reading of the phrase, or of a

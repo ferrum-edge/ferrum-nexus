@@ -426,6 +426,11 @@ describe('real SMTP transport compatibility', { timeout: 30_000 }, () => {
       ],
       // Optional quotes are dropped: the same mailbox, in its plain spelling.
       ['"portal"@example.test', 'portal@example.test'],
+      // Needed quotes are kept, with or without a display name.
+      ['"ops..desk"@example.test', '"ops..desk"@example.test'],
+      // Either spelling of an IDNA domain is sent A-label encoded (SMTPUTF8 local part).
+      ['p\u00f6rtal@xn--ll-0ea.example', 'p\u00f6rtal@xn--ll-0ea.example'],
+      ['p\u00f6rtal@l\u00b7l.example', 'p\u00f6rtal@xn--ll-0ea.example'],
     ] as const) {
       try {
         const saved = await harness.authed(admin, {

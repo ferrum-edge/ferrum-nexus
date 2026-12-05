@@ -238,6 +238,21 @@ describe('loadConfig', () => {
       );
     });
 
+    // Valid single mailboxes v1.0.0 delivered; startup keeps accepting them.
+    for (const value of [
+      'portal@acme.example (Acme Portal)',
+      '"ops..desk"@acme.example',
+      '"portal"@acme.example',
+      'Desk <"p\u00f6rtal team"@acme.example>',
+      '"Assistance\u00a0Nexus" <portal@acme.example>',
+      'p\u00f6rtal@xn--ll-0ea.example',
+      'p\u00f6rtal@l\u00b7l.example',
+    ]) {
+      it(`accepts ${value}`, () => {
+        assert.equal(loadConfig(baseEnv({ NEXUS_EMAIL_FROM: value })).smtp.from, value);
+      });
+    }
+
     // Nodemailer would send each of these with no `From:` header or a sender
     // every relay refuses (#789), so startup refuses them.
     for (const value of [
@@ -249,8 +264,10 @@ describe('loadConfig', () => {
       'Senders: one@example.com;',
       'portal@example.com/team',
       'portal@[IPv6:fe80::1%eth0]',
+      '. <portal@example.com>',
+      'portal\ud800@example.com',
     ]) {
-      it(`rejects ${value}`, () => {
+      it(`rejects ${JSON.stringify(value)}`, () => {
         expectConfigError(baseEnv({ NEXUS_EMAIL_FROM: value }), 'NEXUS_EMAIL_FROM');
       });
     }

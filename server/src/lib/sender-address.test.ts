@@ -56,6 +56,12 @@ describe('parseSenderAddress', () => {
     // RFC 6532 UTF-8 local part (the relay must offer SMTPUTF8).
     ['pörtal@acme.example', '', 'pörtal@acme.example'],
     [UTF8_LOCAL_A_LABELS, '', UTF8_LOCAL_A_LABELS],
+    // An A-label and its U-label (IDNA allows U+00B7 between two `l`).
+    ['p\u00f6rtal@xn--ll-0ea.example', '', 'p\u00f6rtal@xn--ll-0ea.example'],
+    ['p\u00f6rtal@l\u00b7l.example', '', 'p\u00f6rtal@l\u00b7l.example'],
+    // A quoted local part that is not valid unquoted, with or without a display name.
+    ['"ops..desk"@acme.example', '', '"ops..desk"@acme.example'],
+    ['Desk <"ops..desk"@acme.example>', 'Desk', '"ops..desk"@acme.example'],
     // The 320-character settings bound is the route's; the environment allows a header line.
     [`${'N'.repeat(400)} <portal@acme.example>`, 'N'.repeat(400), 'portal@acme.example'],
   ] as const) {
@@ -81,6 +87,11 @@ describe('parseSenderAddress', () => {
     assert.equal(Buffer.byteLength(quoted.slice(0, quoted.lastIndexOf('@'))), 64);
     assert.equal(parseSenderAddress(UTF8_LOCAL_A_LABELS)?.envelope, UTF8_LOCAL_A_LABELS);
     assert.equal(Buffer.byteLength(UTF8_LOCAL_A_LABELS), 127);
+    // Both spellings of one IDNA domain are the same envelope.
+    assert.equal(
+      parseSenderAddress('p\u00f6rtal@l\u00b7l.example')?.envelope,
+      'p\u00f6rtal@xn--ll-0ea.example',
+    );
   });
 
   it('always terminates on whitespace other than space and tab', () => {
@@ -148,6 +159,9 @@ describe('parseSenderAddress', () => {
     // A zone identifier is no SMTP address literal; nor is a general literal.
     'portal@[IPv6:fe80::1%eth0]',
     'portal@[tag:content]',
+    // An obsolete phrase starts with a word, never `.`.
+    '. <portal@acme.example>',
+    '.Acme <portal@acme.example>',
     // Quoted local parts Nodemailer would alter.
     '"angle<team"@acme.example',
     '"a\\"b"@acme.example',
@@ -176,6 +190,10 @@ describe('parseSenderAddress', () => {
       'Desk <"p\u00f6rtal team"@acme.example>',
       '"Assistance\u00a0Nexus" <portal@acme.example>',
       UTF8_LOCAL_A_LABELS,
+      'p\u00f6rtal@xn--ll-0ea.example',
+      'p\u00f6rtal@l\u00b7l.example',
+      '"ops..desk"@acme.example',
+      'Desk <"ops..desk"@acme.example>',
       'Portal <no-reply@exämple.de>',
       'Portal <pörtal@exämple.de>',
       'portal@[192.0.2.1]',
