@@ -4086,12 +4086,24 @@ function encodeInlineUnsafeQueryOrHash(value) {
 
 function rewriteRelativeTarget(
   rawTarget,
-  { root, baseDir, serverUrl, repo, ref, isImage = false, sourceFile = null, forHtml = false },
+  {
+    root,
+    baseDir,
+    serverUrl,
+    repo,
+    ref,
+    isImage = false,
+    sourceFile = null,
+    forHtml = false,
+    alreadyDecoded = false,
+  },
 ) {
   const trimmed = rawTarget.trim();
   const isAngleBracketed = !forHtml && trimmed.startsWith('<') && trimmed.endsWith('>');
   const unwrapped = forHtml
-    ? decodeHtmlEntitiesOnly(trimmed)
+    ? alreadyDecoded
+      ? trimmed
+      : decodeHtmlEntitiesOnly(trimmed)
     : decodeCommonMarkDestination(isAngleBracketed ? trimmed.slice(1, -1) : trimmed);
   if (!unwrapped || unwrapped.startsWith('//') || /^[A-Za-z][A-Za-z0-9+.-]*:/.test(unwrapped)) {
     return rawTarget;
@@ -4099,7 +4111,7 @@ function rewriteRelativeTarget(
 
   const encodeQueryOrHash = (value) =>
     forHtml
-      ? value.replace(/[\s"'<>\\]/g, (ch) => encodeURIComponent(ch))
+      ? value.replace(/[\s"'<>\\|]/g, (ch) => encodeURIComponent(ch))
       : encodeInlineUnsafeQueryOrHash(value);
 
   const baseUrl = serverUrl.replace(/\/+$/, '');
@@ -4271,7 +4283,12 @@ function rewriteHtmlSrcsetValue(rawValue, quote, ctx) {
     while (urlEnd > urlStart && decoded[urlEnd - 1] === ',') urlEnd -= 1;
     const rawUrl = decoded.slice(urlStart, urlEnd);
     const trailingCommas = decoded.slice(urlEnd, i);
-    const rewritten = rewriteRelativeTarget(rawUrl, { ...ctx, isImage: true, forHtml: true });
+    const rewritten = rewriteRelativeTarget(rawUrl, {
+      ...ctx,
+      isImage: true,
+      forHtml: true,
+      alreadyDecoded: true,
+    });
     if (rewritten !== rawUrl) changed = true;
     out += rewritten + trailingCommas;
 
@@ -4281,7 +4298,10 @@ function rewriteHtmlSrcsetValue(rawValue, quote, ctx) {
       out += decoded.slice(descStart, i);
     }
   }
-  return changed ? escapeHtmlAttrValue(out, quote) : rawValue;
+  return {
+    changed,
+    value: changed ? escapeHtmlAttrValue(out, quote) : rawValue,
+  };
 }
 
 function rewriteHtmlTagAttributes(tag, ctx) {
@@ -4345,7 +4365,7 @@ function rewriteHtmlTagAttributes(tag, ctx) {
       const rawVal = tag.slice(i + 1, closeQuote);
       if (isUrlAttr) {
         if (attrName === 'srcset') {
-          out += quote + rewriteHtmlSrcsetValue(rawVal, quote, ctx) + quote;
+          out += quote + rewriteHtmlSrcsetValue(rawVal, quote, ctx).value + quote;
         } else {
           const rewritten = rewriteRelativeTarget(rawVal, { ...ctx, isImage, forHtml: true });
           out +=
@@ -4360,8 +4380,13 @@ function rewriteHtmlTagAttributes(tag, ctx) {
       while (i < tag.length && !/[\s"'=<>`]/.test(tag[i])) i += 1;
       const rawVal = tag.slice(valStart, i);
       if (isUrlAttr && rawVal) {
-        const rewritten = rewriteRelativeTarget(rawVal, { ...ctx, isImage, forHtml: true });
-        out += rewritten !== rawVal ? escapeHtmlAttrValue(rewritten, '') : rawVal;
+        if (attrName === 'srcset') {
+          const res = rewriteHtmlSrcsetValue(rawVal, '"', ctx);
+          out += res.changed ? `"${res.value}"` : rawVal;
+        } else {
+          const rewritten = rewriteRelativeTarget(rawVal, { ...ctx, isImage, forHtml: true });
+          out += rewritten !== rawVal ? `"${escapeHtmlAttrValue(rewritten, '"')}"` : rawVal;
+        }
       } else {
         out += rawVal;
       }

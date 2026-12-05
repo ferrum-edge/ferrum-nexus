@@ -2825,3 +2825,56 @@ test('extractChangelogSection preserves ordered-list boundaries across dropped d
   );
   assert.ok(resolved.body.includes('<pre>\n<img src="docs/screenshots/catalog.png">\n</pre>'));
 });
+
+test('rewriteRelativeLinks quotes rewritten unquoted HTML attrs, encodes pipes in HTML queries for GFM tables, and decodes srcset once', () => {
+  const root = mkdtempSync(join(tmpdir(), 'nexus-release-html-edge-'));
+  mkdirSync(join(root, 'images'), { recursive: true });
+  writeFileSync(join(root, 'images', 'demo.png'), 'png');
+  writeFileSync(join(root, 'R&copy;.png'), 'png');
+
+  writeFileSync(
+    join(root, 'CHANGELOG.md'),
+    [
+      '## [1.2.3] - 2026-12-05',
+      '',
+      'Screenshot: <img src=images/demo.png?raw&#61;1>',
+      '',
+      '| Screenshot |',
+      '| --- |',
+      '| <img src="images/demo.png?view=before&#124;after"> |',
+      '',
+      '<picture>',
+      '<source media="(prefers-color-scheme: dark)" srcset="R&amp;copy;.png">',
+      '<img src="R&amp;copy;.png" alt="Demo">',
+      '</picture>',
+    ].join('\n'),
+  );
+
+  const resolved = resolveReleaseNotes({
+    root,
+    tag: 'v1.2.3',
+    repo: 'ferrum-edge/ferrum-nexus',
+    ref: 'abc123',
+  });
+  assert.equal(resolved.source, 'CHANGELOG.md');
+  assert.ok(
+    resolved.body.includes(
+      'Screenshot: <img src="https://github.com/ferrum-edge/ferrum-nexus/raw/abc123/images/demo.png?raw=1">',
+    ),
+  );
+  assert.ok(
+    resolved.body.includes(
+      '| <img src="https://github.com/ferrum-edge/ferrum-nexus/raw/abc123/images/demo.png?view=before%7Cafter"> |',
+    ),
+  );
+  assert.ok(
+    resolved.body.includes(
+      '<source media="(prefers-color-scheme: dark)" srcset="https://github.com/ferrum-edge/ferrum-nexus/raw/abc123/R%26copy;.png">',
+    ),
+  );
+  assert.ok(
+    resolved.body.includes(
+      '<img src="https://github.com/ferrum-edge/ferrum-nexus/raw/abc123/R%26copy;.png" alt="Demo">',
+    ),
+  );
+});
