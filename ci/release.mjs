@@ -573,13 +573,14 @@ export function verifyReleaseTag({ root = process.cwd(), tag }) {
     errors.push('Missing package-lock.json.');
   } else {
     let lockfile;
+    let lockfileParsed = false;
     try {
       lockfile = JSON.parse(readFileSync(lockfilePath, 'utf8'));
+      lockfileParsed = true;
     } catch (error) {
       errors.push(`Unable to read package-lock.json: ${error.message}`);
-      lockfile = null;
     }
-    if (lockfile && typeof lockfile === 'object' && !Array.isArray(lockfile)) {
+    if (lockfileParsed && lockfile && typeof lockfile === 'object' && !Array.isArray(lockfile)) {
       if (typeof lockfile.version !== 'string' || lockfile.version !== parsed.version) {
         errors.push(
           `Tag ${tag} does not match package-lock.json version (${String(lockfile.version)}).`,
@@ -622,7 +623,7 @@ export function verifyReleaseTag({ root = process.cwd(), tag }) {
           }
         }
       }
-    } else if (lockfile !== null) {
+    } else if (lockfileParsed) {
       errors.push('package-lock.json must contain a JSON object.');
     }
   }
@@ -1641,13 +1642,16 @@ function classifyMarkdownLine(lines, index, state) {
       if (bqDepth > state.blockquoteDepth) {
         enteredBlockquote = true;
         state.comment.codeSpanTicks = 0;
+        state.canStartBlock = true;
       } else if (rest.trim() === '') {
         state.comment.codeSpanTicks = 0;
+        state.canStartBlock = true;
+      } else if (state.inIndentedCode) {
+        state.canStartBlock = true;
       }
       state.blockquoteDepth = bqDepth;
       state.listStack.length = 0;
       state.inIndentedCode = false;
-      state.canStartBlock = true;
     }
   }
 

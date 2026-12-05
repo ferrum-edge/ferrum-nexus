@@ -3963,3 +3963,48 @@ test('verifyReleaseTag resolves symlinked workspaces by logical path and extract
   assert.ok(extracted.includes('- Rolling upgrade\n\n  Restart each replica.'));
   assert.ok(extracted.includes('> Quoted note\n>\n> Keep inside blockquote.'));
 });
+
+test('extractChangelogSection keeps 4-space lazy blockquote continuations as quoted prose and verifyReleaseTag rejects null package-lock.json', (t) => {
+  // 1. Blockquote opening with unused ref def followed by 4-space-indented lazy continuation keeps the link clickable and commit-pinned.
+  const root = mkdtempSync(join(tmpdir(), 'nexus-release-bq-4space-lazy-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root, 'docs'), { recursive: true });
+  writeFileSync(join(root, 'docs', 'operations.md'), '# Operations\n');
+  writeFileSync(
+    join(root, 'CHANGELOG.md'),
+    [
+      '## [1.2.3]',
+      '',
+      '> [unused]: docs/old.md',
+      '    See [upgrade](docs/operations.md).',
+      '',
+      '> Quoted intro',
+      '    And [also upgrade](docs/operations.md).',
+    ].join('\n'),
+  );
+  const resolved = resolveReleaseNotes({
+    root,
+    tag: 'v1.2.3',
+    repo: 'ferrum-edge/ferrum-nexus',
+    ref: 'abc123',
+  });
+  assert.equal(resolved.source, 'CHANGELOG.md');
+  assert.ok(!resolved.body.includes('[unused]:'));
+  assert.ok(
+    resolved.body.includes(
+      '> See [upgrade](https://github.com/ferrum-edge/ferrum-nexus/blob/abc123/docs/operations.md).',
+    ),
+  );
+  assert.ok(
+    resolved.body.includes(
+      '    And [also upgrade](https://github.com/ferrum-edge/ferrum-nexus/blob/abc123/docs/operations.md).',
+    ),
+  );
+
+  // 2. A `package-lock.json` containing JSON `null` must fail verification.
+  const nullLockDir = makeFixture(t, { version: '1.2.3' });
+  writeFileSync(join(nullLockDir, 'package-lock.json'), 'null\n');
+  const nullRes = verifyReleaseTag({ root: nullLockDir, tag: 'v1.2.3' });
+  assert.equal(nullRes.ok, false);
+  assert.ok(nullRes.errors.some((e) => e.includes('package-lock.json must contain a JSON object')));
+});
