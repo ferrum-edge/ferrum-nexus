@@ -1885,6 +1885,49 @@ function consumeReferenceTitle(
   }
 }
 
+function isParagraphInterruptedByGfmTable(
+  lines,
+  startIdx,
+  firstContent,
+  blockquoteDepth,
+  continuationIndent,
+  nestedBqPreIndent = 0,
+) {
+  function stripParaLine(lineIdx) {
+    const rawLine = lines[lineIdx];
+    if (rawLine.trim() === '') return null;
+    if (nestedBqPreIndent > 0 && blockquoteDepth > 0) {
+      if (measureLeadingIndent(rawLine) < nestedBqPreIndent) return null;
+      const preSplit = splitContainerPrefix(rawLine, 0, nestedBqPreIndent);
+      if (!preSplit) return null;
+      if (isParagraphInterruptingLine(preSplit.content, blockquoteDepth, continuationIndent)) {
+        return null;
+      }
+      const bqSplit = splitContainerPrefix(preSplit.content, blockquoteDepth, continuationIndent, {
+        requireExactBq: true,
+      });
+      return bqSplit ? bqSplit.content : null;
+    }
+    if (isParagraphInterruptingLine(rawLine, blockquoteDepth, continuationIndent)) return null;
+    const split = splitContainerPrefix(rawLine, blockquoteDepth, continuationIndent, {
+      requireExactBq: true,
+    });
+    return split ? split.content : null;
+  }
+
+  for (let j = startIdx; j + 1 < lines.length; j += 1) {
+    const cur = j === startIdx ? firstContent : stripParaLine(j);
+    if (cur === null || cur.trim() === '') break;
+    // A Setext underline line triggers CommonMark ref-def extraction before any
+    // subsequent GFM table can split the paragraph.
+    if (j > startIdx && /^ {0,3}(?:=+|-+)[ \t]*$/.test(cur)) break;
+    const next = stripParaLine(j + 1);
+    if (next === null || next.trim() === '') break;
+    if (isGfmTableStart(cur, next)) return true;
+  }
+  return false;
+}
+
 /**
  * Parse a CommonMark §4.7 link reference definition starting at `lines[index]`,
  * accounting for enclosing blockquote/list container indentation (including
@@ -1949,6 +1992,22 @@ function parseReferenceDefinition(
   if (!openBracketMatch) return null;
   // GFM footnote definitions (`[^id]: ...`) are not link reference definitions.
   if (firstSplit.content[openBracketMatch[0].length] === '^') return null;
+
+  // In cmark-gfm, when a GFM table interrupts an open paragraph (or uses the
+  // candidate line itself as a 1-column table header), cmark-gfm closes the
+  // preceding paragraph text without extracting link reference definitions.
+  if (
+    isParagraphInterruptedByGfmTable(
+      lines,
+      index,
+      firstSplit.content,
+      blockquoteDepth,
+      continuationIndent,
+      nestedBqPreIndent,
+    )
+  ) {
+    return null;
+  }
 
   let headerEndLineIdx = index;
   let headerSplit = firstSplit;
@@ -2951,12 +3010,16 @@ function extractHeadingVersion(heading) {
   return plainMatch ? (plainMatch[1] ?? plainMatch[2]) : null;
 }
 
-function countGfmTableCells(line) {
+function countGfmTableCells(line, { allowPipeFreeSingleCell = false } = {}) {
   const trimmed = line.trim();
-  if (!trimmed.includes('|')) return 0;
+  if (!trimmed.includes('|')) {
+    return allowPipeFreeSingleCell && trimmed !== '' ? 1 : 0;
+  }
   let inner = trimmed;
   if (inner.startsWith('|')) inner = inner.slice(1);
-  if (inner.endsWith('|') && !inner.endsWith('\\|')) inner = inner.slice(0, -1);
+  if (inner.endsWith('|') && !/(?:^|[^\\])(?:\\\\)*\\\|$/.test(inner)) {
+    inner = inner.slice(0, -1);
+  }
   let cells = 1;
   for (let i = 0; i < inner.length; i += 1) {
     if (inner[i] === '\\' && i + 1 < inner.length) {
@@ -2969,18 +3032,19 @@ function countGfmTableCells(line) {
 }
 
 function isGfmTableStart(headerLine, delimiterLine) {
-  if (!headerLine || !delimiterLine) return false;
+  if (!headerLine || !delimiterLine || headerLine.trim() === '') return false;
   if (/^(?: {4,}|\t)/.test(headerLine) || /^(?: {4,}|\t)/.test(delimiterLine)) {
     return false;
   }
+  if (!delimiterLine.includes('|')) return false;
   if (
     !/^ {0,3}\|?[ \t]*:?-{1,}:?[ \t]*(?:\|[ \t]*:?-{1,}:?[ \t]*)*\|?[ \t]*$/.test(delimiterLine)
   ) {
     return false;
   }
-  const headerCells = countGfmTableCells(headerLine);
   const delimCells = countGfmTableCells(delimiterLine);
-  return headerCells > 0 && headerCells === delimCells;
+  const headerCells = countGfmTableCells(headerLine, { allowPipeFreeSingleCell: true });
+  return delimCells > 0 && headerCells === delimCells;
 }
 
 function findMultilineHtmlTagEnd(lines, index, startCol, { isHtmlBlock = false } = {}) {
@@ -3917,6 +3981,7 @@ export function releaseNotesMatchesNexusTag(markdown, tag) {
   const pendingSetext = [];
   let inLazyContainerParagraph = false;
   let gfmTablePhase = 0; // 0 = none, 1 = next line is delimiter row, 2 = body rows
+  let gfmTableColumns = 0;
   let detailsDepth = 0;
   const detailsSkip = { untilLine: -1, untilCol: 0, codeSpanTicks: 0, inHtmlComment: false };
   let canStartDef = true;
@@ -4082,7 +4147,7 @@ export function releaseNotesMatchesNexusTag(markdown, tag) {
     }
     if (gfmTablePhase === 2) {
       if (prevDetailsDepth === 0 && detailsDepth === 0) {
-        events.push({ type: 'table-row', text: raw });
+        events.push({ type: 'table-row', text: raw, columns: gfmTableColumns });
       }
       canStartDef = false;
       continue;
@@ -4101,6 +4166,7 @@ export function releaseNotesMatchesNexusTag(markdown, tag) {
     ) {
       pendingSetext.length = 0;
       gfmTablePhase = 1;
+      gfmTableColumns = countGfmTableCells(lines[i + 1]);
       canStartDef = false;
       continue;
     }
@@ -4128,7 +4194,8 @@ export function releaseNotesMatchesNexusTag(markdown, tag) {
       continue;
     }
     if (!inSupportedCombination || ev.type !== 'table-row') continue;
-    const cells = parseGfmTableCells(ev.text);
+    if (ev.columns < 2) continue;
+    const cells = parseGfmTableCells(ev.text).slice(0, ev.columns);
     if (cells.length < 2) continue;
     const componentCell = extractRenderedInlineText(cells[0], definedLabels);
     if (!/^Ferrum Nexus$/i.test(componentCell)) continue;

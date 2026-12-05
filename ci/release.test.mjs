@@ -3272,3 +3272,85 @@ test('rewriteRelativeLinks pins link definitions on the opening line of a footno
   assert.equal(releaseNotesMatchesNexusTag(makeTable('_v1.2.3_'), 'v1.2.3'), true);
   assert.equal(releaseNotesMatchesNexusTag(makeTable('`v1.2.3`'), 'v1.2.3'), true);
 });
+
+test('extractChangelogSection ignores ref-like lines directly above a GFM table and releaseNotesMatchesNexusTag ignores extra discarded columns in 1-column tables', () => {
+  const root = mkdtempSync(join(tmpdir(), 'nexus-release-table-ref-col-'));
+  mkdirSync(join(root, 'docs'), { recursive: true });
+  writeFileSync(join(root, 'README.md'), '# README\n');
+  writeFileSync(join(root, 'docs', 'getting-started.md'), '# Getting Started\n');
+
+  // 1. A ref-like line directly above a GFM table (with no blank line) is prose in cmark-gfm;
+  //    the later real definition must win and be exported with commit-pinned links.
+  writeFileSync(
+    join(root, 'CHANGELOG.md'),
+    [
+      '## [1.2.3] - 2026-12-05',
+      '',
+      'See [guide].',
+      '',
+      '[guide]: README.md',
+      '| Component | Status |',
+      '| --- | --- |',
+      '| Nexus | Ready |',
+      '',
+      '## [1.2.2] - 2026-11-01',
+      '',
+      '[guide]: docs/getting-started.md',
+    ].join('\n'),
+  );
+  const resolved = resolveReleaseNotes({
+    root,
+    tag: 'v1.2.3',
+    repo: 'ferrum-edge/ferrum-nexus',
+    ref: 'abc123',
+  });
+  assert.equal(resolved.source, 'CHANGELOG.md');
+  assert.ok(resolved.body.includes('[guide]: README.md\n| Component | Status |'));
+  assert.ok(
+    resolved.body.includes(
+      '[guide]: https://github.com/ferrum-edge/ferrum-nexus/blob/abc123/docs/getting-started.md',
+    ),
+  );
+
+  // Also verify 1-column table header `[guide]: README.md\n| --- |` is NOT treated as a ref def.
+  writeFileSync(
+    join(root, 'CHANGELOG.md'),
+    [
+      '## [1.2.3] - 2026-12-05',
+      '',
+      'See [guide].',
+      '',
+      '[guide]: README.md',
+      '| --- |',
+      '',
+      '## [1.2.2] - 2026-11-01',
+      '',
+      '[guide]: docs/getting-started.md',
+    ].join('\n'),
+  );
+  const oneColResolved = resolveReleaseNotes({
+    root,
+    tag: 'v1.2.3',
+    repo: 'ferrum-edge/ferrum-nexus',
+    ref: 'abc123',
+  });
+  assert.equal(oneColResolved.source, 'CHANGELOG.md');
+  assert.ok(
+    oneColResolved.body.includes(
+      '[guide]: https://github.com/ferrum-edge/ferrum-nexus/blob/abc123/docs/getting-started.md',
+    ),
+  );
+
+  // 2. A 1-column Supported combination table discards extra cells per GFM spec and must not authorize v1.1.0.
+  const oneColumnTableNotes = [
+    '# Ferrum Nexus v1.0.0',
+    '',
+    '## Supported combination',
+    '',
+    '| Component |',
+    '| --- |',
+    '| Ferrum Nexus | v1.1.0 |',
+  ].join('\n');
+  assert.equal(releaseNotesMatchesNexusTag(oneColumnTableNotes, 'v1.1.0'), false);
+  assert.equal(releaseNotesMatchesNexusTag(oneColumnTableNotes, 'v1.0.0'), true);
+});
