@@ -372,7 +372,8 @@ test('extractChangelogSection preserves inline-code labels, paragraph continuati
     '-->',
     '',
     '```markdown',
-    '## [9.9.9] - fake heading inside code block',
+    '> ```',
+    '## [9.9.9] - fake heading inside code block after quoted backticks',
     '# Fake H1 inside code block',
     '```',
     '',
@@ -577,6 +578,20 @@ test('releaseNotesMatchesNexusTag checks Nexus table row or anchored first H1 ti
     releaseNotesMatchesNexusTag('# Release Notes\n\nPairs with Ferrum Edge `v2.0.0`.\n', 'v2.0.0'),
     false,
   );
+  // A nested example inside a Markdown list must not override the document's release version.
+  const nestedExampleNotes = [
+    '# Ferrum Nexus v1.2.2 release notes',
+    '',
+    '- Example snippet:',
+    '',
+    '  ## Supported combination',
+    '',
+    '  | Component | Version | Pinned as |',
+    '  | --- | --- | --- |',
+    '  | Ferrum Nexus | `v1.2.3` | Example |',
+  ].join('\n');
+  assert.equal(releaseNotesMatchesNexusTag(nestedExampleNotes, 'v1.2.3'), false);
+  assert.equal(releaseNotesMatchesNexusTag(nestedExampleNotes, 'v1.2.2'), true);
 });
 
 test('rewriteRelativeLinks skips indented code and escaped brackets, handles titles with parens, emoji, and multiline links', (t) => {
@@ -594,7 +609,7 @@ test('rewriteRelativeLinks skips indented code and escaped brackets, handles tit
     'See [Security](SECURITY.md), [Upgrading](docs/operations.md#upgrading), [Dir](docs), [Root](.),',
     '[Encoded](docs/Getting%20Started.md), [Emoji](docs/🚀.md), [Escaped](docs/Guide\\(v2\\).md),',
     '[Plan](docs/Plan\\(draft.md), [Titled](docs/operations.md "Ops (beta"),',
-    '[![badge](docs/badge.png)](README.md), [Frag](docs/operations.md#sec\\(1\\)),',
+    '[![badge](docs/badge.png)](README.md), ![Catalog](docs/screenshots/catalog.png), ![Shot][shot], \\![EscBang](docs/operations.md), [Frag](docs/operations.md#sec\\(1\\)),',
     '\\[literal](README.md), [External](https://example.com/a), [Anchor](#top), `foo ``` [example](README.md)`, and `[inline](SECURITY.md)`.',
     '',
     '    <!-- comment in indented code must not suppress later link rewriting',
@@ -621,6 +636,13 @@ test('rewriteRelativeLinks skips indented code and escaped brackets, handles tit
     '',
     '        [nested-indented-code](README.md)',
     '',
+    '- [list-def]: docs/operations.md#list-def',
+    '',
+    '> See [quoted-wrap](',
+    '> docs/operations.md#wrapped',
+    '> "Wrapped"',
+    '> ) in a quote.',
+    '',
     '> ~~~markdown',
     '> [quoted-fence](README.md)',
     '> ~~~',
@@ -629,6 +651,7 @@ test('rewriteRelativeLinks skips indented code and escaped brackets, handles tit
     '[fenced](docs/operations.md)',
     '```',
     '',
+    '[shot]: docs/screenshots/catalog.png',
     '[ops]: docs/operations.md#mysql',
     '[release\\]guide]: docs/operations.md',
     '[multi]:',
@@ -680,7 +703,27 @@ test('rewriteRelativeLinks skips indented code and escaped brackets, handles tit
   );
   assert.match(
     rewritten,
-    /\[!\[badge\]\(https:\/\/github\.com\/ferrum-edge\/ferrum-nexus\/blob\/abc123\/docs\/badge\.png\)\]\(https:\/\/github\.com\/ferrum-edge\/ferrum-nexus\/blob\/abc123\/README\.md\)/,
+    /\[!\[badge\]\(https:\/\/github\.com\/ferrum-edge\/ferrum-nexus\/raw\/abc123\/docs\/badge\.png\)\]\(https:\/\/github\.com\/ferrum-edge\/ferrum-nexus\/blob\/abc123\/README\.md\)/,
+  );
+  assert.match(
+    rewritten,
+    /!\[Catalog\]\(https:\/\/github\.com\/ferrum-edge\/ferrum-nexus\/raw\/abc123\/docs\/screenshots\/catalog\.png\)/,
+  );
+  assert.match(
+    rewritten,
+    /\\!\[EscBang\]\(https:\/\/github\.com\/ferrum-edge\/ferrum-nexus\/blob\/abc123\/docs\/operations\.md\)/,
+  );
+  assert.match(
+    rewritten,
+    /\[shot\]: https:\/\/github\.com\/ferrum-edge\/ferrum-nexus\/raw\/abc123\/docs\/screenshots\/catalog\.png/,
+  );
+  assert.match(
+    rewritten,
+    /- \[list-def\]: https:\/\/github\.com\/ferrum-edge\/ferrum-nexus\/blob\/abc123\/docs\/operations\.md#list-def/,
+  );
+  assert.match(
+    rewritten,
+    /> See \[quoted-wrap\]\(\n> https:\/\/github\.com\/ferrum-edge\/ferrum-nexus\/blob\/abc123\/docs\/operations\.md#wrapped\n> "Wrapped"\n> \) in a quote\./,
   );
   assert.match(
     rewritten,

@@ -296,12 +296,18 @@ jobs:
             if [ "$PRERELEASE" = true ]; then
               return 0
             fi
-            local attempt stable_tags highest_tag current_latest latest_after highest_after reconcile_err
+            local attempt stable_tags tag_prerelease candidate_tags highest_tag current_latest latest_after highest_after reconcile_err
             reconcile_err="$RUNNER_TEMP/release-reconcile-latest.err"
             for attempt in 1 2 3 4 5; do
               stable_tags=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
                 --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name')
-              highest_tag=$(printf '%s\n%s\n' "$stable_tags" "$TAG" | node ci/release.mjs highest-stable)
+              tag_prerelease=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --jq '.prerelease' 2>/dev/null || echo true)
+              if [ "$tag_prerelease" = false ]; then
+                candidate_tags=$(printf '%s\n%s\n' "$stable_tags" "$TAG")
+              else
+                candidate_tags="$stable_tags"
+              fi
+              highest_tag=$(printf '%s\n' "$candidate_tags" | node ci/release.mjs highest-stable)
               if [ -z "$highest_tag" ]; then
                 return 0
               fi
@@ -320,11 +326,16 @@ jobs:
               echo "Reconciling GitHub Latest release to highest stable tag $highest_tag (attempt $attempt)."
               gh release edit "$highest_tag" --repo "$GITHUB_REPOSITORY" --latest >/dev/null
 
-              # Re-verify after writing so a concurrent newer publish that landed
-              # between our initial read and edit is promoted immediately.
+              # Re-verify after writing so any concurrent publish is reflected.
               stable_tags=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
                 --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name')
-              highest_after=$(printf '%s\n%s\n' "$stable_tags" "$TAG" | node ci/release.mjs highest-stable)
+              tag_prerelease=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --jq '.prerelease' 2>/dev/null || echo true)
+              if [ "$tag_prerelease" = false ]; then
+                candidate_tags=$(printf '%s\n%s\n' "$stable_tags" "$TAG")
+              else
+                candidate_tags="$stable_tags"
+              fi
+              highest_after=$(printf '%s\n' "$candidate_tags" | node ci/release.mjs highest-stable)
               if latest_after=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq '.tag_name' 2>"$reconcile_err"); then
                 if [ "$latest_after" = "$highest_after" ]; then
                   return 0
