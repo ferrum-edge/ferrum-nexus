@@ -2178,4 +2178,36 @@ test('resolveReleaseNotes decodes full HTML5 entities in destinations and folds 
     resolved.body,
     /\[SS\]: https:\/\/github\.com\/ferrum-edge\/ferrum-nexus\/blob\/abc123\/docs\/operations\.md/,
   );
+
+  // Unicode default case folding keeps dotless `ı` distinct from `i`, and
+  // decoded backslashes (`&#92;`) in query strings are percent-encoded so they
+  // cannot escape the closing `)` of an inline link.
+  writeFileSync(join(root, 'README.md'), '# README\n');
+  writeFileSync(
+    join(root, 'CHANGELOG.md'),
+    [
+      '## [1.2.3] - 2026-12-05',
+      '',
+      'See [README][i] and [Path](README.md?path=C:&#92;).',
+      '',
+      '[ı]: docs/operations.md',
+      '[i]: README.md',
+    ].join('\n'),
+  );
+  const distinctAndBackslash = resolveReleaseNotes({
+    root,
+    tag: 'v1.2.3',
+    repo: 'ferrum-edge/ferrum-nexus',
+    ref: 'abc123',
+  });
+  assert.equal(distinctAndBackslash.source, 'CHANGELOG.md');
+  assert.match(
+    distinctAndBackslash.body,
+    /\[Path\]\(https:\/\/github\.com\/ferrum-edge\/ferrum-nexus\/blob\/abc123\/README\.md\?path=C:%5C\)/,
+  );
+  assert.match(
+    distinctAndBackslash.body,
+    /\[i\]: https:\/\/github\.com\/ferrum-edge\/ferrum-nexus\/blob\/abc123\/README\.md/,
+  );
+  assert.doesNotMatch(distinctAndBackslash.body, /\[ı\]:/);
 });

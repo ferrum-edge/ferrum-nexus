@@ -25,7 +25,7 @@ import {
 import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, parse, posix, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { HTML5_NAMED_ENTITIES } from './html5-entities.mjs';
+import { HTML5_NAMED_ENTITIES, unicodeCaseFold } from './html5-entities.mjs';
 
 // SemVer 2.0.0 §9 with lowercase prerelease identifiers (so tags remain unique
 // under GitHub Actions' case-insensitive concurrency groups). Numeric
@@ -42,9 +42,9 @@ function escapeRegExp(value) {
 }
 
 function normalizeLabel(label) {
-  // CommonMark §4.7 specifies full Unicode case folding (e.g. `Straße` <-> `STRASSE`,
-  // `ẞ` <-> `SS`, Greek final sigma `ς` <-> `σ`).
-  return label.trim().replace(/\s+/g, ' ').toLowerCase().toUpperCase().toLowerCase();
+  // CommonMark §4.7 specifies Unicode default case folding (CaseFolding.txt C+F):
+  // folds `Straße`/`ẞ` <-> `SS` while keeping distinct characters like `ı` vs `i` separate.
+  return unicodeCaseFold(label.trim().replace(/\s+/g, ' '));
 }
 
 function trimAsciiHorizontal(line) {
@@ -3301,12 +3301,13 @@ function encodePathSegmentPreservingPercent(segment) {
 
 function encodeInlineUnsafeQueryOrHash(value) {
   // Percent-encode `(` / `)` (breaks inline destinations), whitespace, `<` / `>`
-  // (breaks angle-bracketed destinations), and `|` (splits GFM table cells when
-  // rewritten from escaped `\|` inside table links), and escape `&` before
-  // HTML character-reference syntax (`&amp;`, `&copy;`, `&#58;`) so CommonMark
-  // does not double-decode literal query/hash text.
+  // (breaks angle-bracketed destinations), `|` (splits GFM table cells when
+  // rewritten from escaped `\|` inside table links), and `\` (so trailing
+  // decoded backslashes like `&#92;` cannot escape the closing `)` or `>`),
+  // then escape `&` before HTML character-reference syntax (`&amp;`, `&copy;`,
+  // `&#58;`) so CommonMark does not double-decode literal query/hash text.
   return value
-    .replace(/[()<>|\s]/g, (ch) => {
+    .replace(/[()<>|\\\s]/g, (ch) => {
       if (ch === '(') return '%28';
       if (ch === ')') return '%29';
       return encodeURIComponent(ch);
