@@ -2603,6 +2603,7 @@ function collectReferenceUsage(lines) {
   let gfmTablePhase = 0;
   let tableBqDepth = 0;
   let tableBaseIndent = 0;
+  let tableColumns = 0;
   const state = createMarkdownState();
   let canStartDef = true;
 
@@ -2654,7 +2655,7 @@ function collectReferenceUsage(lines) {
               ? stripContainerForTableCheck(lines[i], tableBqDepth, tableBaseIndent)
               : null;
           if (strippedRow !== null) {
-            for (const cell of splitGfmTableRowSegments(strippedRow)) {
+            for (const cell of parseGfmTableCells(strippedRow).slice(0, tableColumns)) {
               if (cell.trim() !== '') chunks.push(cell);
             }
             state.comment.codeSpanTicks = 0;
@@ -2681,7 +2682,8 @@ function collectReferenceUsage(lines) {
           const delimCandidate = stripContainerForTableCheck(lines[i + 1], rowBq, rowBase);
           if (delimCandidate !== null && isGfmTableStart(headerCandidate, delimCandidate)) {
             flushCurrent();
-            for (const cell of splitGfmTableRowSegments(headerCandidate)) {
+            tableColumns = countGfmTableCells(delimCandidate);
+            for (const cell of parseGfmTableCells(headerCandidate).slice(0, tableColumns)) {
               if (cell.trim() !== '') chunks.push(cell);
             }
             gfmTablePhase = 1;
@@ -2751,7 +2753,7 @@ function collectReferenceUsage(lines) {
           ? stripContainerForTableCheck(lines[i], tableBqDepth, tableBaseIndent)
           : null;
       if (strippedRow !== null) {
-        for (const cell of splitGfmTableRowSegments(strippedRow)) {
+        for (const cell of parseGfmTableCells(strippedRow).slice(0, tableColumns)) {
           if (cell.trim() !== '') chunks.push(cell);
         }
         state.comment.codeSpanTicks = 0;
@@ -2776,7 +2778,8 @@ function collectReferenceUsage(lines) {
       const delimCandidate = stripContainerForTableCheck(lines[i + 1], rowBq, rowBase);
       if (delimCandidate !== null && isGfmTableStart(headerCandidate, delimCandidate)) {
         flushCurrent();
-        for (const cell of splitGfmTableRowSegments(headerCandidate)) {
+        tableColumns = countGfmTableCells(delimCandidate);
+        for (const cell of parseGfmTableCells(headerCandidate).slice(0, tableColumns)) {
           if (cell.trim() !== '') chunks.push(cell);
         }
         gfmTablePhase = 1;
@@ -4646,11 +4649,15 @@ function rewriteHtmlBlockText(blockText, ctx, { blockquoteDepth = 0 } = {}) {
   return out;
 }
 
-function normalizeLabelWithBlockquoteContinuation(rawLabel, allowBlockquoteContinuation) {
+function normalizeLabelWithContext(
+  rawLabel,
+  { allowBlockquoteContinuation = false, inGfmTableCell = false } = {},
+) {
   if (!rawLabel) return '';
-  const cleaned = allowBlockquoteContinuation
-    ? rawLabel.replace(/\n(?:[ \t]*>)+/g, '\n')
-    : rawLabel;
+  let cleaned = allowBlockquoteContinuation ? rawLabel.replace(/\n(?:[ \t]*>)+/g, '\n') : rawLabel;
+  if (inGfmTableCell) {
+    cleaned = cleaned.replace(/\\\|/g, '|');
+  }
   return normalizeLabel(cleaned);
 }
 
@@ -4664,7 +4671,7 @@ function normalizeLabelWithBlockquoteContinuation(rawLabel, allowBlockquoteConti
 function containsMarkdownLink(
   text,
   definedLabels,
-  { allowBlockquoteContinuation = false, blockquoteDepth = 0 } = {},
+  { allowBlockquoteContinuation = false, blockquoteDepth = 0, inGfmTableCell = false } = {},
 ) {
   let i = 0;
   while (i < text.length) {
@@ -4728,6 +4735,7 @@ function containsMarkdownLink(
               containsMarkdownLink(inner, definedLabels, {
                 allowBlockquoteContinuation,
                 blockquoteDepth,
+                inGfmTableCell,
               })
             ) {
               return true;
@@ -4750,10 +4758,10 @@ function containsMarkdownLink(
                 (!hasUnescapedNestedBracket && !FOOTNOTE_LABEL_PATTERN.test(inner)))
             ) {
               const rawLabel = labelText.length > 0 ? labelText : inner;
-              const norm = normalizeLabelWithBlockquoteContinuation(
-                rawLabel,
+              const norm = normalizeLabelWithContext(rawLabel, {
                 allowBlockquoteContinuation,
-              );
+                inGfmTableCell,
+              });
               if (norm && definedLabels && definedLabels.has(norm)) {
                 if (!isImg) return true;
                 if (
@@ -4762,6 +4770,7 @@ function containsMarkdownLink(
                   containsMarkdownLink(inner, definedLabels, {
                     allowBlockquoteContinuation,
                     blockquoteDepth,
+                    inGfmTableCell,
                   })
                 ) {
                   return true;
@@ -4780,7 +4789,10 @@ function containsMarkdownLink(
           inner &&
           definedLabels &&
           definedLabels.has(
-            normalizeLabelWithBlockquoteContinuation(inner, allowBlockquoteContinuation),
+            normalizeLabelWithContext(inner, {
+              allowBlockquoteContinuation,
+              inGfmTableCell,
+            }),
           )
         ) {
           if (!isImg) return true;
@@ -4797,7 +4809,7 @@ function containsMarkdownLink(
 function rewriteInlineLinksInText(
   text,
   ctx,
-  { allowBlockquoteContinuation = false, blockquoteDepth = 0 } = {},
+  { allowBlockquoteContinuation = false, blockquoteDepth = 0, inGfmTableCell = false } = {},
 ) {
   let out = '';
   let i = 0;
@@ -4878,11 +4890,13 @@ function rewriteInlineLinksInText(
             !containsMarkdownLink(rawInner, ctx.definedLabels, {
               allowBlockquoteContinuation,
               blockquoteDepth,
+              inGfmTableCell,
             })
           ) {
             const innerLabel = rewriteInlineLinksInText(rawInner, ctx, {
               allowBlockquoteContinuation,
               blockquoteDepth,
+              inGfmTableCell,
             });
             const rawTarget = text.slice(tail.targetStart, tail.targetEnd);
             const rewritten = rewriteRelativeTarget(rawTarget, { ...ctx, isImage });
@@ -4943,12 +4957,13 @@ export function rewriteRelativeLinks(
   let gfmTablePhase = 0;
   let tableBqDepth = 0;
   let tableBaseIndent = 0;
+  let tableColumns = 0;
   const state = createMarkdownState();
   let canStartDef = true;
 
   function rewriteGfmTableRow(rawLine) {
     return splitGfmTableRowSegments(rawLine)
-      .map((cell) => rewriteInlineLinksInText(cell, ctx))
+      .map((cell) => rewriteInlineLinksInText(cell, ctx, { inGfmTableCell: true }))
       .join('|');
   }
 

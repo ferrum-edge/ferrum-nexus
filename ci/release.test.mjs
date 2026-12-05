@@ -3354,3 +3354,45 @@ test('extractChangelogSection ignores ref-like lines directly above a GFM table 
   assert.equal(releaseNotesMatchesNexusTag(oneColumnTableNotes, 'v1.1.0'), false);
   assert.equal(releaseNotesMatchesNexusTag(oneColumnTableNotes, 'v1.0.0'), true);
 });
+
+test('extractChangelogSection preserves reference definitions whose labels contain escaped pipes inside GFM table cells', () => {
+  const root = mkdtempSync(join(tmpdir(), 'nexus-release-table-escaped-pipe-ref-'));
+  mkdirSync(join(root, 'docs'), { recursive: true });
+  writeFileSync(join(root, 'docs', 'getting-started.md'), '# Getting Started\n');
+  writeFileSync(join(root, 'README.md'), '# README\n');
+
+  writeFileSync(
+    join(root, 'CHANGELOG.md'),
+    [
+      '## [1.2.3]',
+      '',
+      '| Step |',
+      '| ---- |',
+      '| [Install][ops\\|install] | [Ignored][discarded-col] |',
+      '| [See [Install][ops\\|install]](README.md) |',
+      '',
+      '## [1.2.2]',
+      '',
+      'Older release.',
+      '',
+      '[ops|install]: docs/getting-started.md',
+      '[discarded-col]: README.md',
+    ].join('\n'),
+  );
+
+  const resolved = resolveReleaseNotes({
+    root,
+    tag: 'v1.2.3',
+    repo: 'ferrum-edge/ferrum-nexus',
+    ref: 'abc123',
+  });
+  assert.equal(resolved.source, 'CHANGELOG.md');
+  assert.ok(
+    resolved.body.includes(
+      '[ops|install]: https://github.com/ferrum-edge/ferrum-nexus/blob/abc123/docs/getting-started.md',
+    ),
+  );
+  assert.ok(!resolved.body.includes('[discarded-col]:'));
+  // Outer destination of nested table ref link must remain literal rather than becoming an autolinked URL.
+  assert.ok(resolved.body.includes('| [See [Install][ops\\|install]](README.md) |'));
+});
