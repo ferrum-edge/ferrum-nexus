@@ -16,9 +16,11 @@ import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
+  boundReleaseNotesBody,
   compareReleaseTags,
   extractChangelogSection,
   extractWorkspaceVersion,
+  GITHUB_RELEASE_BODY_MAX_CHARS,
   highestStableTag,
   parseCliArgs,
   parseReleaseTag,
@@ -1071,6 +1073,7 @@ test('resolveReleaseNotes falls back from CHANGELOG.md to matching docs/release-
   assert.deepEqual(resolveReleaseNotes({ root, tag: 'v1.2.3' }), {
     source: 'generate-notes',
     body: null,
+    truncated: false,
   });
 
   writeFileSync(
@@ -1080,6 +1083,7 @@ test('resolveReleaseNotes falls back from CHANGELOG.md to matching docs/release-
   assert.deepEqual(resolveReleaseNotes({ root, tag: 'v1.2.3' }), {
     source: 'generate-notes',
     body: null,
+    truncated: false,
   });
 
   // A 4-space-indented code example on the first line must keep its indentation and not match as H1.
@@ -1090,6 +1094,7 @@ test('resolveReleaseNotes falls back from CHANGELOG.md to matching docs/release-
   assert.deepEqual(resolveReleaseNotes({ root, tag: 'v1.2.3' }), {
     source: 'generate-notes',
     body: null,
+    truncated: false,
   });
   assert.equal(resolveReleaseNotes({ root, tag: 'v1.2.2' }).source, 'docs/release-notes.md');
 
@@ -1107,6 +1112,7 @@ test('resolveReleaseNotes falls back from CHANGELOG.md to matching docs/release-
     {
       source: 'docs/release-notes.md',
       body: '# Ferrum Nexus v1.2.3 — release notes\n\nSee [Ops](https://github.com/ferrum-edge/ferrum-nexus/blob/deadbeef/docs/operations.md) and [Install](https://github.com/ferrum-edge/ferrum-nexus/blob/deadbeef/docs/release-notes.md#install).',
+      truncated: false,
     },
   );
 
@@ -1124,6 +1130,7 @@ test('resolveReleaseNotes falls back from CHANGELOG.md to matching docs/release-
     {
       source: 'CHANGELOG.md',
       body: '### Added\n\n- See [SECURITY.md](https://github.com/ferrum-edge/ferrum-nexus/blob/deadbeef/SECURITY.md), [Added](https://github.com/ferrum-edge/ferrum-nexus/blob/deadbeef/CHANGELOG.md#added), and [migration instructions](https://github.com/ferrum-edge/ferrum-nexus/blob/deadbeef/CHANGELOG.md#migration).',
+      truncated: false,
     },
   );
 });
@@ -1201,7 +1208,7 @@ test('CLI verify-tag and notes validate current repository without blocking futu
   const notesOut = readFileSync(notesGhOut, 'utf8');
   assert.match(
     notesOut,
-    /^source=(CHANGELOG\.md|docs\/release-notes\.md|generate-notes)\nhas-notes=(true|false)\n$/,
+    /^source=(CHANGELOG\.md|docs\/release-notes\.md|generate-notes)\nhas-notes=(true|false)\ntruncated=(true|false)\n$/,
   );
   if (notesOut.includes('has-notes=true')) {
     assert.ok(readFileSync(notesFile, 'utf8').trim().length > 0);
@@ -1389,7 +1396,7 @@ test('CLI enforces per-subcommand flags, rejects aliased/symlink-parent/dangling
     );
     assert.equal(
       readFileSync(join(outDir, 'notes', 'out.md'), 'utf8'),
-      'source=generate-notes\nhas-notes=false\n',
+      'source=generate-notes\nhas-notes=false\ntruncated=false\n',
     );
   }
 
@@ -1413,7 +1420,10 @@ test('CLI enforces per-subcommand flags, rejects aliased/symlink-parent/dangling
     ],
     { encoding: 'utf8' },
   );
-  assert.equal(readFileSync(ghOut1, 'utf8'), 'source=generate-notes\nhas-notes=false\n');
+  assert.equal(
+    readFileSync(ghOut1, 'utf8'),
+    'source=generate-notes\nhas-notes=false\ntruncated=false\n',
+  );
   assert.equal(existsSync(notesFile), false);
 
   // Fallback: docs/release-notes.md
@@ -1439,7 +1449,10 @@ test('CLI enforces per-subcommand flags, rejects aliased/symlink-parent/dangling
     ],
     { encoding: 'utf8' },
   );
-  assert.equal(readFileSync(ghOut2, 'utf8'), 'source=docs/release-notes.md\nhas-notes=true\n');
+  assert.equal(
+    readFileSync(ghOut2, 'utf8'),
+    'source=docs/release-notes.md\nhas-notes=true\ntruncated=false\n',
+  );
   assert.equal(
     readFileSync(notesFile, 'utf8'),
     '# Ferrum Nexus v2.0.0 — release notes\n\nNotes.\n',
@@ -1464,7 +1477,10 @@ test('CLI enforces per-subcommand flags, rejects aliased/symlink-parent/dangling
     ],
     { encoding: 'utf8' },
   );
-  assert.equal(readFileSync(ghOut3, 'utf8'), 'source=CHANGELOG.md\nhas-notes=true\n');
+  assert.equal(
+    readFileSync(ghOut3, 'utf8'),
+    'source=CHANGELOG.md\nhas-notes=true\ntruncated=false\n',
+  );
   assert.equal(readFileSync(notesFile, 'utf8'), 'Changelog body.\n');
 });
 
@@ -4193,4 +4209,170 @@ test('extractChangelogSection and rewriteRelativeLinks expand tabs against origi
     ),
   );
   assert.ok(!exported.body.includes('\t[ext-guide]:'));
+});
+
+test('resolveReleaseNotes and CLI bound oversized release notes to GitHub 125,000-char limit with a commit-pinned link', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'nexus-release-limit-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root, 'docs'), { recursive: true });
+  writeFileSync(join(root, 'docs', 'operations.md'), '# Operations\n');
+
+  // 1. A ~46k-char changelog section full of relative links expands past 150,000 chars after rewriting.
+  const entryLine = '- See [ops](docs/operations.md) for details.';
+  const entries = Array.from({ length: 1600 }, () => entryLine);
+  const changelog = ['## [2.0.0]', '', ...entries].join('\n');
+  assert.ok(changelog.length < GITHUB_RELEASE_BODY_MAX_CHARS);
+  writeFileSync(join(root, 'CHANGELOG.md'), changelog);
+
+  const resolved = resolveReleaseNotes({
+    root,
+    tag: 'v2.0.0',
+    repo: 'ferrum-edge/ferrum-nexus',
+    ref: 'deadbeef1234567890',
+  });
+  assert.equal(resolved.source, 'CHANGELOG.md');
+  assert.equal(resolved.truncated, true);
+  assert.ok(resolved.body.length <= GITHUB_RELEASE_BODY_MAX_CHARS);
+  assert.ok(
+    resolved.body.includes(
+      '[CHANGELOG.md](https://github.com/ferrum-edge/ferrum-nexus/blob/deadbeef1234567890/CHANGELOG.md)',
+    ),
+  );
+
+  // 2. CLI writes output file strictly <= 125,000 chars and sets truncated=true in GITHUB_OUTPUT.
+  const outFile = join(root, 'release-notes.md');
+  const ghOutFile = join(root, 'github-output.txt');
+  execFileSync(
+    process.execPath,
+    [
+      CLI_PATH,
+      'notes',
+      '--root',
+      root,
+      '--tag',
+      'v2.0.0',
+      '--repo',
+      'ferrum-edge/ferrum-nexus',
+      '--ref',
+      'deadbeef1234567890',
+      '--output',
+      outFile,
+      '--github-output',
+      ghOutFile,
+    ],
+    { encoding: 'utf8' },
+  );
+  const writtenBody = readFileSync(outFile, 'utf8');
+  assert.ok(writtenBody.length <= GITHUB_RELEASE_BODY_MAX_CHARS);
+  const ghOut = readFileSync(ghOutFile, 'utf8');
+  assert.match(ghOut, /^truncated=true$/m);
+
+  // 3. Clean block closing for oversized fence/pre blocks and surrogate-safe single-line slicing.
+  const fenced = ['```text', ...Array.from({ length: 40 }, () => 'x'.repeat(20)), '```'].join('\n');
+  const boundedFence = boundReleaseNotesBody(fenced, {
+    source: 'CHANGELOG.md',
+    repo: 'ferrum-edge/ferrum-nexus',
+    ref: 'abc123',
+    maxChars: 320,
+  });
+  assert.equal(boundedFence.truncated, true);
+  assert.ok(boundedFence.body.length <= 320);
+  assert.ok(boundedFence.body.includes('\n```\n\n---'));
+
+  const preBlock = ['<pre>', ...Array.from({ length: 40 }, () => 'y'.repeat(20)), '</pre>'].join(
+    '\n',
+  );
+  const boundedPre = boundReleaseNotesBody(preBlock, {
+    source: 'CHANGELOG.md',
+    repo: 'ferrum-edge/ferrum-nexus',
+    ref: 'abc123',
+    maxChars: 320,
+  });
+  assert.equal(boundedPre.truncated, true);
+  assert.ok(boundedPre.body.length <= 320);
+  assert.ok(boundedPre.body.includes('\n</pre>\n\n---'));
+
+  const emojiLine = '🚀'.repeat(200);
+  const boundedEmoji = boundReleaseNotesBody(emojiLine, {
+    source: 'CHANGELOG.md',
+    repo: 'ferrum-edge/ferrum-nexus',
+    ref: 'abc123',
+    maxChars: 241,
+  });
+  assert.equal(boundedEmoji.truncated, true);
+  assert.ok(boundedEmoji.body.length <= 241);
+  // Ensure no lone UTF-16 high/low surrogate was produced by slicing.
+  assert.equal(boundedEmoji.body.isWellFormed(), true);
+});
+
+test('extractChangelogSection preserves lazy continuation lines and their links in container-nested footnotes', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'nexus-release-fn-lazy-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root, 'docs'), { recursive: true });
+  writeFileSync(join(root, 'docs', 'operations.md'), '# Operations\n');
+  writeFileSync(join(root, 'docs', 'getting-started.md'), '# Getting Started\n');
+
+  // 1. Footnote under a list item, inline list-marker footnote, and blockquote footnote outside
+  // the selected section preserve lazy continuation lines and resolve their link definitions.
+  writeFileSync(
+    join(root, 'CHANGELOG.md'),
+    [
+      '[manual]: docs/operations.md',
+      '[guide]: docs/getting-started.md',
+      '',
+      '## [1.1.0]',
+      '',
+      '- Migration notes',
+      '',
+      '  [^upgrade]: Run the migration script first.',
+      'Read [manual].',
+      '2. Verify [guide] afterwards.',
+      '- Sibling bullet must NOT be pulled into [^upgrade].',
+      '',
+      '- [^inline-fn]: Inline list footnote.',
+      '  Read [manual].',
+      'Also review [guide].',
+      '',
+      '1. Ordered item',
+      '',
+      '   [^ordered-fn]: Ordered footnote line.',
+      '2. Sibling ordered item must NOT be pulled into [^ordered-fn].',
+      '',
+      '> [^bq-fn]: Blockquote footnote.',
+      'Read [manual].',
+      '',
+      '## [1.2.0]',
+      '',
+      'See [^upgrade], [^inline-fn], [^ordered-fn], and [^bq-fn].',
+    ].join('\n'),
+  );
+
+  const resolved = resolveReleaseNotes({
+    root,
+    tag: 'v1.2.0',
+    repo: 'ferrum-edge/ferrum-nexus',
+    ref: 'abc123',
+  });
+  assert.equal(resolved.source, 'CHANGELOG.md');
+  assert.ok(resolved.body.includes('[^upgrade]: Run the migration script first.\nRead [manual].'));
+  assert.ok(resolved.body.includes('2. Verify [guide] afterwards.'));
+  assert.ok(!resolved.body.includes('Sibling bullet must NOT be pulled'));
+  assert.ok(
+    resolved.body.includes(
+      '[^inline-fn]: Inline list footnote.\nRead [manual].\nAlso review [guide].',
+    ),
+  );
+  assert.ok(resolved.body.includes('[^ordered-fn]: Ordered footnote line.'));
+  assert.ok(!resolved.body.includes('Sibling ordered item must NOT be pulled'));
+  assert.ok(resolved.body.includes('[^bq-fn]: Blockquote footnote.\nRead [manual].'));
+  assert.ok(
+    resolved.body.includes(
+      '[manual]: https://github.com/ferrum-edge/ferrum-nexus/blob/abc123/docs/operations.md',
+    ),
+  );
+  assert.ok(
+    resolved.body.includes(
+      '[guide]: https://github.com/ferrum-edge/ferrum-nexus/blob/abc123/docs/getting-started.md',
+    ),
+  );
 });

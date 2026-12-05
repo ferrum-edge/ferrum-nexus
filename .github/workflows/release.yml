@@ -261,6 +261,7 @@ jobs:
           COMMIT_SHA: ${{ needs.verify.outputs.commit }}
           NOTES_SOURCE: ${{ steps.notes.outputs.source }}
           HAS_NOTES: ${{ steps.notes.outputs.has-notes }}
+          NOTES_TRUNCATED: ${{ steps.notes.outputs.truncated }}
         run: |
           set -euo pipefail
           title="Ferrum Nexus $TAG"
@@ -594,6 +595,11 @@ jobs:
             echo "Created GitHub Release: $release_url"
             printf 'Published GitHub Release for `%s` (notes: `%s`): %s\n' \
               "$TAG" "$NOTES_SOURCE" "$release_url" >> "$GITHUB_STEP_SUMMARY"
+            if [ "$NOTES_TRUNCATED" = true ]; then
+              truncation_warning="Release notes from \`$NOTES_SOURCE\` exceeded GitHub's 125,000-character body limit and were truncated with a link to the full file at commit \`$COMMIT_SHA\`."
+              echo "::warning::$truncation_warning"
+              printf '\n> [!WARNING]\n> %s\n' "$truncation_warning" >> "$GITHUB_STEP_SUMMARY"
+            fi
             if [ -n "$draft_warning" ]; then
               printf '\n> [!WARNING]\n> %s\n' "$draft_warning" >> "$GITHUB_STEP_SUMMARY"
             fi
