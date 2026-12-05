@@ -133,6 +133,7 @@ describe('parseSenderAddress', () => {
       'portal@acme.example (Acme Portal)',
       '"smtp sender"@acme.example',
       '"service\\ desk"@acme.example',
+      'Desk <"service\\ desk"@acme.example>',
       'Portal <no-reply@exämple.de>',
       'Portal <pörtal@exämple.de>',
       'portal@[192.0.2.1]',
@@ -149,8 +150,7 @@ describe('parseSenderAddress', () => {
           .toString()
           .replace(/\r?\n[ \t]+/g, ' ')
           .match(/^From: (.*)\r?$/m)?.[1] ?? '';
-      const local = parsed.envelope.slice(0, parsed.envelope.lastIndexOf('@'));
-      assert.ok(header.includes(`${local}@`), `${value} -> ${header}`);
+      assert.equal(parseSenderAddress(header)?.envelope, parsed.envelope, `${value} -> ${header}`);
     }
   });
 
@@ -158,6 +158,7 @@ describe('parseSenderAddress', () => {
     const parsed = parseSenderAddress('"service\\ desk"@acme.example');
     assert.ok(parsed);
     assert.equal(sameEnvelopeSender('"service desk"@ACME.example', parsed), true);
+    assert.equal(sameEnvelopeSender('"service\\ desk"@acme.example', parsed), true);
     assert.equal(sameEnvelopeSender('"service  desk"@acme.example', parsed), false);
     assert.equal(sameEnvelopeSender('"service desk"@acme.example/x', parsed), false);
     assert.equal(sameEnvelopeSender('other@acme.example', parsed), false);

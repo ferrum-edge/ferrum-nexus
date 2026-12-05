@@ -241,14 +241,18 @@ export function reversePathProblem(address: string): string | null {
 
 /**
  * Whether the envelope sender Nodemailer rendered is the mailbox that was
- * validated: the same local part, and the same domain once both are in plain
+ * validated: the same local part once quoted-pairs are resolved (Nodemailer
+ * keeps `"service\ desk"` beside a display name and writes `"service desk"`
+ * without one, the same mailbox), and the same domain once both are in plain
  * DNS form (Nodemailer may keep a UTF-8 domain beside a UTF-8 local part).
  */
 export function sameEnvelopeSender(rendered: string, expected: SenderAddress): boolean {
   const at = rendered.lastIndexOf('@');
   const expectedAt = expected.envelope.lastIndexOf('@');
   if (at <= 0 || expectedAt <= 0) return false;
-  if (rendered.slice(0, at) !== expected.envelope.slice(0, expectedAt)) return false;
+  if (canonicalLocalPart(rendered.slice(0, at)) !== expected.envelope.slice(0, expectedAt)) {
+    return false;
+  }
   const domain = asciiDomain(rendered.slice(at + 1));
   return domain !== null && domain === expected.envelope.slice(expectedAt + 1);
 }
