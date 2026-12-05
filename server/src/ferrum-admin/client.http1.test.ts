@@ -61,7 +61,11 @@ describe('admin transport after the Undici 8 migration', () => {
       res.writeHead(200, { 'content-type': 'application/json' });
       res.end(JSON.stringify({ status: 'ok', ready: true, mode: 'database' }));
     });
-    await new Promise<void>((resolve) => server.listen(0, 'localhost', resolve));
+    // Bind IPv4 loopback explicitly. Binding `localhost` lands on whichever address the resolver
+    // lists first (`::1` on Debian-based images), while the client's own lookup of `localhost` can
+    // return only `127.0.0.1` there, so the dial is refused (#788). The URL keeps the `localhost`
+    // host name because the fixture certificate names it (CN only, no IP SAN).
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
     const address = server.address();
     assert.ok(address && typeof address !== 'string');
     const config: EdgeConfig = {
