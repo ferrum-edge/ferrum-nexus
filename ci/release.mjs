@@ -1827,6 +1827,26 @@ function classifyMarkdownLine(lines, index, state) {
   }
 
   if (rest.trim() === '') {
+    // In cmark-gfm, a blank line inside a blockquote closes any open footnote
+    // definition inside that blockquote (`delim === null`), so subsequent
+    // 4-space-indented quote lines render as indented code rather than footnote body.
+    if (nestedBqInsideList) {
+      while (
+        state.nestedBqListDelims.length > 0 &&
+        state.nestedBqListDelims[state.nestedBqListDelims.length - 1] === null
+      ) {
+        state.nestedBqListStack.pop();
+        state.nestedBqListDelims.pop();
+      }
+    } else if (bqDepth > 0) {
+      while (
+        state.listDelims.length > 0 &&
+        state.listDelims[state.listDelims.length - 1] === null
+      ) {
+        state.listStack.pop();
+        state.listDelims.pop();
+      }
+    }
     state.comment.codeSpanTicks = 0;
     state.canStartBlock = true;
     return {
@@ -1985,21 +2005,19 @@ function classifyMarkdownLine(lines, index, state) {
           state.nestedBqListStack.length > 0
             ? state.nestedBqListStack[state.nestedBqListStack.length - 1]
             : 0;
+        state.nestedBqListStack.push(footnoteEnclosingIndent + 4);
+        state.nestedBqListDelims.push(null);
       } else if (!matchedListMarker) {
         footnoteListFrames = buildFrames(state.listStack, state.listDelims);
         footnoteEnclosingIndent = baseIndent;
-        if (effectiveBqDepth === 0) {
-          state.listStack.push(baseIndent + 4);
-          state.listDelims.push(null);
-        }
+        state.listStack.push(baseIndent + 4);
+        state.listDelims.push(null);
       } else {
         footnoteListFrames = buildFrames(state.listStack, state.listDelims);
         footnoteEnclosingIndent =
           state.listStack.length > 0 ? state.listStack[state.listStack.length - 1] : 0;
-        if (effectiveBqDepth === 0) {
-          state.listStack.push(footnoteEnclosingIndent + 4);
-          state.listDelims.push(null);
-        }
+        state.listStack.push(footnoteEnclosingIndent + 4);
+        state.listDelims.push(null);
       }
     }
   }
@@ -6553,23 +6571,30 @@ export function boundReleaseNotesBody(
       : '';
   }
 
-  let prefixBudget = budget;
   let bestPrefix = '';
   let bestPreserved = '';
-  for (let attempt = 0; attempt < 16 && prefixBudget > 0; attempt += 1) {
-    const candidate = buildCandidatePrefix(prefixBudget);
-    const preserved = buildPreservedDefinitionsSuffix(candidate);
-    if (candidate.length + preserved.length <= budget) {
-      bestPrefix = candidate;
-      bestPreserved = preserved;
-      break;
+  const initialCandidate = buildCandidatePrefix(budget);
+  const initialPreserved = buildPreservedDefinitionsSuffix(initialCandidate);
+  if (initialCandidate.length + initialPreserved.length <= budget) {
+    bestPrefix = initialCandidate;
+    bestPreserved = initialPreserved;
+  } else {
+    // Binary search for the largest prefix whose retained content plus any
+    // required link/footnote definitions fits within `budget`.
+    let lo = 1;
+    let hi = Math.max(0, Math.min(budget - 1, initialCandidate.length - 1));
+    while (lo <= hi) {
+      const mid = Math.floor((lo + hi) / 2);
+      const candidate = buildCandidatePrefix(mid);
+      const preserved = buildPreservedDefinitionsSuffix(candidate);
+      if (candidate.length + preserved.length <= budget) {
+        bestPrefix = candidate;
+        bestPreserved = preserved;
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
+      }
     }
-    const nextBudget = budget - preserved.length;
-    if (nextBudget <= 0 || nextBudget >= prefixBudget) {
-      prefixBudget = Math.max(0, Math.min(prefixBudget - 1, candidate.length - 1));
-      continue;
-    }
-    prefixBudget = nextBudget;
   }
 
   if (bestPrefix === '') {

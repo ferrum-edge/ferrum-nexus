@@ -4775,6 +4775,77 @@ test('resolveReleaseNotes and CLI bound oversized release notes to GitHub 125,00
       '- <a\n  href="https://github.com/ferrum-edge/ferrum-nexus/blob/abc123/README.md">Install</a>',
     ),
   );
+
+  // 17. Oversized changelog with many reference-style bullets retains the opening summary and
+  // the maximal prefix whose referenced definitions still fit within GitHub's 125,000-char cap.
+  const manyRefCount = 1600;
+  const manyRefChangelog = [
+    '# Changelog',
+    '',
+    '## [2.0.0]',
+    '',
+    'Start with a backup.',
+    '',
+    ...Array.from(
+      { length: manyRefCount },
+      (_, idx) => `- New dependency constraint for the gateway [upgrade guidance][case-${idx}].`,
+    ),
+    '',
+    ...Array.from(
+      { length: manyRefCount },
+      (_, idx) => `[case-${idx}]: docs/getting-started.md#changing-the-versions-${idx}`,
+    ),
+  ].join('\n');
+  writeFileSync(join(root, 'CHANGELOG.md'), manyRefChangelog);
+  const manyRefResolved = resolveReleaseNotes({
+    root,
+    tag: 'v2.0.0',
+    repo: 'ferrum-edge/ferrum-nexus',
+    ref: 'abc123',
+  });
+  assert.equal(manyRefResolved.source, 'CHANGELOG.md');
+  assert.equal(manyRefResolved.truncated, true);
+  assert.ok(manyRefResolved.body.length <= GITHUB_RELEASE_BODY_MAX_CHARS);
+  assert.ok(manyRefResolved.body.length > 50_000);
+  assert.ok(manyRefResolved.body.includes('Start with a backup.'));
+  assert.ok(manyRefResolved.body.includes('[upgrade guidance][case-0]'));
+  assert.ok(
+    manyRefResolved.body.includes(
+      '[case-0]: https://github.com/ferrum-edge/ferrum-nexus/blob/abc123/docs/getting-started.md#changing-the-versions-0',
+    ),
+  );
+
+  // 18. A quoted empty footnote (`> [^auth]:`) followed immediately (without a blank line) by a
+  // 4-space-indented body rewrites repository-relative links, while a blank quote line still
+  // closes the footnote so a subsequent 4-space line stays indented code.
+  writeFileSync(
+    join(root, 'CHANGELOG.md'),
+    [
+      '## [2.0.0]',
+      '',
+      'See [^auth] and [^closed].',
+      '',
+      '> [^auth]:',
+      '>     [upgrade guide](docs/getting-started.md)',
+      '',
+      '> [^closed]:',
+      '>',
+      '>     [code-only](docs/getting-started.md)',
+    ].join('\n'),
+  );
+  const quotedEmptyFn = resolveReleaseNotes({
+    root,
+    tag: 'v2.0.0',
+    repo: 'ferrum-edge/ferrum-nexus',
+    ref: 'abc123',
+  });
+  assert.equal(quotedEmptyFn.source, 'CHANGELOG.md');
+  assert.ok(
+    quotedEmptyFn.body.includes(
+      '>     [upgrade guide](https://github.com/ferrum-edge/ferrum-nexus/blob/abc123/docs/getting-started.md)',
+    ),
+  );
+  assert.ok(quotedEmptyFn.body.includes('>     [code-only](docs/getting-started.md)'));
 });
 
 test('extractChangelogSection preserves lazy continuation lines and their links in container-nested footnotes', (t) => {
