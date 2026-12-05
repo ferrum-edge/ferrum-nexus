@@ -1425,3 +1425,164 @@ test('CLI enforces per-subcommand flags, rejects aliased/symlink-parent/dangling
   assert.equal(readFileSync(ghOut3, 'utf8'), 'source=CHANGELOG.md\nhas-notes=true\n');
   assert.equal(readFileSync(notesFile, 'utf8'), 'Changelog body.\n');
 });
+
+test('extractChangelogSection preserves out-of-section and transitive footnotes without leaking unused ones', () => {
+  const root = mkdtempSync(join(tmpdir(), 'nexus-release-footnotes-'));
+  mkdirSync(join(root, 'docs'), { recursive: true });
+  writeFileSync(join(root, 'docs', 'operations.md'), '# Operations\n');
+  writeFileSync(join(root, 'compose.yml'), 'services: {}\n');
+  writeFileSync(
+    join(root, 'CHANGELOG.md'),
+    [
+      '## [1.2.3] - 2026-12-05',
+      '',
+      '- Back up before upgrading.[^Backup]',
+      '- See [ops][^extra] and dual notes.[^a][^b]',
+      '',
+      '## [1.2.2] - 2026-11-01',
+      '',
+      '- Minor bug fix.',
+      '',
+      '[^backup]: Run `pg_dump` before upgrading.',
+      '',
+      '    Verify the dump per [operations][ops-doc] and note[^nested].',
+      '',
+      '[^nested]: Tested with [compose](compose.yml).',
+      '',
+      '[^extra]: Extra note.',
+      '',
+      '[^a]: First adjacent note.',
+      '[^b]: Second adjacent note.',
+      '',
+      '[^unused]: Should not appear in 1.2.3 or 1.2.2.',
+      '',
+      '[ops]: docs/operations.md',
+      '[ops-doc]: docs/operations.md',
+    ].join('\n'),
+  );
+
+  const notes123 = resolveReleaseNotes({
+    root,
+    tag: 'v1.2.3',
+    repo: 'ferrum-edge/ferrum-nexus',
+    ref: 'deadbeef',
+  });
+  assert.equal(notes123.source, 'CHANGELOG.md');
+  assert.match(notes123.body, /\[\^backup\]: Run `pg_dump` before upgrading\./);
+  assert.match(
+    notes123.body,
+    /\[\^nested\]: Tested with \[compose\]\(https:\/\/github\.com\/ferrum-edge\/ferrum-nexus\/blob\/deadbeef\/compose\.yml\)\./,
+  );
+  assert.match(notes123.body, /\[\^extra\]: Extra note\./);
+  assert.match(notes123.body, /\[\^a\]: First adjacent note\./);
+  assert.match(notes123.body, /\[\^b\]: Second adjacent note\./);
+  assert.match(
+    notes123.body,
+    /\[ops\]: https:\/\/github\.com\/ferrum-edge\/ferrum-nexus\/blob\/deadbeef\/docs\/operations\.md/,
+  );
+  assert.match(
+    notes123.body,
+    /\[ops-doc\]: https:\/\/github\.com\/ferrum-edge\/ferrum-nexus\/blob\/deadbeef\/docs\/operations\.md/,
+  );
+  assert.doesNotMatch(notes123.body, /\[\^unused\]/);
+
+  // Extracting 1.2.2 must not leak footnotes placed at the bottom of the file for 1.2.3.
+  const notes122 = resolveReleaseNotes({
+    root,
+    tag: 'v1.2.2',
+    repo: 'ferrum-edge/ferrum-nexus',
+    ref: 'deadbeef',
+  });
+  assert.equal(notes122.source, 'CHANGELOG.md');
+  assert.equal(notes122.body, '- Minor bug fix.');
+});
+
+test('extractChangelogSection matches full and collapsed reference-linked version headings', () => {
+  const fullRefChangelog = [
+    '## [1.2.3][v123] - 2026-12-05',
+    '',
+    '- Reference-linked heading body.',
+    '',
+    '## [1.2.2][] - 2026-11-01',
+    '',
+    '- Collapsed-reference heading body.',
+    '',
+    '[1.2.1][v121] - 2026-10-01',
+    '--------------------------',
+    '',
+    '- Setext reference-linked heading body.',
+    '',
+    '## [1.2.0][v120]extra',
+    '',
+    '- Malformed suffix should not match.',
+    '',
+    '[v123]: https://github.com/ferrum-edge/ferrum-nexus/releases/tag/v1.2.3',
+    '[1.2.2]: https://github.com/ferrum-edge/ferrum-nexus/releases/tag/v1.2.2',
+    '[v121]: https://github.com/ferrum-edge/ferrum-nexus/releases/tag/v1.2.1',
+  ].join('\n');
+
+  assert.equal(
+    extractChangelogSection(fullRefChangelog, '1.2.3'),
+    '- Reference-linked heading body.',
+  );
+  assert.equal(
+    extractChangelogSection(fullRefChangelog, '1.2.2'),
+    '- Collapsed-reference heading body.',
+  );
+  assert.equal(
+    extractChangelogSection(fullRefChangelog, '1.2.1'),
+    '- Setext reference-linked heading body.',
+  );
+  assert.equal(extractChangelogSection(fullRefChangelog, '1.2.0'), null);
+});
+
+test('rewriteRelativeLinks resolves query-only links against the commit-pinned source file', () => {
+  const root = mkdtempSync(join(tmpdir(), 'nexus-release-query-'));
+  mkdirSync(join(root, 'docs'), { recursive: true });
+  writeFileSync(
+    join(root, 'CHANGELOG.md'),
+    [
+      '## [1.2.3] - 2026-12-05',
+      '',
+      '- [View this line](?plain=1#L12)',
+      '- [Plain view](?plain=1)',
+      '- [Ref query][qlink]',
+      '',
+      '[qlink]: <?plain=1&tab=code#L42>',
+    ].join('\n'),
+  );
+
+  const changelogNotes = resolveReleaseNotes({
+    root,
+    tag: 'v1.2.3',
+    repo: 'ferrum-edge/ferrum-nexus',
+    ref: 'abc1234',
+  });
+  assert.equal(changelogNotes.source, 'CHANGELOG.md');
+  assert.equal(
+    changelogNotes.body,
+    [
+      '- [View this line](https://github.com/ferrum-edge/ferrum-nexus/blob/abc1234/CHANGELOG.md?plain=1#L12)',
+      '- [Plain view](https://github.com/ferrum-edge/ferrum-nexus/blob/abc1234/CHANGELOG.md?plain=1)',
+      '- [Ref query][qlink]',
+      '',
+      '[qlink]: <https://github.com/ferrum-edge/ferrum-nexus/blob/abc1234/CHANGELOG.md?plain=1&tab=code#L42>',
+    ].join('\n'),
+  );
+
+  writeFileSync(
+    join(root, 'docs', 'release-notes.md'),
+    '# Ferrum Nexus v1.2.4 — release notes\n\nSee [line 3](?plain=1#L3).\n',
+  );
+  const fallbackNotes = resolveReleaseNotes({
+    root,
+    tag: 'v1.2.4',
+    repo: 'ferrum-edge/ferrum-nexus',
+    ref: 'abc1234',
+  });
+  assert.equal(fallbackNotes.source, 'docs/release-notes.md');
+  assert.equal(
+    fallbackNotes.body,
+    '# Ferrum Nexus v1.2.4 — release notes\n\nSee [line 3](https://github.com/ferrum-edge/ferrum-nexus/blob/abc1234/docs/release-notes.md?plain=1#L3).',
+  );
+});

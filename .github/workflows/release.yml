@@ -324,15 +324,16 @@ jobs:
             if current_latest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq '.tag_name' 2>"$latest_err"); then
               is_latest_flag=$(node ci/release.mjs is-latest --tag "$TAG" --current-latest "$current_latest")
               if [ "$is_latest_flag" = true ]; then
-                # Use GitHub's atomic server-side SemVer/date evaluator (`legacy`)
-                # so a concurrent out-of-band newer release cannot be demoted and
-                # no post-create API call is needed after publishing.
-                make_latest=legacy
+                # Publish jobs are serialized by the `release-publish` concurrency
+                # group and `ci/release.mjs is-latest` enforces strict SemVer
+                # ordering, so pass `make_latest=true` explicitly (avoiding
+                # GitHub's `legacy` tag-date-first ordering).
+                make_latest=true
               else
                 make_latest=false
               fi
             elif grep -q 'HTTP 404' "$latest_err"; then
-              make_latest=legacy
+              make_latest=true
             else
               cat "$latest_err" >&2
               exit 1

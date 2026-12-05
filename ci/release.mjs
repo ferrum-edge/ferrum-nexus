@@ -926,12 +926,15 @@ function paragraphHasClosingCodeSpan(lines, currentIndex, ticks, blockquoteDepth
   return false;
 }
 
+const FOOTNOTE_DEF_START_PATTERN = /^ {0,3}\[\^([^\s[\]]+)\]:(.*)$/;
+const FOOTNOTE_LABEL_PATTERN = /^\^([^\s[\]]+)$/;
+
+function isThematicBreak(line) {
+  return /^ {0,3}(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$/.test(line);
+}
+
 function isBlockBoundaryLine(line) {
-  return (
-    line.trim() === '' ||
-    /^ {0,3}#{1,6}(?:[ \t]|$)/.test(line) ||
-    /^ {0,3}(?:[-*_][ \t]*){3,}$/.test(line)
-  );
+  return line.trim() === '' || /^ {0,3}#{1,6}(?:[ \t]|$)/.test(line) || isThematicBreak(line);
 }
 
 function createMarkdownState() {
@@ -1252,12 +1255,14 @@ function classifyMarkdownLine(lines, index, state) {
 
   // GFM footnote definitions (`[^id]: ...`) allow 4-space-indented continuation
   // paragraphs without turning them into indented code blocks.
+  let isFootnoteDefStart = false;
   if (
     !nestedBqInsideList &&
     !matchedListMarker &&
     relIndent <= 3 &&
-    /^ {0,3}\[\^[^\s\]]+\]:/.test(content)
+    FOOTNOTE_DEF_START_PATTERN.test(content)
   ) {
+    isFootnoteDefStart = true;
     state.listStack.push(baseIndent + 4);
   }
 
@@ -1348,6 +1353,7 @@ function classifyMarkdownLine(lines, index, state) {
     blockquoteDepth: effectiveBqDepth,
     containerBaseIndent: nestedBqInsideList ? nestedBqPreIndent : baseIndent,
     matchedListMarker,
+    isFootnoteDefStart,
     isBlockBoundary: blockBoundary,
     listContentIndent: containerIndent,
     lineContent: matchedListMarker ? content : null,
@@ -1659,7 +1665,7 @@ function isUnescapedBangBefore(text, bracketIdx) {
   return backslashes % 2 === 0;
 }
 
-function collectReferencedLabelsInChunk(text, referenced, usage = null) {
+function collectReferencedLabelsInChunk(text, referenced, usage = null, footnotes = null) {
   let i = 0;
   while (i < text.length) {
     const ch = text[i];
@@ -1681,24 +1687,37 @@ function collectReferencedLabelsInChunk(text, referenced, usage = null) {
         const inner = text.slice(i + 1, close);
         const next = text[close + 1];
         if (next === '(') {
-          i = close + 1;
-          continue;
+          const tail = parseInlineLinkTail(text, close + 1, {
+            allowBlockquoteContinuation: true,
+          });
+          if (tail) {
+            i = tail.closeIdx + 1;
+            continue;
+          }
         }
         if (next === '[') {
           const secondClose = findMatchingBracket(text, close + 1);
           if (secondClose !== -1) {
             const labelText = text.slice(close + 2, secondClose);
-            const rawLabel = labelText.length > 0 ? labelText : inner;
-            if (rawLabel) {
-              const norm = normalizeLabel(rawLabel);
-              referenced.add(norm);
-              if (usage) (isImg ? usage.imageLabels : usage.linkLabels).add(norm);
+            if (
+              !FOOTNOTE_LABEL_PATTERN.test(labelText) &&
+              (labelText.length > 0 || !FOOTNOTE_LABEL_PATTERN.test(inner))
+            ) {
+              const rawLabel = labelText.length > 0 ? labelText : inner;
+              if (rawLabel) {
+                const norm = normalizeLabel(rawLabel);
+                referenced.add(norm);
+                if (usage) (isImg ? usage.imageLabels : usage.linkLabels).add(norm);
+              }
+              i = secondClose + 1;
+              continue;
             }
-            i = secondClose + 1;
-            continue;
           }
         }
-        if (inner && !inner.startsWith('^')) {
+        const fnMatch = FOOTNOTE_LABEL_PATTERN.exec(inner);
+        if (fnMatch) {
+          if (footnotes) footnotes.add(normalizeLabel(fnMatch[1]));
+        } else if (inner) {
           const norm = normalizeLabel(inner);
           referenced.add(norm);
           if (usage) (isImg ? usage.imageLabels : usage.linkLabels).add(norm);
@@ -1770,11 +1789,14 @@ function collectReferenceUsage(lines) {
       canStartDef = true;
       continue;
     }
-    if (info.matchedListMarker && current.length > 0) {
+    if ((info.matchedListMarker || info.isFootnoteDefStart) && current.length > 0) {
       chunks.push(current.join('\n'));
       current = [];
     }
-    current.push(info.visibleText);
+    const lineText = info.isFootnoteDefStart
+      ? info.visibleText.replace(/^([ \t>]*)\[\^[^\s[\]]+\]:/, '$1')
+      : info.visibleText;
+    current.push(lineText);
     canStartDef = state.canStartBlock;
   }
   if (current.length > 0) {
@@ -1782,15 +1804,159 @@ function collectReferenceUsage(lines) {
   }
 
   const referenced = new Set();
+  const footnotes = new Set();
   const usage = { imageLabels: new Set(), linkLabels: new Set() };
   for (const chunk of chunks) {
-    collectReferencedLabelsInChunk(chunk, referenced, usage);
+    collectReferencedLabelsInChunk(chunk, referenced, usage, footnotes);
   }
-  return { referenced, ...usage };
+  return { referenced, footnotes, ...usage };
 }
 
-function collectReferencedLabels(lines) {
-  return collectReferenceUsage(lines).referenced;
+function canInterruptFootnoteParagraph(line, indent) {
+  if (FOOTNOTE_DEF_START_PATTERN.test(line)) return true;
+  if (/^ {0,3}#{1,6}(?:[ \t]|$)/.test(line)) return true;
+  if (/^ {0,3}(=+|-+)[ \t]*$/.test(line)) return true;
+  if (/^ {0,3}(?:`{3,}|~{3,})/.test(line)) return true;
+  if (/^ {0,3}>/.test(line)) return true;
+  if (isThematicBreak(line)) return true;
+  if (matchHtmlBlockStart(line, { allowType7: false })) return true;
+  const trimmed = line.replace(/^[ \t]+/, '');
+  const listMatch = matchListItemMarker(trimmed, indent);
+  if (listMatch && listMatch.remainingRest.trim() !== '') {
+    const ordMatch = /^(\d{1,9})[.)]/.exec(trimmed);
+    if (!ordMatch || Number(ordMatch[1]) === 1) return true;
+  }
+  return false;
+}
+
+/**
+ * Parse a top-level GFM footnote definition (`[^label]: ...`) starting at
+ * `startIndex`, including 4-space-indented continuation blocks (across blank
+ * lines) and lazy continuation lines of an open paragraph.
+ */
+function parseFootnoteDefinition(lines, startIndex) {
+  const match = FOOTNOTE_DEF_START_PATTERN.exec(lines[startIndex]);
+  if (!match) return null;
+
+  const key = normalizeLabel(match[1]);
+  const firstBodyLine = match[2].replace(/^[ \t]+/, '');
+  const fnState = createMarkdownState();
+  const bodyLines = [firstBodyLine];
+  const firstInfo = classifyMarkdownLine(bodyLines, 0, fnState);
+  let canLazyContinue =
+    firstInfo.kind === 'prose' &&
+    !firstInfo.isBlank &&
+    !firstInfo.isBlockBoundary &&
+    !firstInfo.startedInsideComment &&
+    !fnState.comment.inComment;
+
+  let lastIncluded = startIndex;
+  let hadBlank = false;
+  const pendingBlanks = [];
+
+  for (let j = startIndex + 1; j < lines.length; j += 1) {
+    const raw = lines[j];
+    if (raw.trim() === '') {
+      hadBlank = true;
+      canLazyContinue = false;
+      pendingBlanks.push('');
+      continue;
+    }
+
+    const indent = measureLeadingIndent(raw);
+    if (indent >= 4) {
+      for (const blank of pendingBlanks) {
+        bodyLines.push(blank);
+        classifyMarkdownLine(bodyLines, bodyLines.length - 1, fnState);
+      }
+      pendingBlanks.length = 0;
+      const dedented = stripLeadingColumns(raw, 4);
+      bodyLines.push(dedented);
+      const subInfo = classifyMarkdownLine(bodyLines, bodyLines.length - 1, fnState);
+      lastIncluded = j;
+      hadBlank = false;
+      canLazyContinue =
+        subInfo.kind === 'prose' &&
+        !subInfo.isBlank &&
+        !subInfo.isBlockBoundary &&
+        !subInfo.startedInsideComment &&
+        !fnState.comment.inComment;
+      continue;
+    }
+
+    if (
+      hadBlank ||
+      !canLazyContinue ||
+      fnState.fence.inFence ||
+      fnState.htmlBlock ||
+      fnState.comment.inComment
+    ) {
+      break;
+    }
+
+    if (canInterruptFootnoteParagraph(raw, indent)) {
+      break;
+    }
+
+    bodyLines.push(raw);
+    const subInfo = classifyMarkdownLine(bodyLines, bodyLines.length - 1, fnState);
+    lastIncluded = j;
+    canLazyContinue =
+      subInfo.kind === 'prose' &&
+      !subInfo.isBlank &&
+      !subInfo.isBlockBoundary &&
+      !subInfo.startedInsideComment &&
+      !fnState.comment.inComment;
+  }
+
+  return {
+    key,
+    startIndex,
+    endIndex: lastIncluded,
+    lines: lines.slice(startIndex, lastIncluded + 1),
+    bodyLines,
+  };
+}
+
+/**
+ * Extract the version token from a level-2 changelog heading, supporting plain
+ * text (`1.2.3`, `v1.2.3`, `` `v1.2.3` ``), shortcut/collapsed/full reference
+ * links (`[1.2.3]`, `[1.2.3][]`, `[1.2.3][v123]`), and inline links
+ * (`[1.2.3](https://...)`).
+ */
+function extractHeadingVersion(heading) {
+  const trimmed = heading.trim();
+  if (trimmed.startsWith('[')) {
+    const closeIdx = findMatchingBracket(trimmed, 0);
+    if (closeIdx === -1) return null;
+    const inner = trimmed.slice(1, closeIdx).trim();
+    const unquoted = /^`[^`]+`$/.test(inner) ? inner.slice(1, -1).trim() : inner;
+    const versionMatch = /^v?([^\s\]`]+)$/.exec(unquoted);
+    if (!versionMatch) return null;
+
+    let nextIdx = closeIdx + 1;
+    if (trimmed[nextIdx] === '[') {
+      const labelClose = findMatchingBracket(trimmed, nextIdx);
+      if (labelClose === -1) return null;
+      nextIdx = labelClose + 1;
+    } else if (trimmed[nextIdx] === '(') {
+      const tail = parseInlineLinkTail(trimmed, nextIdx);
+      if (tail) {
+        nextIdx = tail.closeIdx + 1;
+      }
+    }
+
+    if (
+      nextIdx === trimmed.length ||
+      /^(?:[ \t(\u2013\u2014:]|-[ \t])/.test(trimmed.slice(nextIdx))
+    ) {
+      return versionMatch[1];
+    }
+    return null;
+  }
+
+  const plainMatch = /^(?:`v?([^\s`]+)`|v?([^\s(`]+))(?=$|[ \t(\u2013\u2014:])/.exec(trimmed);
+  return plainMatch ? (plainMatch[1] ?? plainMatch[2]) : null;
 }
 
 function countGfmTableCells(line) {
@@ -1835,11 +2001,15 @@ function isGfmTableStart(headerLine, delimiterLine) {
 export function extractChangelogSection(markdown, version) {
   const lines = markdown.replace(/\r\n?/g, '\n').split('\n');
 
-  // Pass 1: collect all valid link reference definitions across the file (first wins).
+  // Pass 1: collect all valid link reference definitions and GFM footnote
+  // definitions across the file (first wins).
   const allDefs = new Map();
   const defLineIndices = new Set();
   const keptWinningListDefKeys = new Map();
   const shadowedListDefKeys = new Map();
+  const allFootnotes = new Map();
+  const footnoteDefLineIndices = new Set();
+  const keptWinningContainerFootnoteKeys = new Map();
   {
     const state = createMarkdownState();
     let canStartDef = true;
@@ -1848,6 +2018,64 @@ export function extractChangelogSection(markdown, version) {
       if (info.kind !== 'prose') {
         canStartDef = true;
         continue;
+      }
+      if (info.isFootnoteDefStart) {
+        const isTopLevel = info.blockquoteDepth === 0 && info.containerBaseIndent === 0;
+        if (isTopLevel) {
+          const fn = parseFootnoteDefinition(lines, i);
+          if (fn) {
+            for (let j = i; j <= fn.endIndex; j += 1) {
+              footnoteDefLineIndices.add(j);
+            }
+            const fnWinningLinkKeys = new Set();
+            const fnShadowedLinkKeys = new Set();
+            const fnSubState = createMarkdownState();
+            let fnCanStartDef = true;
+            for (let k = 0; k < fn.bodyLines.length; k += 1) {
+              const subInfo = classifyMarkdownLine(fn.bodyLines, k, fnSubState);
+              if (subInfo.kind !== 'prose') {
+                fnCanStartDef = true;
+                continue;
+              }
+              const subDef = parseReferenceDefinition(fn.bodyLines, k, fnCanStartDef, subInfo);
+              if (subDef) {
+                if (subDef.key && !allDefs.has(subDef.key)) {
+                  allDefs.set(subDef.key, subDef.lines.join('\n'));
+                  fnWinningLinkKeys.add(subDef.key);
+                } else if (subDef.key) {
+                  fnShadowedLinkKeys.add(subDef.key);
+                }
+                k = subDef.endIndex;
+                fnCanStartDef = true;
+                fnSubState.canStartBlock = true;
+                continue;
+              }
+              fnCanStartDef = fnSubState.canStartBlock;
+            }
+            if (!allFootnotes.has(fn.key)) {
+              allFootnotes.set(fn.key, {
+                ...fn,
+                winningLinkKeys: fnWinningLinkKeys,
+                shadowedLinkKeys: fnShadowedLinkKeys,
+              });
+            }
+            i = fn.endIndex;
+            state.listStack.length = 0;
+            state.inIndentedCode = false;
+            state.canStartBlock = true;
+            state.comment.codeSpanTicks = 0;
+            canStartDef = true;
+            continue;
+          }
+        } else {
+          const containerFnMatch = /^[\s>]*\[\^([^\s[\]]+)\]:/.exec(lines[i]);
+          if (containerFnMatch) {
+            const fnKey = normalizeLabel(containerFnMatch[1]);
+            if (!allFootnotes.has(fnKey)) {
+              keptWinningContainerFootnoteKeys.set(i, fnKey);
+            }
+          }
+        }
       }
       const def = parseReferenceDefinition(lines, i, canStartDef, info);
       if (def) {
@@ -1946,8 +2174,7 @@ export function extractChangelogSection(markdown, version) {
         const heading = pendingSetextTexts.join(' ').trim();
         resetPendingSetext();
         if (level === 2) {
-          const match = /^(?:\[v?([^\s\]]+)\]|v?([^\s(]+))(?:\s|$|\()/.exec(heading);
-          const headingVersion = match ? (match[1] ?? match[2]) : null;
+          const headingVersion = extractHeadingVersion(heading);
           if (headingVersion === version) {
             capturing = true;
             continue;
@@ -1970,8 +2197,7 @@ export function extractChangelogSection(markdown, version) {
           if (capturing) break;
           if (level === 2) {
             const heading = (headingMatch[2] ?? '').trim();
-            const match = /^(?:\[v?([^\s\]]+)\]|v?([^\s(]+))(?:\s|$|\()/.exec(heading);
-            const headingVersion = match ? (match[1] ?? match[2]) : null;
+            const headingVersion = extractHeadingVersion(heading);
             if (headingVersion === version) {
               capturing = true;
               skippingHeadingComment = state.comment.inComment;
@@ -1994,7 +2220,12 @@ export function extractChangelogSection(markdown, version) {
       ) {
         resetPendingSetext();
         inGfmTable = true;
-      } else if (info.kind === 'prose' && !inLazyContainerParagraph && !defLineIndices.has(i)) {
+      } else if (
+        info.kind === 'prose' &&
+        !inLazyContainerParagraph &&
+        !defLineIndices.has(i) &&
+        !footnoteDefLineIndices.has(i)
+      ) {
         if (pendingSetextTexts.length === 0) {
           pendingSetextStartIdx = captured.length;
         }
@@ -2013,14 +2244,18 @@ export function extractChangelogSection(markdown, version) {
 
   const keptWinningKeysInSection = new Set();
   const shadowedKeysInSection = new Set();
+  const keptFootnoteKeysInSection = new Set();
   const bodyLines = captured
-    .filter(({ index }) => !defLineIndices.has(index))
+    .filter(({ index }) => !defLineIndices.has(index) && !footnoteDefLineIndices.has(index))
     .map(({ index, line }) => {
       if (keptWinningListDefKeys.has(index)) {
         keptWinningKeysInSection.add(keptWinningListDefKeys.get(index));
       }
       if (shadowedListDefKeys.has(index)) {
         shadowedKeysInSection.add(shadowedListDefKeys.get(index));
+      }
+      if (keptWinningContainerFootnoteKeys.has(index)) {
+        keptFootnoteKeysInSection.add(keptWinningContainerFootnoteKeys.get(index));
       }
       return line;
     });
@@ -2034,7 +2269,39 @@ export function extractChangelogSection(markdown, version) {
   const trimmedBody = bodyLines.slice(start, end);
   if (!hasVisibleMarkdownContent(trimmedBody)) return null;
 
-  const referencedLabels = collectReferencedLabels(trimmedBody);
+  const { referenced: referencedLabels, footnotes: referencedFootnotes } =
+    collectReferenceUsage(trimmedBody);
+
+  // Transitively collect any footnote definitions referenced by the section (or
+  // by other appended footnotes), along with link reference labels they use.
+  const resolvedFootnotes = new Set();
+  const footnoteQueue = [...referencedFootnotes];
+  while (footnoteQueue.length > 0) {
+    const fnKey = footnoteQueue.shift();
+    if (resolvedFootnotes.has(fnKey) || keptFootnoteKeysInSection.has(fnKey)) continue;
+    const fn = allFootnotes.get(fnKey);
+    if (!fn) continue;
+    resolvedFootnotes.add(fnKey);
+    for (const k of fn.winningLinkKeys) keptWinningKeysInSection.add(k);
+    for (const k of fn.shadowedLinkKeys) shadowedKeysInSection.add(k);
+    const fnUsage = collectReferenceUsage(fn.bodyLines);
+    for (const linkKey of fnUsage.referenced) {
+      referencedLabels.add(linkKey);
+    }
+    for (const nestedFnKey of fnUsage.footnotes) {
+      if (!resolvedFootnotes.has(nestedFnKey) && !keptFootnoteKeysInSection.has(nestedFnKey)) {
+        footnoteQueue.push(nestedFnKey);
+      }
+    }
+  }
+
+  const appendedFootnotes = [];
+  for (const [fnKey, fn] of allFootnotes.entries()) {
+    if (resolvedFootnotes.has(fnKey)) {
+      appendedFootnotes.push(fn.lines.join('\n'));
+    }
+  }
+
   const prependedDefs = [];
   const appendedDefs = [];
   for (const [key, defBlock] of allDefs.entries()) {
@@ -2050,6 +2317,7 @@ export function extractChangelogSection(markdown, version) {
   const parts = [];
   if (prependedDefs.length > 0) parts.push(prependedDefs.join('\n'));
   parts.push(trimmedBody.join('\n'));
+  if (appendedFootnotes.length > 0) parts.push(appendedFootnotes.join('\n\n'));
   if (appendedDefs.length > 0) parts.push(appendedDefs.join('\n'));
   return parts.join('\n\n');
 }
@@ -2219,15 +2487,6 @@ function rewriteRelativeTarget(
   }
 
   const baseUrl = serverUrl.replace(/\/+$/, '');
-  if (unwrapped.startsWith('#')) {
-    // GitHub's Release page renderer omits automatic heading IDs, so rewrite
-    // fragment-only links to the commit-pinned source file on GitHub's blob viewer.
-    if (!sourceFile) return rawTarget;
-    const encodedSource = sourceFile.split('/').map(encodePathSegmentPreservingPercent).join('/');
-    const rewritten = `${baseUrl}/${repo}/blob/${encodeURIComponent(ref)}/${encodedSource}${encodeInlineUnsafeQueryOrHash(unwrapped)}`;
-    return isAngleBracketed ? `<${rewritten}>` : rewritten;
-  }
-
   const hashIdx = unwrapped.indexOf('#');
   const withoutHash = hashIdx === -1 ? unwrapped : unwrapped.slice(0, hashIdx);
   const hash = hashIdx === -1 ? '' : encodeInlineUnsafeQueryOrHash(unwrapped.slice(hashIdx));
@@ -2235,7 +2494,16 @@ function rewriteRelativeTarget(
   const pathPart = queryIdx === -1 ? withoutHash : withoutHash.slice(0, queryIdx);
   const query = queryIdx === -1 ? '' : encodeInlineUnsafeQueryOrHash(withoutHash.slice(queryIdx));
 
-  if (!pathPart) return rawTarget;
+  if (!pathPart) {
+    // Fragment-only (`#anchor`) and query-only (`?plain=1#L12`) references resolve
+    // against the commit-pinned source file on GitHub (Release pages omit heading
+    // IDs and live at `/releases/tag/...` rather than the source file's URL).
+    if (!sourceFile) return rawTarget;
+    const kind = isImage ? 'raw' : 'blob';
+    const encodedSource = sourceFile.split('/').map(encodePathSegmentPreservingPercent).join('/');
+    const rewritten = `${baseUrl}/${repo}/${kind}/${encodeURIComponent(ref)}/${encodedSource}${query}${hash}`;
+    return isAngleBracketed ? `<${rewritten}>` : rewritten;
+  }
 
   const normalized = pathPart.startsWith('/')
     ? posix.normalize(pathPart.slice(1))
@@ -2578,7 +2846,7 @@ export function rewriteRelativeLinks(
       continue;
     }
 
-    if (info.matchedListMarker) {
+    if (info.matchedListMarker || info.isFootnoteDefStart) {
       flushProse();
     }
 
