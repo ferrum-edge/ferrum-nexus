@@ -1008,6 +1008,13 @@ it, fails the delivery before any credential or message is sent.
 relay on a trusted local network only. It is environment-only; stored settings
 cannot enable it.
 
+`NEXUS_EMAIL_FROM` and the **From address** setting must each be one mailbox:
+`no-reply@example.com` or `Ferrum Nexus <no-reply@example.com>` (quote a display
+name with a comma: `"Acme, Inc." <no-reply@example.com>`). Startup refuses any
+other `NEXUS_EMAIL_FROM`, the settings API refuses any other From address, and a
+send with an invalid stored value fails instead of going out with no `From:`
+header.
+
 `NEXUS_SMTP_PASSWORD` is only sent with the environment's own host, port, TLS
 mode and username. If stored settings change any of those, they need their own
 stored password; with none (or one the current `NEXUS_SECRET_KEY` cannot

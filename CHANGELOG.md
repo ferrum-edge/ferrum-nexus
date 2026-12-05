@@ -7,6 +7,17 @@ notes remain at their respective git tags.
 
 ## [Unreleased]
 
+### Fixed
+
+- **The email sender must be one valid mailbox** (#789). Admin → Settings →
+  Email accepted any text as the From address. A value with no address in it
+  was sent with no `From:` header and an empty envelope sender, and **Send
+  test email** still reported success. The settings API now refuses a From
+  address that is not exactly one mailbox (`name@example.com` or
+  `Display Name <name@example.com>`) with `400 VALIDATION_FAILED`, startup
+  refuses such a `NEXUS_EMAIL_FROM`, and every send (the test included) fails
+  before contacting the relay when the stored sender is invalid.
+
 ## [1.0.0] - 2026-12-04
 
 `v1.0.0` is the first stable release of Ferrum Nexus, paired with published

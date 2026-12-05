@@ -22,6 +22,8 @@ const CONTENT_TYPE_TEXT_HTML = /Content-Type: text\/html;/;
 const QUOTED_LOCAL_PART_TO_HEADER = /^To: <"user@other\.test"@example\.test>\r?$/m;
 const FIXTURE_MAILBOX_UNAVAILABLE = /fixture mailbox unavailable/;
 const SUBJECT_FERRUM_NEXUS_SMTP = /Subject: Ferrum Nexus SMTP test/;
+const INVALID_SMTP_SENDER = /^Invalid SMTP sender: /;
+const FROM_ADDRESS_RULE = /^smtp\.from_address must be a single email address/;
 
 const USER = 'fixture-user';
 const PASSWORD = 'fixture-password';
@@ -294,6 +296,99 @@ describe('real SMTP transport compatibility', { timeout: 30_000 }, () => {
     assert.deepEqual(relay.messages, []);
     await transport.send(MAIL);
     assert.equal(relay.messages.length, 1);
+  });
+
+  it('refuses a sender with no usable address before any SMTP I/O (#789)', async () => {
+    for (const from of ['no-reply at nexus-audit dot test', 'Audit Portal <not an address']) {
+      const invalid = createSmtpTransport({
+        host: '127.0.0.1',
+        port: relay.port,
+        secure: false,
+        allowPlaintext: true,
+        user: USER,
+        password: PASSWORD,
+        from,
+      });
+      try {
+        await assert.rejects(invalid.send(MAIL), (error: unknown) => {
+          assert.ok(error instanceof Error);
+          assert.equal((error as Error & { code?: string }).code, 'EENVELOPE');
+          assert.match(error.message, INVALID_SMTP_SENDER);
+          assert.equal(isDeliveredUnacknowledged(error), false);
+          return true;
+        });
+      } finally {
+        await invalid.close?.();
+      }
+    }
+    assert.deepEqual(relay.commands, [], 'no connection, no MAIL FROM');
+    assert.deepEqual(relay.messages, []);
+  });
+
+  it('refuses to save a sender with no usable address, and the probe reports a stored one', async () => {
+    const settingsBefore = await harness.store.settings.all();
+    const auditBefore = await harness.auditRows();
+    for (const from_address of [
+      'no-reply at nexus-audit dot test',
+      'Audit Portal <not an address',
+      'one@example.test, two@example.test',
+    ]) {
+      const response = await harness.authed(admin, {
+        method: 'PUT',
+        url: '/api/admin/settings',
+        payload: { smtp: { from_address } },
+      });
+      assert.equal(response.statusCode, 400, response.body);
+      const error = response.json<ApiErrorBody>().error;
+      assert.equal(error.code, 'VALIDATION_FAILED');
+      assert.match(error.message, FROM_ADDRESS_RULE);
+    }
+    assert.deepEqual(await harness.store.settings.all(), settingsBefore);
+    assert.deepEqual(await harness.auditRows(), auditBefore);
+
+    // A value an earlier release stored without checking it: the probe fails
+    // instead of reporting success for a message with no `From:` header.
+    await harness.store.settings.set(
+      'smtp',
+      {
+        host: null,
+        port: null,
+        secure: null,
+        username: null,
+        from_address: 'no-reply at nexus-audit dot test',
+      },
+      false,
+    );
+    try {
+      const probe = await harness.authed(admin, {
+        method: 'POST',
+        url: '/api/admin/settings/smtp-test',
+        payload: { to_email: 'reader@example.test' },
+      });
+      assert.equal(probe.statusCode, 200, probe.body);
+      const result = probe.json<SmtpTestResponse>();
+      assert.equal(result.ok, false);
+      assert.match(result.error ?? '', INVALID_SMTP_SENDER);
+      assert.deepEqual(relay.commands, []);
+
+      // A valid sender saves, and the probe then delivers with that header.
+      const saved = await harness.authed(admin, {
+        method: 'PUT',
+        url: '/api/admin/settings',
+        payload: { smtp: { from_address: '"Portal, Inc." <portal@example.test>' } },
+      });
+      assert.equal(saved.statusCode, 200, saved.body);
+      const delivered = await harness.authed(admin, {
+        method: 'POST',
+        url: '/api/admin/settings/smtp-test',
+        payload: { to_email: 'reader@example.test' },
+      });
+      assert.deepEqual(delivered.json<SmtpTestResponse>(), { ok: true, error: null });
+      assert.ok(relay.commands.includes('MAIL FROM:<portal@example.test>'));
+      assert.match(relay.messages[0]!, /^From: "Portal, Inc." <portal@example\.test>\r?$/m);
+    } finally {
+      await harness.store.settings.delete('smtp');
+    }
   });
 
   it('parses a multiline SMTP rejection and reports it through the admin probe', async () => {

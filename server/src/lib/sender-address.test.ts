@@ -1,0 +1,76 @@
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+
+import nodemailer from 'nodemailer';
+
+import { parseSenderAddress } from './sender-address.js';
+
+describe('parseSenderAddress', () => {
+  for (const [value, name, address] of [
+    ['no-reply@acme.example', '', 'no-reply@acme.example'],
+    ['  no-reply@acme.example  ', '', 'no-reply@acme.example'],
+    ['<no-reply@acme.example>', '', 'no-reply@acme.example'],
+    ['Acme Portal <no-reply@acme.example>', 'Acme Portal', 'no-reply@acme.example'],
+    ['Acme Inc. <no-reply@acme.example>', 'Acme Inc.', 'no-reply@acme.example'],
+    ['"Acme, Inc." <no-reply@acme.example>', 'Acme, Inc.', 'no-reply@acme.example'],
+    ['"Say \\"hi\\"" <no-reply@acme.example>', 'Say "hi"', 'no-reply@acme.example'],
+    ["Portal <o'brien+mail@sub.acme.example>", 'Portal', "o'brien+mail@sub.acme.example"],
+    ['Portal <no-reply@exämple.de>', 'Portal', 'no-reply@exämple.de'],
+    ['nexus@localhost', '', 'nexus@localhost'],
+  ] as const) {
+    it(`accepts ${JSON.stringify(value)}`, () => {
+      assert.deepEqual(parseSenderAddress(value), { name, address });
+    });
+  }
+
+  for (const value of [
+    '',
+    '   ',
+    // The finding's two examples: no address at all, and an unterminated one.
+    'no-reply at nexus-audit dot test',
+    'Audit Portal <not an address',
+    'Audit Portal',
+    'Portal <no-reply@acme.example',
+    'no-reply@acme.example>',
+    'Portal <no reply@acme.example>',
+    'Portal <no-reply@acme.example> trailing',
+    'no-reply@acme.example (Acme)',
+    'a@b@acme.example',
+    'no-reply@',
+    '@acme.example',
+    'a..b@acme.example',
+    '.a@acme.example',
+    'a@-acme.example',
+    'a@acme..example',
+    '"quoted local"@acme.example',
+    'a@[192.0.2.1]',
+    'one@acme.example, two@acme.example',
+    'Acme, Inc. <no-reply@acme.example>',
+    'Senders: one@acme.example;',
+    'no-reply@acme.example\r\nBcc: someone@else.example',
+    'Portal\n<no-reply@acme.example>',
+    `${'a'.repeat(65)}@acme.example`,
+    `a@${'b'.repeat(250)}.example`,
+    `${'n'.repeat(300)} <no-reply@acme.example>`,
+  ]) {
+    it(`refuses ${JSON.stringify(value.slice(0, 60))}`, () => {
+      assert.equal(parseSenderAddress(value), null);
+    });
+  }
+
+  it('accepts only values Nodemailer renders with that From header and envelope sender', async () => {
+    const renderer = nodemailer.createTransport({ streamTransport: true, buffer: true });
+    for (const value of [
+      'no-reply@acme.example',
+      'Acme Portal <no-reply@acme.example>',
+      '"Acme, Inc." <no-reply@acme.example>',
+    ]) {
+      const parsed = parseSenderAddress(value);
+      assert.ok(parsed);
+      const info = await renderer.sendMail({ from: value, to: 'reader@example.test', text: 'x' });
+      assert.equal(info.envelope.from, parsed.address);
+      const message = (info.message as Buffer).toString();
+      assert.match(message, new RegExp(`^From: .*<?${parsed.address}>?\\r?$`, 'm'));
+    }
+  });
+});

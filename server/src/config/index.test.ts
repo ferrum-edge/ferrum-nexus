@@ -228,6 +228,32 @@ describe('loadConfig', () => {
     }
   });
 
+  describe('NEXUS_EMAIL_FROM', () => {
+    it('defaults to a valid sender and keeps a valid one', () => {
+      assert.equal(loadConfig(baseEnv()).smtp.from, 'Ferrum Nexus <no-reply@example.com>');
+      assert.equal(
+        loadConfig(baseEnv({ NEXUS_EMAIL_FROM: ' "Acme, Inc." <no-reply@acme.example> ' })).smtp
+          .from,
+        '"Acme, Inc." <no-reply@acme.example>',
+      );
+    });
+
+    // Nodemailer would send each of these with no `From:` header or a sender
+    // every relay refuses (#789), so startup refuses them.
+    for (const value of [
+      'no-reply at example dot com',
+      'Acme Portal',
+      'Acme Portal <not an address',
+      'Acme <no-reply@acme.example',
+      'one@example.com, two@example.com',
+      'Senders: one@example.com;',
+    ]) {
+      it(`rejects ${value}`, () => {
+        expectConfigError(baseEnv({ NEXUS_EMAIL_FROM: value }), 'NEXUS_EMAIL_FROM');
+      });
+    }
+  });
+
   it('requires NEXUS_SECRET_KEY and FERRUM_ADMIN_JWT_SECRET', () => {
     expectConfigError({ FERRUM_ADMIN_JWT_SECRET: SECRET }, 'NEXUS_SECRET_KEY');
     expectConfigError({ NEXUS_SECRET_KEY: SECRET }, 'FERRUM_ADMIN_JWT_SECRET');

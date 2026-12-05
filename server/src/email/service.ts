@@ -39,6 +39,7 @@ import type { NexusConfig } from '../config/index.js';
 import { OUTBOX_PRIORITY, type EmailOutboxRecord, type NexusStore } from '../db/store.js';
 import type { NexusCrypto } from '../lib/crypto.js';
 import { memoizeByRevision } from '../lib/revision-memo.js';
+import { parseSenderAddress, SENDER_ADDRESS_RULE } from '../lib/sender-address.js';
 import { readBoundToSetting } from '../lib/setting-generation.js';
 import { isBearerTemplate, sealedEnqueueInput } from './sealed-outbox.js';
 import {
@@ -324,6 +325,19 @@ export function createSmtpTransport(
     const work = (async (): Promise<void> => {
       checkDeadline();
       assertSingleMailboxRecipient(mail.to);
+      // A sender Nodemailer cannot parse an address out of is dropped from the
+      // message: no `From:` header, empty envelope sender, and the relay may
+      // still accept it (#789). Config and the settings route refuse such a
+      // value; this also covers one stored before they did.
+      const sender = parseSenderAddress(settings.from);
+      if (sender === null) {
+        throw Object.assign(
+          new Error(`Invalid SMTP sender: the From address ${SENDER_ADDRESS_RULE}`),
+          {
+            code: 'EENVELOPE',
+          },
+        );
+      }
       const compiled = await renderer.sendMail({
         from: settings.from,
         to: mail.to,
@@ -344,6 +358,13 @@ export function createSmtpTransport(
       const envelopeDomain = envelopeAddress.slice(envelopeAddress.lastIndexOf('@') + 1);
       if (envelopeTo.length !== 1 || WHITESPACE_OR_ANGLE_BRACKET.test(envelopeDomain)) {
         throw Object.assign(new Error('Invalid SMTP recipient: expected exactly one mailbox'), {
+          code: 'EENVELOPE',
+        });
+      }
+      // And it must have kept the sender: never put an empty MAIL FROM on the wire.
+      const envelopeFrom: unknown = compiled.envelope.from;
+      if (typeof envelopeFrom !== 'string' || !envelopeFrom.includes('@')) {
+        throw Object.assign(new Error('Invalid SMTP sender: the rendered message has no sender'), {
           code: 'EENVELOPE',
         });
       }
