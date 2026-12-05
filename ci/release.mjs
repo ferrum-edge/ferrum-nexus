@@ -5365,6 +5365,26 @@ function rewriteHtmlTagAttributes(tag, ctx, { blockquoteDepth = 0 } = {}) {
       }
     }
   }
+  if (tag.includes('\n') && !out.includes('\n')) {
+    // Preserve the multiline tag boundary so rewriting a split attribute value
+    // never collapses an inline HTML tag into a standalone single-line tag that
+    // starts a CommonMark §4.6 Type 7 HTML block and swallows following Markdown.
+    let contPrefix = '';
+    if (blockquoteDepth > 0) {
+      const afterNl = tag.slice(tag.indexOf('\n') + 1);
+      let p = 0;
+      let matchedDepth = 0;
+      while (matchedDepth < blockquoteDepth) {
+        const m = /^[ \t]*>[ \t]?/.exec(afterNl.slice(p));
+        if (!m) break;
+        p += m[0].length;
+        matchedDepth += 1;
+      }
+      contPrefix =
+        matchedDepth === blockquoteDepth ? afterNl.slice(0, p) : '> '.repeat(blockquoteDepth);
+    }
+    out = out.replace(/^(<[A-Za-z][A-Za-z0-9-]*)[ \t]+/, `$1\n${contPrefix}`);
+  }
   return out;
 }
 

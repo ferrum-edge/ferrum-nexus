@@ -3207,12 +3207,12 @@ test('releaseNotesMatchesNexusTag ignores compatibility tables inside <details>,
   });
   assert.ok(
     rewritten.includes(
-      '> <a href="https://github.com/ferrum-edge/ferrum-nexus/blob/abc123/README.md">Install the release</a>',
+      '> <a\n> href="https://github.com/ferrum-edge/ferrum-nexus/blob/abc123/README.md">Install the release</a>',
     ),
   );
   assert.ok(
     rewritten.includes(
-      '10. > <a href="https://github.com/ferrum-edge/ferrum-nexus/blob/abc123/README.md">Nested list quote</a>',
+      '10. > <a\n    > href="https://github.com/ferrum-edge/ferrum-nexus/blob/abc123/README.md">Nested list quote</a>',
     ),
   );
   assert.ok(
@@ -3220,7 +3220,7 @@ test('releaseNotesMatchesNexusTag ignores compatibility tables inside <details>,
   );
   assert.ok(
     rewritten.includes(
-      '> <img srcset="https://github.com/ferrum-edge/ferrum-nexus/raw/abc123/docs/screenshots/catalog.png 1x, https://github.com/ferrum-edge/ferrum-nexus/raw/abc123/docs/screenshots/api-docs.png 2x">',
+      '> <img\n> srcset="https://github.com/ferrum-edge/ferrum-nexus/raw/abc123/docs/screenshots/catalog.png 1x, https://github.com/ferrum-edge/ferrum-nexus/raw/abc123/docs/screenshots/api-docs.png 2x">',
     ),
   );
 
@@ -4630,6 +4630,54 @@ test('resolveReleaseNotes and CLI bound oversized release notes to GitHub 125,00
   assert.ok(
     !quotedCodeFn.body.includes(
       'https://github.com/ferrum-edge/ferrum-nexus/blob/abc123/docs/operations.md',
+    ),
+  );
+
+  // 13. Rewriting a multiline HTML `<img>` whose `src` was split across lines preserves the
+  // multiline tag boundary so it does not turn into a CommonMark Type 7 HTML block swallowing
+  // an immediately following Markdown link or heading.
+  mkdirSync(join(root, 'docs', 'screenshots'), { recursive: true });
+  writeFileSync(join(root, 'docs', 'screenshots', 'catalog.png'), 'png');
+  writeFileSync(
+    join(root, 'CHANGELOG.md'),
+    [
+      '## [1.2.3]',
+      '',
+      '<img src="docs/screenshots/',
+      'catalog.png" alt="Catalog">',
+      '[Migration guide](docs/operations.md)',
+      '',
+      '> <img src="docs/screenshots/',
+      '> catalog.png" alt="Quoted">',
+      '> [Migration guide](docs/operations.md)',
+      '',
+      '<img src="docs/screenshots/',
+      'catalog.png" alt="Before heading">',
+      '### Required migration',
+      '',
+      '[Migration guide](docs/operations.md)',
+    ].join('\n'),
+  );
+  const multilineImg = resolveReleaseNotes({
+    root,
+    tag: 'v1.2.3',
+    repo: 'ferrum-edge/ferrum-nexus',
+    ref: 'abc123',
+  });
+  assert.equal(multilineImg.source, 'CHANGELOG.md');
+  assert.ok(
+    multilineImg.body.includes(
+      '<img\nsrc="https://github.com/ferrum-edge/ferrum-nexus/raw/abc123/docs/screenshots/catalog.png" alt="Catalog">\n[Migration guide](https://github.com/ferrum-edge/ferrum-nexus/blob/abc123/docs/operations.md)',
+    ),
+  );
+  assert.ok(
+    multilineImg.body.includes(
+      '> <img\n> src="https://github.com/ferrum-edge/ferrum-nexus/raw/abc123/docs/screenshots/catalog.png" alt="Quoted">\n> [Migration guide](https://github.com/ferrum-edge/ferrum-nexus/blob/abc123/docs/operations.md)',
+    ),
+  );
+  assert.ok(
+    multilineImg.body.includes(
+      '<img\nsrc="https://github.com/ferrum-edge/ferrum-nexus/raw/abc123/docs/screenshots/catalog.png" alt="Before heading">\n### Required migration',
     ),
   );
 });
