@@ -15,10 +15,11 @@ notes remain at their respective git tags.
   test email** still reported success. The settings API now refuses a From
   address that is not exactly one RFC 5322 mailbox within SMTP's length limits
   with `400 VALIDATION_FAILED`. Startup and `npm run migrate` refuse such a
-  `NEXUS_EMAIL_FROM`, or one longer than Nexus's 998-character input limit. While an invalid From address stored by 1.0.0 remains,
-  the SMTP test reports it and the outbox holds mail unsent instead of sending
-  it without a sender. A message whose sender or recipient needs UTF-8 in the
-  envelope now fails before `MAIL FROM` when the relay does not offer
+  `NEXUS_EMAIL_FROM`, or one whose trimmed value is longer than Nexus's input
+  limit of 998 UTF-16 code units. While an invalid From address stored by 1.0.0
+  remains, the SMTP test reports it and the outbox holds mail unsent instead of
+  sending it without a sender. A message whose sender or recipient needs UTF-8
+  in the envelope now fails before `MAIL FROM` when the relay does not offer
   `SMTPUTF8`, instead of being sent without it.
 
   **Upgrade note:** check `NEXUS_EMAIL_FROM` and the stored From address before

@@ -138,11 +138,19 @@ describe('parseSenderAddress', () => {
       ]) {
         assert.equal(parseSenderAddress(value), null, JSON.stringify(value));
       }
-      // Inside a quoted display name or a comment it is text (RFC 6532), but
-      // never inside a quoted local part.
+      // Inside a quoted display name or a comment it is text (RFC 6532), and
+      // inside a quoted local part it is UTF-8 SMTP carries (RFC 6531 §3.3),
+      // except the line and paragraph separators.
       assert.ok(parseSenderAddress(`"Acme${space}Portal" <portal@acme.example>`));
       assert.ok(parseSenderAddress(`portal@acme.example (Acme${space}Portal)`));
-      assert.equal(parseSenderAddress(`"a${space}b"@acme.example`), null);
+      if (space === '\u2028') {
+        assert.equal(parseSenderAddress(`"a${space}b"@acme.example`), null);
+      } else {
+        assert.equal(
+          parseSenderAddress(`Desk <"a${space}b"@acme.example>`)?.envelope,
+          `"a${space}b"@acme.example`,
+        );
+      }
     }
   });
 
@@ -264,6 +272,7 @@ describe('parseSenderAddress', () => {
       'p\u00f6rtal@xn--ll-0ea.example',
       'p\u00f6rtal@l\u00b7l.example',
       'portal@\u4f8b\u3048\u3002\u30c6\u30b9\u30c8',
+      'Portal <"ops\u00a0desk"@acme.example>',
       '"ops..desk"@acme.example',
       'Desk <"ops..desk"@acme.example>',
       'Desk <"ops\\"desk"@acme.example>',

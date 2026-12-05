@@ -1023,8 +1023,9 @@ or `IPv6:` address literals are accepted. Limits:
   `"service desk"`, `"portal"` as `portal`, and the obsolete
   `"desk ops".oncall` as `"desk ops.oncall"`). Domain labels are at most 63
   octets.
-- A quoted local part may not contain angle brackets or whitespace other than a
-  space.
+- A quoted local part may not contain angle brackets, control characters (tab
+  included) or the line and paragraph separators U+2028 and U+2029. Other
+  UTF-8, Unicode spaces such as U+00A0 included, is kept as written.
 - A UTF-8 local part, quoted or not, needs a relay that lists `SMTPUTF8` among
   its EHLO extensions; Nexus refuses to send it through one that does not. A relay may also refuse other
   valid but unusual senders, such as an empty quoted local part
@@ -1032,13 +1033,15 @@ or `IPv6:` address literals are accepted. Limits:
   sender.
 - An IPv4 literal may write its octets with leading zeros (`[192.000.002.001]`);
   it is sent as `[192.0.2.1]`.
-- The value is one line: a folded value (one with a line break) is refused.
-  Nexus limits the whole value as entered, display name and comments included,
-  to 998 characters in `NEXUS_EMAIL_FROM` and 320 in the settings field (input
-  limits of its own, separate from SMTP's). Each line of
-  the `From:` header Nexus writes from it must fit 998 octets. Long names fold
-  at spaces and non-ASCII names are MIME-encoded, so only a long run without a
-  space, such as many `"` in a row, can exceed it.
+- Nexus first trims whitespace, line breaks included, from both ends of the
+  value. What remains must be one line: a folded value (a line break inside it)
+  is refused. Nexus limits that trimmed value, display name and comments
+  included, to 998 UTF-16 code units in `NEXUS_EMAIL_FROM` and 320 in the
+  settings field (a character outside the Basic Multilingual Plane, such as an
+  emoji, counts as two). These are input limits of its own, separate from
+  SMTP's. Each line of the `From:` header Nexus writes from it must fit 998
+  octets. Long names fold at spaces and non-ASCII names are MIME-encoded, so
+  only a long run without a space, such as many `"` in a row, can exceed it.
 
 Startup and `npm run migrate` refuse any other non-blank `NEXUS_EMAIL_FROM`,
 and the settings API refuses any other From address with

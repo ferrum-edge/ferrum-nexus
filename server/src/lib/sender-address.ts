@@ -67,6 +67,8 @@ const SPECIALS = '()<>[]:;@\\,."';
  * or in an atom; RFC 6532 allows it inside a quoted display name or a comment.
  */
 const OTHER_WHITESPACE = /[^\S \t]/u;
+/** U+2028 LINE SEPARATOR and U+2029 PARAGRAPH SEPARATOR. */
+const LINE_SEPARATOR = /[\u2028\u2029]/u;
 /**
  * An unpaired UTF-16 surrogate: not a character, so UTF-8 encoding would put
  * U+FFFD on the wire in its place (a different mailbox from the one checked).
@@ -239,7 +241,10 @@ function canonicalFromWords(words: readonly LocalWord[]): string | null {
   if (isDotAtom(content)) return content;
   // An unquoted word with no quoted one beside it must be an atom.
   if (words.every((word) => !word.quoted)) return null;
-  if (!QUOTED_LOCAL_CONTENT.test(content) || OTHER_WHITESPACE.test(content)) return null;
+  // RFC 6531 §3.3 lets a quoted local part carry any UTF-8, Unicode spaces
+  // such as U+00A0 included; only the line and paragraph separators, which
+  // some readers break a header line at, are refused.
+  if (!QUOTED_LOCAL_CONTENT.test(content) || LINE_SEPARATOR.test(content)) return null;
   return `"${content.replace(/["\\]/gu, '\\$&')}"`;
 }
 
@@ -401,8 +406,9 @@ function renderedFromLines(name: string, address: string): string[] {
  * {@link reversePathProblem}), or a value Nodemailer would read differently.
  *
  * A UTF-8 local part is accepted (the transport requires a relay that offers
- * SMTPUTF8); a quoted local part may not hold angle brackets or whitespace
- * other than space, and is sent with only `"` and `\` escaped; the domain may
+ * SMTPUTF8); a quoted local part may hold any UTF-8 (RFC 6531 §3.3) except
+ * angle brackets, control characters and U+2028/U+2029, and is sent with only
+ * `"` and `\` escaped; the domain may
  * be internationalised. Every SMTP limit is checked on
  * {@link SenderAddress.envelope}, the reverse path the transport sends, and
  * each physical `From:` line the transport writes, encoded and folded, must

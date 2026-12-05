@@ -449,6 +449,8 @@ describe('real SMTP transport compatibility', { timeout: 30_000 }, () => {
       ['p\u00f6rtal@l\u00b7l.example', 'p\u00f6rtal@xn--ll-0ea.example'],
       // An ideographic full stop separates labels too (UTS #46); ASCII sender.
       ['portal@\u4f8b\u3048\u3002\u30c6\u30b9\u30c8', 'portal@xn--r8jz45g.xn--zckzah'],
+      // A Unicode space in a quoted local part is kept (RFC 6531 §3.3).
+      ['Portal <"ops\u00a0desk"@example.test>', '"ops\u00a0desk"@example.test'],
     ] as const) {
       try {
         const saved = await harness.authed(admin, {
