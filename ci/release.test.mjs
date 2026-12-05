@@ -3905,3 +3905,61 @@ test('verifyReleaseTag validates lockfile entries by resolved workspace path and
     '[Main ops](https://github.com/ferrum-edge/ferrum-nexus/blob/main/docs/operations.md)',
   );
 });
+
+test('verifyReleaseTag resolves symlinked workspaces by logical path and extractChangelogSection preserves lazy continuation nesting after dropped container defs', (t) => {
+  // 1. Symlinked workspace (`alias -> actual`) matches its logical `alias` entry in package-lock.json.
+  const dir = mkdtempSync(join(tmpdir(), 'nexus-release-symlink-ws-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(
+    join(dir, 'package.json'),
+    JSON.stringify({ name: 'ferrum-nexus', version: '1.2.3', workspaces: ['alias'] }),
+  );
+  mkdirSync(join(dir, 'actual'), { recursive: true });
+  writeFileSync(
+    join(dir, 'actual', 'package.json'),
+    JSON.stringify({ name: '@ferrum-nexus/alias', version: '1.2.3' }),
+  );
+  symlinkSync('actual', join(dir, 'alias'));
+  writeFileSync(
+    join(dir, 'package-lock.json'),
+    JSON.stringify({
+      name: 'ferrum-nexus',
+      version: '1.2.3',
+      lockfileVersion: 3,
+      packages: {
+        '': { name: 'ferrum-nexus', version: '1.2.3', workspaces: ['alias'] },
+        alias: { name: '@ferrum-nexus/alias', version: '1.2.3' },
+        'node_modules/@ferrum-nexus/alias': { resolved: 'alias', link: true },
+      },
+    }),
+  );
+  mkdirSync(join(dir, 'release'), { recursive: true });
+  writeFileSync(join(dir, 'release', 'compatibility.env'), 'NEXUS_RELEASE_TAG=v1.2.3\n');
+  const symRes = verifyReleaseTag({ root: dir, tag: 'v1.2.3' });
+  assert.equal(
+    symRes.ok,
+    true,
+    `Expected symlinked workspace to pass: ${symRes.errors.join('; ')}`,
+  );
+
+  // 2. Dropping an unused ref def inside a list item or blockquote keeps a following lazy continuation line inside the container.
+  const listLazyMd = [
+    '## [1.2.3]',
+    '',
+    '- Rolling upgrade',
+    '',
+    '  [ops]: docs/operations.md',
+    'Restart each replica.',
+    '',
+    '> Quoted note',
+    '>',
+    '> [unused]: docs/operations.md',
+    'Keep inside blockquote.',
+  ].join('\n');
+  const extracted = extractChangelogSection(listLazyMd, '1.2.3');
+  assert.ok(extracted);
+  assert.ok(!extracted.includes('[ops]:'));
+  assert.ok(!extracted.includes('[unused]:'));
+  assert.ok(extracted.includes('- Rolling upgrade\n\n  Restart each replica.'));
+  assert.ok(extracted.includes('> Quoted note\n>\n> Keep inside blockquote.'));
+});

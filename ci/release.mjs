@@ -483,7 +483,7 @@ function readWorkspaceVersions(repoRoot, rootManifest) {
           '--',
           process.execPath,
           '-e',
-          'process.stdout.write(JSON.stringify(process.cwd()) + "\\n")',
+          'const path = require("node:path"); process.stdout.write(JSON.stringify(process.env.npm_package_json ? path.relative(process.env.INIT_CWD || process.cwd(), path.dirname(process.env.npm_package_json)) : process.cwd()) + "\\n")',
         ],
         {
           cwd: repoRoot,
@@ -496,8 +496,10 @@ function readWorkspaceVersions(repoRoot, rootManifest) {
       for (const line of rawDirs.split(/\r?\n/)) {
         const trimmed = line.trim();
         if (!trimmed) continue;
-        const wsDir = JSON.parse(trimmed);
-        const relLoc = relative(realRoot, realpathSync(wsDir)).split(sep).join('/');
+        const wsPath = JSON.parse(trimmed);
+        const relLoc = (isAbsolute(wsPath) ? relative(realRoot, realpathSync(wsPath)) : wsPath)
+          .split(sep)
+          .join('/');
         if (relLoc && !relLoc.startsWith('../') && relLoc !== '..') {
           locations.push(relLoc);
         }
@@ -4075,18 +4077,43 @@ export function extractChangelogSection(markdown, version) {
 
   if (!capturing) return null;
 
-  function dedentParagraphLineAfterDroppedDef(entry, droppedEntry) {
+  function normalizeParagraphLineAfterDroppedDef(entry, droppedEntry) {
     if (
       !entry ||
       !droppedEntry ||
       entry.line.trim() === '' ||
-      (entry.kind !== 'prose' && entry.kind !== 'comment') ||
-      entry.blockquoteDepth !== droppedEntry.blockquoteDepth ||
-      (entry.listIndent ?? 0) !== (droppedEntry.listIndent ?? 0)
+      (entry.kind !== 'prose' && entry.kind !== 'comment')
     ) {
       return entry ? entry.line : '';
     }
-    const split = splitContainerPrefix(entry.line, entry.blockquoteDepth, entry.listIndent ?? 0);
+    const entryListIndent = entry.listIndent ?? 0;
+    const droppedListIndent = droppedEntry.listIndent ?? 0;
+    if (
+      entry.blockquoteDepth < droppedEntry.blockquoteDepth ||
+      (entry.blockquoteDepth === droppedEntry.blockquoteDepth &&
+        entryListIndent < droppedListIndent)
+    ) {
+      // Lazy continuation line following a dropped definition inside a list or
+      // blockquote: re-attach the dropped container's prefix so removing the
+      // definition does not move the paragraph out of the list item or quote.
+      if (isParagraphInterruptingLine(entry.line, entry.blockquoteDepth, entryListIndent)) {
+        return entry.line;
+      }
+      const stripped = splitContainerPrefix(entry.line, entry.blockquoteDepth, entryListIndent);
+      const body = stripped
+        ? stripped.content.replace(/^[ \t]+/, '')
+        : entry.line.replace(/^[ \t]+/, '');
+      const bqPrefix = '> '.repeat(droppedEntry.blockquoteDepth);
+      const listPad = ' '.repeat(droppedListIndent);
+      return `${bqPrefix}${listPad}${body}`;
+    }
+    if (
+      entry.blockquoteDepth !== droppedEntry.blockquoteDepth ||
+      entryListIndent !== droppedListIndent
+    ) {
+      return entry.line;
+    }
+    const split = splitContainerPrefix(entry.line, entry.blockquoteDepth, entryListIndent);
     if (!split || measureLeadingIndent(split.content) < 4) return entry.line;
     return `${split.prefix}${split.content.replace(/^[ \t]+/, '')}`;
   }
@@ -4114,7 +4141,7 @@ export function extractChangelogSection(markdown, version) {
     const prevEntry = idx > 0 ? captured[idx - 1] : null;
     const lineOut =
       prevEntry && defLineIndices.has(prevEntry.index)
-        ? dedentParagraphLineAfterDroppedDef(entry, prevEntry)
+        ? normalizeParagraphLineAfterDroppedDef(entry, prevEntry)
         : entry.line;
     nonDefLines.push(lineOut);
   }
@@ -4227,7 +4254,7 @@ export function extractChangelogSection(markdown, version) {
       keptFlags[runEnd + 1] &&
       defLineIndices.has(captured[runEnd].index)
     ) {
-      bodyLines.push(dedentParagraphLineAfterDroppedDef(captured[runEnd + 1], captured[runEnd]));
+      bodyLines.push(normalizeParagraphLineAfterDroppedDef(captured[runEnd + 1], captured[runEnd]));
       idx = runEnd + 1;
       continue;
     }
