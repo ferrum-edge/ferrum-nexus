@@ -553,21 +553,35 @@ test('extractChangelogSection supports unbracketed/v-prefixed headings and treat
     ),
     null,
   );
-  // Setext level-2 headings (`---` underline) start and terminate sections cleanly.
+  // Setext level-2 headings (`---` underline) start and terminate sections cleanly,
+  // while `---` immediately after a wrapped list item or GFM table stays a thematic break.
   const setextChangelog = [
     '# Changelog',
     '',
     '[1.0.1] - 2026-12-06',
     '--------------------',
     '',
-    '- Setext release notes.',
+    '- Wrapped list item',
+    'continued on column zero',
+    '---',
+    '',
+    '| Component | Version |',
+    '| --- | --- |',
+    '| Nexus | 1.0.1 |',
+    '---',
+    '',
+    '- Setext release notes after rules.',
     '',
     '[1.0.0] - 2026-12-04',
     '--------------------',
     '',
     '- Older release notes.',
   ].join('\n');
-  assert.equal(extractChangelogSection(setextChangelog, '1.0.1'), '- Setext release notes.');
+  const setextExtracted = extractChangelogSection(setextChangelog, '1.0.1');
+  assert.match(setextExtracted, /- Wrapped list item\ncontinued on column zero\n---/);
+  assert.match(setextExtracted, /\| Nexus \| 1\.0\.1 \|\n---/);
+  assert.match(setextExtracted, /- Setext release notes after rules\./);
+  assert.doesNotMatch(setextExtracted, /Older release notes/);
   assert.equal(extractChangelogSection(setextChangelog, '1.0.0'), '- Older release notes.');
 });
 
@@ -670,6 +684,20 @@ test('releaseNotesMatchesNexusTag checks Nexus table row or anchored first H1 ti
   ].join('\n');
   assert.equal(releaseNotesMatchesNexusTag(nestedExampleNotes, 'v1.2.3'), false);
   assert.equal(releaseNotesMatchesNexusTag(nestedExampleNotes, 'v1.2.2'), true);
+
+  // Setext `Supported combination` headings must also be recognized so stale compatibility tables are rejected.
+  const setextSupportedNotes = [
+    '# Ferrum Nexus v2.0.0 release notes',
+    '',
+    'Supported combination',
+    '---------------------',
+    '',
+    '| Component | Version |',
+    '| --- | --- |',
+    '| Ferrum Nexus | `v1.9.0` |',
+  ].join('\n');
+  assert.equal(releaseNotesMatchesNexusTag(setextSupportedNotes, 'v2.0.0'), false);
+  assert.equal(releaseNotesMatchesNexusTag(setextSupportedNotes, 'v1.9.0'), true);
 });
 
 test('rewriteRelativeLinks skips indented code and escaped brackets, handles titles with parens, emoji, and multiline links', (t) => {
@@ -932,7 +960,7 @@ test('resolveReleaseNotes falls back from CHANGELOG.md to matching docs/release-
 
   writeFileSync(
     join(root, 'docs', 'release-notes.md'),
-    '# Ferrum Nexus v1.2.3 — release notes\n\nSee [Ops](operations.md).\n',
+    '# Ferrum Nexus v1.2.3 — release notes\n\nSee [Ops](operations.md) and [Install](#install).\n',
   );
   assert.deepEqual(
     resolveReleaseNotes({
@@ -943,7 +971,7 @@ test('resolveReleaseNotes falls back from CHANGELOG.md to matching docs/release-
     }),
     {
       source: 'docs/release-notes.md',
-      body: '# Ferrum Nexus v1.2.3 — release notes\n\nSee [Ops](https://github.com/ferrum-edge/ferrum-nexus/blob/deadbeef/docs/operations.md).',
+      body: '# Ferrum Nexus v1.2.3 — release notes\n\nSee [Ops](https://github.com/ferrum-edge/ferrum-nexus/blob/deadbeef/docs/operations.md) and [Install](https://github.com/ferrum-edge/ferrum-nexus/blob/deadbeef/docs/release-notes.md#install).',
     },
   );
 
@@ -960,7 +988,7 @@ test('resolveReleaseNotes falls back from CHANGELOG.md to matching docs/release-
     }),
     {
       source: 'CHANGELOG.md',
-      body: '### Added\n\n- See [SECURITY.md](https://github.com/ferrum-edge/ferrum-nexus/blob/deadbeef/SECURITY.md), [Added](#added), and [migration instructions](https://github.com/ferrum-edge/ferrum-nexus/blob/deadbeef/CHANGELOG.md#migration).',
+      body: '### Added\n\n- See [SECURITY.md](https://github.com/ferrum-edge/ferrum-nexus/blob/deadbeef/SECURITY.md), [Added](https://github.com/ferrum-edge/ferrum-nexus/blob/deadbeef/CHANGELOG.md#added), and [migration instructions](https://github.com/ferrum-edge/ferrum-nexus/blob/deadbeef/CHANGELOG.md#migration).',
     },
   );
 });

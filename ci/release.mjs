@@ -1657,6 +1657,35 @@ function collectReferencedLabels(lines) {
   return collectReferenceUsage(lines).referenced;
 }
 
+function countGfmTableCells(line) {
+  const trimmed = line.trim();
+  if (!trimmed.includes('|')) return 0;
+  let inner = trimmed;
+  if (inner.startsWith('|')) inner = inner.slice(1);
+  if (inner.endsWith('|') && !inner.endsWith('\\|')) inner = inner.slice(0, -1);
+  let cells = 1;
+  for (let i = 0; i < inner.length; i += 1) {
+    if (inner[i] === '\\' && i + 1 < inner.length) {
+      i += 1;
+      continue;
+    }
+    if (inner[i] === '|') cells += 1;
+  }
+  return cells;
+}
+
+function isGfmTableStart(headerLine, delimiterLine) {
+  if (!headerLine || !delimiterLine) return false;
+  if (
+    !/^[ \t]*\|?[ \t]*:?-{1,}:?[ \t]*(?:\|[ \t]*:?-{1,}:?[ \t]*)*\|?[ \t]*$/.test(delimiterLine)
+  ) {
+    return false;
+  }
+  const headerCells = countGfmTableCells(headerLine);
+  const delimCells = countGfmTableCells(delimiterLine);
+  return headerCells > 0 && headerCells === delimCells;
+}
+
 /**
  * Extract the markdown body for `version` from a Keep a Changelog file.
  * Supports CommonMark 0–3-space indented ATX headings (even when a heading line
@@ -1719,6 +1748,8 @@ export function extractChangelogSection(markdown, version) {
     const state = createMarkdownState();
     let pendingSetextStartIdx = -1;
     const pendingSetextTexts = [];
+    let inLazyContainerParagraph = false;
+    let inGfmTable = false;
 
     function resetPendingSetext() {
       pendingSetextStartIdx = -1;
@@ -1748,12 +1779,17 @@ export function extractChangelogSection(markdown, version) {
         info.inContainer
       ) {
         resetPendingSetext();
+        inGfmTable = false;
+        inLazyContainerParagraph =
+          info.inContainer && info.kind === 'prose' && !info.isBlank && !info.isBlockBoundary;
         if (capturing) captured.push({ index: i, line });
         continue;
       }
 
       if (info.isBlank || info.visibleText.trim() === '') {
         resetPendingSetext();
+        inLazyContainerParagraph = false;
+        inGfmTable = false;
         if (capturing) captured.push({ index: i, line });
         continue;
       }
@@ -1763,6 +1799,8 @@ export function extractChangelogSection(markdown, version) {
       const setextMatch = pendingSetextTexts.length > 0 ? /^ {0,3}(=+|-+)[ \t]*$/.exec(line) : null;
       if (setextMatch) {
         const level = setextMatch[1][0] === '=' ? 1 : 2;
+        inLazyContainerParagraph = false;
+        inGfmTable = false;
         if (capturing) {
           if (pendingSetextStartIdx !== -1) {
             captured.length = pendingSetextStartIdx;
@@ -1790,6 +1828,8 @@ export function extractChangelogSection(markdown, version) {
         );
         if (headingMatch) {
           resetPendingSetext();
+          inLazyContainerParagraph = false;
+          inGfmTable = false;
           const level = headingMatch[1].length;
           if (capturing) break;
           if (level === 2) {
@@ -1805,7 +1845,20 @@ export function extractChangelogSection(markdown, version) {
         }
       }
 
-      if (info.kind === 'prose' && !info.isBlockBoundary && !defLineIndices.has(i)) {
+      if (info.isBlockBoundary) {
+        resetPendingSetext();
+        inLazyContainerParagraph = false;
+        inGfmTable = false;
+      } else if (
+        inGfmTable ||
+        (info.kind === 'prose' &&
+          !inLazyContainerParagraph &&
+          pendingSetextTexts.length === 0 &&
+          isGfmTableStart(line, lines[i + 1]))
+      ) {
+        resetPendingSetext();
+        inGfmTable = true;
+      } else if (info.kind === 'prose' && !inLazyContainerParagraph && !defLineIndices.has(i)) {
         if (pendingSetextTexts.length === 0) {
           pendingSetextStartIdx = captured.length;
         }
@@ -1881,35 +1934,87 @@ export function releaseNotesMatchesNexusTag(markdown, tag) {
     'i',
   );
 
-  const proseLines = [];
+  // Extract top-level headings (both ATX and Setext) and top-level non-heading lines.
+  const events = [];
   const state = createMarkdownState();
+  const pendingSetext = [];
+  let inLazyContainerParagraph = false;
+  let inGfmTable = false;
+
   for (let i = 0; i < lines.length; i += 1) {
+    const raw = lines[i];
     const info = classifyMarkdownLine(lines, i, state);
     if (
-      info.kind !== 'fence' &&
-      info.kind !== 'indented-code' &&
-      info.kind !== 'html-block' &&
-      !info.startedInsideComment &&
-      !info.inContainer &&
-      info.visibleText.trim() !== ''
+      info.kind === 'fence' ||
+      info.kind === 'indented-code' ||
+      info.kind === 'html-block' ||
+      info.startedInsideComment ||
+      info.inContainer
     ) {
-      proseLines.push({ raw: lines[i], visible: info.visibleText });
+      pendingSetext.length = 0;
+      inGfmTable = false;
+      inLazyContainerParagraph =
+        info.inContainer && info.kind === 'prose' && !info.isBlank && !info.isBlockBoundary;
+      continue;
     }
+    if (info.isBlank || info.visibleText.trim() === '') {
+      pendingSetext.length = 0;
+      inLazyContainerParagraph = false;
+      inGfmTable = false;
+      continue;
+    }
+
+    const setextMatch = pendingSetext.length > 0 ? /^ {0,3}(=+|-+)[ \t]*$/.exec(raw) : null;
+    if (setextMatch) {
+      const level = setextMatch[1][0] === '=' ? 1 : 2;
+      events.push({ type: 'heading', level, text: pendingSetext.join(' ').trim() });
+      pendingSetext.length = 0;
+      inLazyContainerParagraph = false;
+      inGfmTable = false;
+      continue;
+    }
+
+    const atxMatch = /^ {0,3}#{1,2}(?:[ \t]|$)/.test(raw)
+      ? /^ {0,3}(#{1,2})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$/.exec(info.visibleText)
+      : null;
+    if (atxMatch) {
+      pendingSetext.length = 0;
+      inLazyContainerParagraph = false;
+      inGfmTable = false;
+      events.push({ type: 'heading', level: atxMatch[1].length, text: (atxMatch[2] ?? '').trim() });
+      continue;
+    }
+
+    if (info.isBlockBoundary) {
+      pendingSetext.length = 0;
+      inLazyContainerParagraph = false;
+      inGfmTable = false;
+    } else if (
+      inGfmTable ||
+      (info.kind === 'prose' &&
+        !inLazyContainerParagraph &&
+        pendingSetext.length === 0 &&
+        isGfmTableStart(raw, lines[i + 1]))
+    ) {
+      pendingSetext.length = 0;
+      inGfmTable = true;
+    } else if (info.kind === 'prose' && !inLazyContainerParagraph) {
+      pendingSetext.push(info.visibleText.trim());
+    } else {
+      pendingSetext.length = 0;
+    }
+
+    events.push({ type: 'line', text: info.visibleText });
   }
 
   let inSupportedCombination = false;
-  for (const { raw, visible } of proseLines) {
-    const headingMatch = /^ {0,3}#{1,2}(?:[ \t]|$)/.test(raw)
-      ? /^ {0,3}(#{1,2})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$/.exec(visible)
-      : null;
-    if (headingMatch) {
-      const level = headingMatch[1].length;
-      const text = (headingMatch[2] ?? '').trim();
-      inSupportedCombination = level === 2 && /^Supported combination$/i.test(text);
+  for (const ev of events) {
+    if (ev.type === 'heading') {
+      inSupportedCombination = ev.level === 2 && /^Supported combination$/i.test(ev.text);
       continue;
     }
     if (!inSupportedCombination) continue;
-    const rowMatch = nexusRowPattern.exec(visible);
+    const rowMatch = nexusRowPattern.exec(ev.text);
     if (!rowMatch) continue;
     const versionCell = rowMatch[1]
       .trim()
@@ -1918,11 +2023,10 @@ export function releaseNotesMatchesNexusTag(markdown, tag) {
     return versionCell === tag;
   }
 
-  for (const { raw, visible } of proseLines) {
-    if (!/^ {0,3}#[ \t]+/.test(raw)) continue;
-    const h1Match = /^ {0,3}#[ \t]+(.+)$/.exec(visible);
-    if (!h1Match) continue;
-    return nexusTitleTagPattern.test(h1Match[1].trim());
+  for (const ev of events) {
+    if (ev.type === 'heading' && ev.level === 1) {
+      return nexusTitleTagPattern.test(ev.text);
+    }
   }
   return false;
 }
@@ -1951,171 +2055,9 @@ function encodeInlineUnsafeQueryOrHash(value) {
   });
 }
 
-function stripInlineHtmlTags(text) {
-  let out = '';
-  let i = 0;
-  while (i < text.length) {
-    if (text[i] === '<') {
-      let j = i + 1;
-      let quote = '';
-      while (j < text.length) {
-        const ch = text[j];
-        if (quote) {
-          if (ch === quote) quote = '';
-        } else if (ch === '"' || ch === "'") {
-          quote = ch;
-        } else if (ch === '>') {
-          break;
-        }
-        j += 1;
-      }
-      if (j < text.length && text[j] === '>') {
-        i = j + 1;
-        continue;
-      }
-    }
-    out += text[i];
-    i += 1;
-  }
-  return out;
-}
-
-function headingTextToGitHubSlug(rawHeading) {
-  // Collapse inline links `[label](url)` / `[label][ref]` to `label` and strip
-  // backticks/HTML tags without regex HTML sanitization.
-  const withoutTags = stripInlineHtmlTags(rawHeading);
-  let plain = '';
-  let i = 0;
-  while (i < withoutTags.length) {
-    if (withoutTags[i] === '\\' && i + 1 < withoutTags.length) {
-      plain += withoutTags[i + 1];
-      i += 2;
-      continue;
-    }
-    if (withoutTags[i] === '`') {
-      let ticks = 1;
-      while (i + ticks < withoutTags.length && withoutTags[i + ticks] === '`') ticks += 1;
-      const closeIdx = findClosingCodeSpan(withoutTags, i + ticks, ticks);
-      if (closeIdx !== -1) {
-        plain += withoutTags.slice(i + ticks, closeIdx);
-        i = closeIdx + ticks;
-        continue;
-      }
-      plain += '`'.repeat(ticks);
-      i += ticks;
-      continue;
-    }
-    if (withoutTags[i] === '[') {
-      const close = findMatchingBracket(withoutTags, i, { allowNested: true });
-      if (close !== -1) {
-        const next = withoutTags[close + 1];
-        if (next === '(') {
-          const tail = parseInlineLinkTail(withoutTags, close + 1);
-          if (tail) {
-            plain += withoutTags.slice(i + 1, close);
-            i = tail.closeIdx + 1;
-            continue;
-          }
-        } else if (next === '[') {
-          const secondClose = findMatchingBracket(withoutTags, close + 1);
-          if (secondClose !== -1) {
-            plain += withoutTags.slice(i + 1, close);
-            i = secondClose + 1;
-            continue;
-          }
-        }
-      }
-    }
-    plain += withoutTags[i];
-    i += 1;
-  }
-  return plain
-    .trim()
-    .toLowerCase()
-    .replace(/[^\p{L}\p{N}\s_-]/gu, '')
-    .replace(/ /g, '-');
-}
-
-/**
- * Collect GitHub heading anchor slugs and explicit HTML `id=`/`name=` anchors
- * present inside `lines`, so fragment-only links (`#section`) can be kept local
- * when their target exists in the extracted notes and rewritten to `sourceFile`
- * when their target lives in an omitted section of the source document.
- */
-function collectLocalMarkdownAnchors(lines) {
-  const anchors = new Set();
-  const slugCounts = new Map();
-  const state = createMarkdownState();
-  const pendingSetext = [];
-
-  function addSlug(text) {
-    const base = headingTextToGitHubSlug(text);
-    if (!base) return;
-    const count = slugCounts.get(base) ?? 0;
-    slugCounts.set(base, count + 1);
-    anchors.add(count === 0 ? base : `${base}-${count}`);
-  }
-
-  function extractExplicitIds(line) {
-    const idRe = /\b(?:id|name)=["']([^"']+)["']/gi;
-    let m;
-    while ((m = idRe.exec(line)) !== null) {
-      anchors.add(m[1].toLowerCase());
-    }
-  }
-
-  for (let i = 0; i < lines.length; i += 1) {
-    const line = lines[i];
-    const info = classifyMarkdownLine(lines, i, state);
-    if (info.kind === 'fence' || info.kind === 'indented-code') {
-      pendingSetext.length = 0;
-      continue;
-    }
-    if (info.kind === 'html-block') {
-      pendingSetext.length = 0;
-      extractExplicitIds(line);
-      continue;
-    }
-    if (info.startedInsideComment) {
-      pendingSetext.length = 0;
-      continue;
-    }
-    if (info.isBlank || info.visibleText.trim() === '') {
-      pendingSetext.length = 0;
-      continue;
-    }
-    extractExplicitIds(info.visibleText);
-
-    if (!info.inContainer && pendingSetext.length > 0 && /^ {0,3}(=+|-+)[ \t]*$/.test(line)) {
-      addSlug(pendingSetext.join(' '));
-      pendingSetext.length = 0;
-      continue;
-    }
-
-    if (/^ {0,3}#{1,6}(?:[ \t]|$)/.test(line)) {
-      const headingMatch = /^ {0,3}#{1,6}(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$/.exec(
-        info.visibleText,
-      );
-      if (headingMatch) {
-        addSlug(headingMatch[1] ?? '');
-        pendingSetext.length = 0;
-        continue;
-      }
-    }
-
-    if (!info.inContainer && info.kind === 'prose' && !info.isBlockBoundary) {
-      pendingSetext.push(info.visibleText.trim());
-    } else {
-      pendingSetext.length = 0;
-    }
-  }
-
-  return anchors;
-}
-
 function rewriteRelativeTarget(
   rawTarget,
-  { root, baseDir, serverUrl, repo, ref, isImage = false, sourceFile = null, localAnchors = null },
+  { root, baseDir, serverUrl, repo, ref, isImage = false, sourceFile = null },
 ) {
   const trimmed = rawTarget.trim();
   const isAngleBracketed = trimmed.startsWith('<') && trimmed.endsWith('>');
@@ -2128,16 +2070,9 @@ function rewriteRelativeTarget(
 
   const baseUrl = serverUrl.replace(/\/+$/, '');
   if (unwrapped.startsWith('#')) {
-    if (!sourceFile || !localAnchors) return rawTarget;
-    let decodedFrag = unwrapped.slice(1).toLowerCase();
-    try {
-      decodedFrag = decodeURIComponent(decodedFrag).toLowerCase();
-    } catch {
-      // Keep raw fragment when percent sequences are malformed.
-    }
-    if (!decodedFrag || localAnchors.has(decodedFrag)) {
-      return rawTarget;
-    }
+    // GitHub's Release page renderer omits automatic heading IDs, so rewrite
+    // fragment-only links to the commit-pinned source file on GitHub's blob viewer.
+    if (!sourceFile) return rawTarget;
     const encodedSource = sourceFile.split('/').map(encodePathSegmentPreservingPercent).join('/');
     const rewritten = `${baseUrl}/${repo}/blob/${encodeURIComponent(ref)}/${encodedSource}${encodeInlineUnsafeQueryOrHash(unwrapped)}`;
     return isAngleBracketed ? `<${rewritten}>` : rewritten;
@@ -2356,7 +2291,6 @@ export function rewriteRelativeLinks(
 ) {
   if (!repo || !ref) return markdown;
   const lines = markdown.split('\n');
-  const localAnchors = sourceFile ? collectLocalMarkdownAnchors(lines) : null;
   const ctx = {
     root: resolve(root),
     baseDir,
@@ -2364,7 +2298,6 @@ export function rewriteRelativeLinks(
     repo,
     ref,
     sourceFile,
-    localAnchors,
   };
   const refUsage = collectReferenceUsage(lines);
   const out = [];
@@ -2571,6 +2504,7 @@ export function resolveReleaseNotes({
           serverUrl,
           repo,
           ref,
+          sourceFile: 'docs/release-notes.md',
         }),
       };
     }
