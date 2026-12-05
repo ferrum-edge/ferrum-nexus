@@ -2632,3 +2632,105 @@ test('extractChangelogSection handles multiline <details> and </details> tags an
   const extracted122 = extractChangelogSection(md, '1.2.2');
   assert.equal(extracted122, '- Previous release notes.');
 });
+
+test('extractChangelogSection and rewriteRelativeLinks handle multiline HTML comments in <details>, defs between indented code blocks, and GFM bare URL autolinks', () => {
+  const commentEnd = ['-', '-', '>'].join('');
+  const root = mkdtempSync(join(tmpdir(), 'nexus-release-comment-code-autolink-'));
+  mkdirSync(join(root, 'docs'), { recursive: true });
+  writeFileSync(join(root, 'docs', 'operations.md'), '# Operations\n');
+
+  // 1. Multiline HTML comment containing `</details>` inside a `<details>` HTML block must not close it.
+  const detailsWithCommentMd = [
+    '## [1.2.3] - 2026-12-05',
+    '',
+    '<details>',
+    '<summary>Migration</summary>',
+    '<!-- note',
+    '</details>',
+    commentEnd,
+    '',
+    '## Migration steps',
+    '',
+    'Run the migration script.',
+    '',
+    '</details>',
+    '',
+    '- After details.',
+    '',
+    '## [1.2.2] - 2026-11-01',
+    '',
+    '- Old notes.',
+  ].join('\n');
+  const detailsOut = extractChangelogSection(detailsWithCommentMd, '1.2.3');
+  assert.ok(detailsOut);
+  assert.ok(detailsOut.includes('## Migration steps'));
+  assert.ok(detailsOut.includes('Run the migration script.'));
+  assert.ok(detailsOut.includes('- After details.'));
+  assert.ok(!detailsOut.includes('Old notes.'));
+
+  // 2. Reference definition between two indented code blocks must keep the two code blocks separate.
+  const separatedCodeMd = [
+    '## [1.2.3] - 2026-12-05',
+    '',
+    'Choose the backup command for your database.',
+    '',
+    '    pg_dump nexus > nexus.pg.sql',
+    '',
+    '[backup]: docs/operations.md',
+    '',
+    '    mysqldump nexus > nexus.mysql.sql',
+    '',
+    '[unused]: docs/operations.md',
+    '',
+    '    sqlite3 nexus.db .dump > nexus.sqlite.sql',
+    '',
+    'See [backup].',
+  ].join('\n');
+  const codeOut = extractChangelogSection(separatedCodeMd, '1.2.3');
+  assert.ok(codeOut);
+  assert.ok(
+    codeOut.indexOf('    pg_dump') < codeOut.indexOf('[backup]: docs/operations.md') &&
+      codeOut.indexOf('[backup]: docs/operations.md') < codeOut.indexOf('    mysqldump'),
+    'referenced definition stays in place between the two indented code blocks',
+  );
+  assert.ok(!codeOut.includes('[unused]:'));
+  assert.ok(
+    codeOut.indexOf('    mysqldump') < codeOut.indexOf(`<!-- ${commentEnd}`) &&
+      codeOut.indexOf(`<!-- ${commentEnd}`) < codeOut.indexOf('    sqlite3'),
+    'dropping an unreferenced definition between indented code blocks preserves block separation',
+  );
+
+  // 3. GFM bare URL autolinks must not have bracketed suffixes rewritten, while real links still rewrite.
+  writeFileSync(
+    join(root, 'CHANGELOG.md'),
+    [
+      '## [1.2.3] - 2026-12-05',
+      '',
+      'Bare URL: https://example.com/[test](docs/operations.md)',
+      'Paren URL: (https://example.com/[test](docs/operations.md))',
+      'WWW URL: www.example.com/[test](docs/operations.md)',
+      'Real link with URL text: [Visit https://example.com/foo](docs/operations.md)',
+      'Bare URL with ref-like suffix: https://example.com/[ref][unused-ref]',
+      '',
+      '## [1.2.2] - 2026-11-01',
+      '',
+      '[unused-ref]: docs/operations.md',
+    ].join('\n'),
+  );
+  const resolved = resolveReleaseNotes({
+    root,
+    tag: 'v1.2.3',
+    repo: 'ferrum-edge/ferrum-nexus',
+    ref: 'abc123',
+  });
+  assert.equal(resolved.source, 'CHANGELOG.md');
+  assert.ok(resolved.body.includes('Bare URL: https://example.com/[test](docs/operations.md)'));
+  assert.ok(resolved.body.includes('Paren URL: (https://example.com/[test](docs/operations.md))'));
+  assert.ok(resolved.body.includes('WWW URL: www.example.com/[test](docs/operations.md)'));
+  assert.ok(
+    resolved.body.includes(
+      '[Visit https://example.com/foo](https://github.com/ferrum-edge/ferrum-nexus/blob/abc123/docs/operations.md)',
+    ),
+  );
+  assert.ok(!resolved.body.includes('[unused-ref]:'));
+});

@@ -2277,6 +2277,69 @@ function isUnescapedBangBefore(text, bracketIdx) {
   return backslashes % 2 === 0;
 }
 
+function findGfmBareAutolinkEnd(text, startIdx) {
+  if (startIdx > 0 && !/[ \t\r\n(*_~]/.test(text[startIdx - 1])) {
+    return -1;
+  }
+  const slice = text.slice(startIdx);
+  let prefixLen = 0;
+  if (/^https?:\/\//i.test(slice)) {
+    prefixLen = slice.indexOf('://') + 3;
+  } else if (/^www\./i.test(slice)) {
+    prefixLen = 4;
+  } else {
+    return -1;
+  }
+
+  let end = startIdx + prefixLen;
+  while (end < text.length && !/[ \t\r\n<]/.test(text[end])) {
+    end += 1;
+  }
+  if (end <= startIdx + prefixLen) return -1;
+
+  // GFM §6.9: strip trailing punctuation, unbalanced `)`, and trailing HTML entities.
+  while (end > startIdx + prefixLen) {
+    const last = text[end - 1];
+    if ('?!.,:*_~'.includes(last)) {
+      end -= 1;
+      continue;
+    }
+    if (last === ')') {
+      const candidate = text.slice(startIdx, end);
+      let opens = 0;
+      let closes = 0;
+      for (const c of candidate) {
+        if (c === '(') opens += 1;
+        else if (c === ')') closes += 1;
+      }
+      if (closes > opens) {
+        end -= 1;
+        continue;
+      }
+    }
+    if (last === ';') {
+      const entityTail = /&[A-Za-z0-9]+;$/.exec(text.slice(startIdx, end));
+      if (entityTail) {
+        end -= entityTail[0].length;
+        continue;
+      }
+    }
+    break;
+  }
+
+  const afterPrefix = text.slice(startIdx + prefixLen, end);
+  const hostMatch = /^([A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+)(?:[:/?#]|$)/.exec(afterPrefix);
+  if (!hostMatch) return -1;
+  const hostSegments = hostMatch[1].split('.');
+  if (
+    hostSegments[hostSegments.length - 1].includes('_') ||
+    hostSegments[hostSegments.length - 2].includes('_')
+  ) {
+    return -1;
+  }
+  return end - 1;
+}
+
 function collectReferencedLabelsInChunk(text, referenced, usage = null, footnotes = null) {
   let i = 0;
   while (i < text.length) {
@@ -2310,6 +2373,13 @@ function collectReferencedLabelsInChunk(text, referenced, usage = null, footnote
       const htmlTagEnd = findInlineHtmlTagEnd(text, i);
       if (htmlTagEnd !== -1) {
         i = htmlTagEnd + 1;
+        continue;
+      }
+    }
+    if (ch === 'h' || ch === 'H' || ch === 'w' || ch === 'W') {
+      const bareAutolinkEnd = findGfmBareAutolinkEnd(text, i);
+      if (bareAutolinkEnd !== -1) {
+        i = bareAutolinkEnd + 1;
         continue;
       }
     }
@@ -2918,6 +2988,15 @@ function updateDetailsDepth(
   }
 
   while (i < line.length) {
+    if (isHtmlBlock && skipState && skipState.inHtmlComment) {
+      const closeIdx = line.indexOf('-->', i);
+      if (closeIdx === -1) {
+        return nextDepth;
+      }
+      skipState.inHtmlComment = false;
+      i = closeIdx + 3;
+      continue;
+    }
     if (!isHtmlBlock && skipState && skipState.codeSpanTicks > 0) {
       const closeIdx = findClosingCodeSpan(line, i, skipState.codeSpanTicks);
       if (closeIdx === -1) {
@@ -2974,7 +3053,10 @@ function updateDetailsDepth(
         i = closeIdx + 3;
         continue;
       }
-      if (isHtmlBlock) break;
+      if (isHtmlBlock) {
+        if (skipState) skipState.inHtmlComment = true;
+        break;
+      }
       i += 4;
       continue;
     }
@@ -3186,10 +3268,12 @@ export function extractChangelogSection(markdown, version) {
   // definitions across the file (first wins).
   const allDefs = new Map();
   const defLineIndices = new Set();
+  const inPlaceWinningDefLines = new Map();
   const keptWinningListDefKeys = new Map();
   const shadowedListDefKeys = new Map();
   const allFootnotes = new Map();
   const footnoteDefLineIndices = new Set();
+  const inPlaceWinningFootnoteLines = new Map();
   const keptWinningContainerFootnoteKeys = new Map();
   {
     const state = createMarkdownState();
@@ -3260,6 +3344,10 @@ export function extractChangelogSection(markdown, version) {
           if (!allFootnotes.has(fn.key)) {
             if (!isTopLevel) {
               keptWinningContainerFootnoteKeys.set(i, fn.key);
+            } else {
+              for (let j = i; j <= fn.endIndex; j += 1) {
+                inPlaceWinningFootnoteLines.set(j, fn.key);
+              }
             }
             allFootnotes.set(fn.key, {
               ...fn,
@@ -3290,6 +3378,9 @@ export function extractChangelogSection(markdown, version) {
         } else {
           for (let j = i; j <= def.endIndex; j += 1) {
             defLineIndices.add(j);
+            if (isWinner) {
+              inPlaceWinningDefLines.set(j, def.key);
+            }
           }
         }
         if (isWinner) {
@@ -3322,12 +3413,13 @@ export function extractChangelogSection(markdown, version) {
     let inLazyContainerParagraph = false;
     let inGfmTable = false;
     let detailsDepth = 0;
-    const detailsSkip = { untilLine: -1, untilCol: 0, codeSpanTicks: 0 };
+    const detailsSkip = { untilLine: -1, untilCol: 0, codeSpanTicks: 0, inHtmlComment: false };
 
     function resetDetailsInline() {
       detailsSkip.untilLine = -1;
       detailsSkip.untilCol = 0;
       detailsSkip.codeSpanTicks = 0;
+      detailsSkip.inHtmlComment = false;
     }
 
     function resetPendingSetext() {
@@ -3346,7 +3438,7 @@ export function extractChangelogSection(markdown, version) {
         const remainder = line.slice(closeIdx + 3).replace(/^[ \t]+/, '');
         if (remainder.trim() !== '') {
           detailsDepth = updateDetailsDepth(remainder, detailsDepth, { isHtmlBlock: false });
-          captured.push({ index: i, line: remainder });
+          captured.push({ index: i, line: remainder, kind: 'prose' });
         }
         continue;
       }
@@ -3371,6 +3463,7 @@ export function extractChangelogSection(markdown, version) {
           !info.inContainer &&
           info.visibleText.trim() !== ''
         ) {
+          detailsSkip.inHtmlComment = false;
           detailsDepth = updateDetailsDepth(info.visibleText, detailsDepth, {
             isHtmlBlock: false,
             lines,
@@ -3384,7 +3477,7 @@ export function extractChangelogSection(markdown, version) {
         inGfmTable = false;
         inLazyContainerParagraph =
           info.inContainer && info.kind === 'prose' && !info.isBlank && !info.isBlockBoundary;
-        if (capturing) captured.push({ index: i, line });
+        if (capturing) captured.push({ index: i, line, kind: info.kind });
         continue;
       }
 
@@ -3394,7 +3487,7 @@ export function extractChangelogSection(markdown, version) {
         resetPendingSetext();
         inLazyContainerParagraph = false;
         inGfmTable = false;
-        if (capturing) captured.push({ index: i, line });
+        if (capturing) captured.push({ index: i, line, kind: info.kind });
         continue;
       }
 
@@ -3507,7 +3600,7 @@ export function extractChangelogSection(markdown, version) {
       }
 
       if (capturing) {
-        captured.push({ index: i, line });
+        captured.push({ index: i, line, kind: info.kind });
       }
     }
   }
@@ -3517,7 +3610,7 @@ export function extractChangelogSection(markdown, version) {
   const keptWinningKeysInSection = new Set();
   const shadowedKeysInSection = new Set();
   const keptFootnoteKeysInSection = new Set();
-  const bodyLines = captured
+  const nonDefLines = captured
     .filter(({ index }) => !defLineIndices.has(index) && !footnoteDefLineIndices.has(index))
     .map(({ index, line }) => {
       if (keptWinningListDefKeys.has(index)) {
@@ -3532,20 +3625,17 @@ export function extractChangelogSection(markdown, version) {
       return line;
     });
 
-  let start = 0;
-  let end = bodyLines.length;
-  while (start < end && bodyLines[start].trim() === '') start += 1;
-  while (end > start && bodyLines[end - 1].trim() === '') end -= 1;
-  if (start >= end) return null;
+  let nonDefStart = 0;
+  let nonDefEnd = nonDefLines.length;
+  while (nonDefStart < nonDefEnd && nonDefLines[nonDefStart].trim() === '') nonDefStart += 1;
+  while (nonDefEnd > nonDefStart && nonDefLines[nonDefEnd - 1].trim() === '') nonDefEnd -= 1;
+  if (nonDefStart >= nonDefEnd) return null;
 
-  const trimmedBody = bodyLines.slice(start, end);
-  if (!hasVisibleMarkdownContent(trimmedBody)) return null;
+  const trimmedNonDef = nonDefLines.slice(nonDefStart, nonDefEnd);
+  if (!hasVisibleMarkdownContent(trimmedNonDef)) return null;
 
-  const {
-    referenced: referencedLabels,
-    footnotes: referencedFootnotes,
-    hasUnclosedTrailingBlock,
-  } = collectReferenceUsage(trimmedBody);
+  const { referenced: referencedLabels, footnotes: referencedFootnotes } =
+    collectReferenceUsage(trimmedNonDef);
 
   // Transitively collect any footnote definitions referenced by the section (or
   // by other appended footnotes), along with link reference labels they use.
@@ -3570,9 +3660,70 @@ export function extractChangelogSection(markdown, version) {
     }
   }
 
+  // Keep winning referenced in-section definitions/footnotes in place so
+  // removing them never merges adjacent indented code blocks; if an
+  // unreferenced/shadowed definition is dropped between two indented code
+  // blocks, insert an invisible comment separator to preserve block boundaries.
+  const keptFlags = captured.map(({ index }) => {
+    if (!defLineIndices.has(index) && !footnoteDefLineIndices.has(index)) return true;
+    const defKey = inPlaceWinningDefLines.get(index);
+    if (defKey !== undefined && referencedLabels.has(defKey)) {
+      keptWinningKeysInSection.add(defKey);
+      return true;
+    }
+    const fnKey = inPlaceWinningFootnoteLines.get(index);
+    if (fnKey !== undefined && resolvedFootnotes.has(fnKey)) {
+      keptFootnoteKeysInSection.add(fnKey);
+      return true;
+    }
+    return false;
+  });
+
+  const bodyLines = [];
+  for (let idx = 0; idx < captured.length; idx += 1) {
+    if (keptFlags[idx]) {
+      bodyLines.push(captured[idx].line);
+      continue;
+    }
+    // Start of a dropped definition/footnote run.
+    let runEnd = idx;
+    while (runEnd + 1 < captured.length && !keptFlags[runEnd + 1]) {
+      runEnd += 1;
+    }
+    let prevIdx = idx - 1;
+    while (prevIdx >= 0 && (!keptFlags[prevIdx] || captured[prevIdx].line.trim() === '')) {
+      prevIdx -= 1;
+    }
+    let nextIdx = runEnd + 1;
+    while (
+      nextIdx < captured.length &&
+      (!keptFlags[nextIdx] || captured[nextIdx].line.trim() === '')
+    ) {
+      nextIdx += 1;
+    }
+    if (
+      prevIdx >= 0 &&
+      nextIdx < captured.length &&
+      captured[prevIdx].kind === 'indented-code' &&
+      captured[nextIdx].kind === 'indented-code'
+    ) {
+      bodyLines.push(['<!--', '-->'].join(' '));
+    }
+    idx = runEnd;
+  }
+
+  let start = 0;
+  let end = bodyLines.length;
+  while (start < end && bodyLines[start].trim() === '') start += 1;
+  while (end > start && bodyLines[end - 1].trim() === '') end -= 1;
+  if (start >= end) return null;
+
+  const trimmedBody = bodyLines.slice(start, end);
+  const { hasUnclosedTrailingBlock } = collectReferenceUsage(trimmedBody);
+
   const appendedFootnotes = [];
   for (const [fnKey, fn] of allFootnotes.entries()) {
-    if (resolvedFootnotes.has(fnKey)) {
+    if (resolvedFootnotes.has(fnKey) && !keptFootnoteKeysInSection.has(fnKey)) {
       appendedFootnotes.push(fn.lines.join('\n'));
     }
   }
@@ -3623,13 +3774,14 @@ export function releaseNotesMatchesNexusTag(markdown, tag) {
   let inLazyContainerParagraph = false;
   let gfmTablePhase = 0; // 0 = none, 1 = next line is delimiter row, 2 = body rows
   let detailsDepth = 0;
-  const detailsSkip = { untilLine: -1, untilCol: 0, codeSpanTicks: 0 };
+  const detailsSkip = { untilLine: -1, untilCol: 0, codeSpanTicks: 0, inHtmlComment: false };
   let canStartDef = true;
 
   function resetDetailsInline() {
     detailsSkip.untilLine = -1;
     detailsSkip.untilCol = 0;
     detailsSkip.codeSpanTicks = 0;
+    detailsSkip.inHtmlComment = false;
   }
 
   for (let i = 0; i < lines.length; i += 1) {
@@ -3674,6 +3826,7 @@ export function releaseNotesMatchesNexusTag(markdown, tag) {
           skipState: detailsSkip,
         });
       } else if (info.startedInsideComment && !info.inContainer && info.visibleText.trim() !== '') {
+        detailsSkip.inHtmlComment = false;
         detailsDepth = updateDetailsDepth(info.visibleText, detailsDepth, {
           isHtmlBlock: false,
           lines,
@@ -4087,6 +4240,15 @@ function rewriteInlineLinksInText(text, ctx, { allowBlockquoteContinuation = fal
       if (htmlTagEnd !== -1) {
         out += text.slice(i, htmlTagEnd + 1);
         i = htmlTagEnd + 1;
+        continue;
+      }
+    }
+
+    if (text[i] === 'h' || text[i] === 'H' || text[i] === 'w' || text[i] === 'W') {
+      const bareAutolinkEnd = findGfmBareAutolinkEnd(text, i);
+      if (bareAutolinkEnd !== -1) {
+        out += text.slice(i, bareAutolinkEnd + 1);
+        i = bareAutolinkEnd + 1;
         continue;
       }
     }
