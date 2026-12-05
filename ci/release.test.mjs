@@ -40,6 +40,10 @@ function makeFixture(
     workspaceDirs = ['shared', 'server', 'web'],
     workspaceVersions = {},
     compatTag = `v${version}`,
+    omitLockfile = false,
+    lockfileVersion = version,
+    lockfileRootVersion = version,
+    lockfileWorkspaceVersions = {},
   } = {},
 ) {
   const dir = mkdtempSync(join(tmpdir(), 'nexus-release-'));
@@ -54,13 +58,44 @@ function makeFixture(
     }),
   );
 
+  const lockPackages = {
+    '': {
+      name: 'ferrum-nexus',
+      version: lockfileRootVersion,
+      workspaces,
+    },
+  };
+
   for (const ws of workspaceDirs) {
+    const wsName = `@ferrum-nexus/${ws.replace(/\//g, '-')}`;
+    const wsVer = workspaceVersions[ws] ?? version;
     mkdirSync(join(dir, ws), { recursive: true });
     writeFileSync(
       join(dir, ws, 'package.json'),
       JSON.stringify({
-        name: `@ferrum-nexus/${ws.replace(/\//g, '-')}`,
-        version: workspaceVersions[ws] ?? version,
+        name: wsName,
+        version: wsVer,
+      }),
+    );
+    lockPackages[ws] = {
+      name: wsName,
+      version: lockfileWorkspaceVersions[ws] ?? version,
+    };
+    lockPackages[`node_modules/${wsName}`] = {
+      resolved: ws,
+      link: true,
+    };
+  }
+
+  if (!omitLockfile) {
+    writeFileSync(
+      join(dir, 'package-lock.json'),
+      JSON.stringify({
+        name: 'ferrum-nexus',
+        version: lockfileVersion,
+        lockfileVersion: 3,
+        requires: true,
+        packages: lockPackages,
       }),
     );
   }
@@ -3750,4 +3785,64 @@ test('rewriteRelativeLinks trims spaces inside angle-bracketed Markdown links an
       '<a href="https://github.com/ferrum-edge/ferrum-nexus/blob/abc123/docs/operations.md?x=1&amp;copy=2">Attr equals not decoded</a>',
     ),
   );
+});
+
+test('verifyReleaseTag rejects stale package-lock.json versions and rewriteRelativeLinks preserves entity-decoded trailing spaces and NBSPs', (t) => {
+  // 1. Stale root or workspace versions in package-lock.json must fail verification.
+  const staleRootLock = makeFixture(t, { version: '1.0.1', lockfileVersion: '1.0.0' });
+  const staleRootRes = verifyReleaseTag({ root: staleRootLock, tag: 'v1.0.1' });
+  assert.equal(staleRootRes.ok, false);
+  assert.ok(staleRootRes.errors.some((e) => e.includes('package-lock.json version')));
+
+  const staleWsLock = makeFixture(t, {
+    version: '1.0.1',
+    lockfileWorkspaceVersions: { server: '1.0.0' },
+  });
+  const staleWsRes = verifyReleaseTag({ root: staleWsLock, tag: 'v1.0.1' });
+  assert.equal(staleWsRes.ok, false);
+  assert.ok(staleWsRes.errors.some((e) => e.includes('package-lock.json workspace')));
+
+  const missingLock = makeFixture(t, { version: '1.0.1', omitLockfile: true });
+  const missingLockRes = verifyReleaseTag({ root: missingLock, tag: 'v1.0.1' });
+  assert.equal(missingLockRes.ok, false);
+  assert.ok(missingLockRes.errors.some((e) => e.includes('Missing package-lock.json')));
+
+  // 2. Entity-decoded trailing spaces (`&#32;`) and NBSPs (`&#160;`) are preserved in Markdown destinations.
+  const root = mkdtempSync(join(tmpdir(), 'nexus-release-entity-trailing-ws-'));
+  mkdirSync(join(root, 'docs'), { recursive: true });
+  writeFileSync(join(root, 'docs', 'operations.md'), '# Operations\n');
+  writeFileSync(join(root, 'docs', 'operations.md\u00a0'), '# Operations NBSP\n');
+
+  const out = rewriteRelativeLinks(
+    [
+      '[Keep query](docs/operations.md?label=release&#32;)',
+      '[Keep filename](docs/operations.md&#160;)',
+      '[Keep angle](< docs/operations.md >)',
+      '[Empty]()',
+      '[Empty angle](<>)',
+    ].join('\n'),
+    {
+      root,
+      repo: 'ferrum-edge/ferrum-nexus',
+      ref: 'abc123',
+      sourceFile: 'CHANGELOG.md',
+    },
+  );
+  assert.ok(
+    out.includes(
+      '[Keep query](https://github.com/ferrum-edge/ferrum-nexus/blob/abc123/docs/operations.md?label=release%20)',
+    ),
+  );
+  assert.ok(
+    out.includes(
+      '[Keep filename](https://github.com/ferrum-edge/ferrum-nexus/blob/abc123/docs/operations.md%C2%A0)',
+    ),
+  );
+  assert.ok(
+    out.includes(
+      '[Keep angle](<https://github.com/ferrum-edge/ferrum-nexus/blob/abc123/docs/operations.md>)',
+    ),
+  );
+  assert.ok(out.includes('[Empty]()'));
+  assert.ok(out.includes('[Empty angle](<>)'));
 });

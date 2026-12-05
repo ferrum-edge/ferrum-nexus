@@ -96,25 +96,27 @@ See [known limitations](known-limitations.md) for the current standing limits.
 ## Release step
 
 1. Merge the release preparation PR (updating `package.json`, the workspace manifests,
-   `release/compatibility.env`, `CHANGELOG.md`, and this file) and require every check,
-   `acceptance` included, to pass on the merge commit on `main`.
+   `package-lock.json` via `npm install --package-lock-only`, `release/compatibility.env`,
+   `CHANGELOG.md`, and this file) and require every check, `acceptance` included, to pass
+   on the merge commit on `main`.
 2. Push an annotated version tag at that verified merge commit SHA
    (`git tag -a v<version> -m "Ferrum Nexus v<version>" <merge-commit-sha>` and
    `git push origin v<version>`). The tag
    must follow lowercase `v<major>.<minor>.<patch>` (optionally `-<prerelease>` with
    valid lowercase SemVer prerelease identifiers; `+build` metadata, uppercase letters,
    and a `.lock` suffix are rejected), pass `git check-ref-format refs/tags/v<version>`,
-   and match `package.json`, every workspace manifest, and `NEXUS_RELEASE_TAG` in
-   `release/compatibility.env` — verify before pushing because the repository ruleset
-   protects `v*` tags from updates and deletions. Once pushed and fetched, reachable `v*`
-   tags are visible to `git describe --tags`; consumers should install a published
-   release tag from the GitHub Releases page once the gate passes.
+   and match `package.json`, every workspace manifest, `package-lock.json`, and
+   `NEXUS_RELEASE_TAG` in `release/compatibility.env` — verify before pushing because the
+   repository ruleset protects `v*` tags from updates and deletions. Once pushed and
+   fetched, reachable `v*` tags are visible to `git describe --tags`; consumers should
+   install a published release tag from the GitHub Releases page once the gate passes.
 3. For releases whose tagged commit contains `.github/workflows/release.yml`, pushing the
    `v*` tag runs the automated **Release** workflow with zero manual publishing steps:
    - Verifies the tag matches `v<package.json version>`, every workspace `package.json`,
-     and `NEXUS_RELEASE_TAG` in [`release/compatibility.env`](../release/compatibility.env),
-     that the tagged commit is reachable from `origin/main`, and that the `CI` workflow on
-     `main` (`acceptance` included) succeeded for that commit.
+     `package-lock.json` (root and workspace versions), and `NEXUS_RELEASE_TAG` in
+     [`release/compatibility.env`](../release/compatibility.env), that the tagged commit is
+     reachable from `origin/main`, and that the `CI` workflow on `main` (`acceptance`
+     included) succeeded for that commit.
    - Runs the release build, typecheck, test, format, pin, and quickstart-config checks.
    - Runs the **verbatim quickstart gate** (`.github/workflows/quickstart-gate.yml`)
      against the verified commit. In a clean hosted runner it checks out the commit, runs

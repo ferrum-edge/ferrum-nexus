@@ -483,8 +483,9 @@ function readWorkspaceVersions(repoRoot, rootManifest) {
 
 /**
  * Verify that `tag` is a valid lowercase SemVer `v*` tag matching root
- * `package.json`, every npm workspace `package.json`, and `NEXUS_RELEASE_TAG`
- * in `release/compatibility.env`.
+ * `package.json`, `package-lock.json` (root and every workspace entry), every
+ * npm workspace `package.json`, and `NEXUS_RELEASE_TAG` in
+ * `release/compatibility.env`.
  */
 export function verifyReleaseTag({ root = process.cwd(), tag }) {
   const repoRoot = resolve(root);
@@ -529,6 +530,82 @@ export function verifyReleaseTag({ root = process.cwd(), tag }) {
       errors.push(
         `Tag ${tag} does not match workspace ${workspaceName} version (${version ?? 'missing'}).`,
       );
+    }
+  }
+
+  const lockfilePath = join(repoRoot, 'package-lock.json');
+  if (!existsSync(lockfilePath)) {
+    errors.push('Missing package-lock.json.');
+  } else {
+    let lockfile;
+    try {
+      lockfile = JSON.parse(readFileSync(lockfilePath, 'utf8'));
+    } catch (error) {
+      errors.push(`Unable to read package-lock.json: ${error.message}`);
+      lockfile = null;
+    }
+    if (lockfile && typeof lockfile === 'object' && !Array.isArray(lockfile)) {
+      if (typeof lockfile.version !== 'string' || lockfile.version !== parsed.version) {
+        errors.push(
+          `Tag ${tag} does not match package-lock.json version (${String(lockfile.version)}).`,
+        );
+      }
+      const lockPackages =
+        lockfile.packages &&
+        typeof lockfile.packages === 'object' &&
+        !Array.isArray(lockfile.packages)
+          ? lockfile.packages
+          : null;
+      if (!lockPackages) {
+        errors.push('package-lock.json is missing packages metadata.');
+      } else {
+        const rootLockEntry = lockPackages[''];
+        if (
+          !rootLockEntry ||
+          typeof rootLockEntry !== 'object' ||
+          rootLockEntry.version !== parsed.version
+        ) {
+          errors.push(
+            `Tag ${tag} does not match package-lock.json root package version (${String(rootLockEntry?.version)}).`,
+          );
+        }
+        const lockWorkspacesByName = new Map();
+        for (const [pkgKey, entry] of Object.entries(lockPackages)) {
+          if (
+            !pkgKey ||
+            pkgKey.startsWith('node_modules/') ||
+            pkgKey.includes('/node_modules/') ||
+            !entry ||
+            typeof entry !== 'object' ||
+            entry.link
+          ) {
+            continue;
+          }
+          const wsName =
+            typeof entry.name === 'string' && entry.name ? entry.name : posix.basename(pkgKey);
+          const list = lockWorkspacesByName.get(wsName) ?? [];
+          list.push({ key: pkgKey, version: entry.version });
+          lockWorkspacesByName.set(wsName, list);
+        }
+        for (const workspaceName of Object.keys(workspaceVersions).sort((a, b) =>
+          a.localeCompare(b),
+        )) {
+          const entries = lockWorkspacesByName.get(workspaceName);
+          if (!entries || entries.length === 0) {
+            errors.push(`package-lock.json is missing workspace entry for ${workspaceName}.`);
+            continue;
+          }
+          for (const entry of entries) {
+            if (entry.version !== parsed.version) {
+              errors.push(
+                `Tag ${tag} does not match package-lock.json workspace ${workspaceName} (${entry.key}) version (${String(entry.version)}).`,
+              );
+            }
+          }
+        }
+      }
+    } else if (lockfile !== null) {
+      errors.push('package-lock.json must contain a JSON object.');
     }
   }
 
@@ -4516,16 +4593,15 @@ function rewriteRelativeTarget(
   },
 ) {
   const effectiveRaw = inGfmTableCell ? rawTarget.replace(/\\\|/g, '|') : rawTarget;
-  const trimmed = effectiveRaw.trim();
+  const trimmed = effectiveRaw.replace(/^[\t\n\f\r ]+|[\t\n\f\r ]+$/g, '');
   const isAngleBracketed = !forHtml && trimmed.startsWith('<') && trimmed.endsWith('>');
-  const unwrapped = (
-    forHtml
-      ? (alreadyDecoded
-          ? trimmed
-          : decodeHtmlEntitiesOnly(trimmed, { html5Numeric: true })
-        ).replace(/[\t\r\n]/g, '')
-      : decodeCommonMarkDestination(isAngleBracketed ? trimmed.slice(1, -1) : trimmed)
-  ).trim();
+  const unwrapped = forHtml
+    ? (alreadyDecoded ? trimmed : decodeHtmlEntitiesOnly(trimmed, { html5Numeric: true }))
+        .replace(/[\t\r\n]/g, '')
+        .replace(/^[\x00-\x20]+|[\x00-\x20]+$/g, '')
+    : decodeCommonMarkDestination(
+        isAngleBracketed ? trimmed.slice(1, -1).replace(/^[ \t]+|[ \t]+$/g, '') : trimmed,
+      );
   if (!unwrapped || unwrapped.startsWith('//') || /^[A-Za-z][A-Za-z0-9+.-]*:/.test(unwrapped)) {
     return rawTarget;
   }

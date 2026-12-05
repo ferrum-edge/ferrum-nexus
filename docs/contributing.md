@@ -178,10 +178,10 @@ that block has its own gate:
   commit's `CI` `push` run on `main` is still within GitHub Actions' run-retention window
   (default 90 days) if GitHub suppressed the push event (such as pushing more than three tags at
   once or using `GITHUB_TOKEN`): verifies the tag matches `package.json`, the workspace manifests,
-  and `release/compatibility.env`, is reachable from `origin/main`, and has a green `CI` push run
-  on `main` (`acceptance` included), runs build/test/pin/quickstart-config checks, invokes
-  **`quickstart-gate.yml`**, and idempotently publishes the GitHub Release from `CHANGELOG.md`
-  (falling back to `docs/release-notes.md` or generated notes)
+  `package-lock.json`, and `release/compatibility.env`, is reachable from `origin/main`, and has a
+  green `CI` push run on `main` (`acceptance` included), runs build/test/pin/quickstart-config
+  checks, invokes **`quickstart-gate.yml`**, and idempotently publishes the GitHub Release from
+  `CHANGELOG.md` (falling back to `docs/release-notes.md` or generated notes)
   ([release step](release-notes.md#release-step)).
 - **`quickstart-gate.yml`** (`.github/workflows/`) checks out a release in a clean hosted runner,
   runs the lines between the README's `compose-quickstart` markers exactly as written, and follows
