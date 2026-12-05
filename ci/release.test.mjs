@@ -1586,3 +1586,51 @@ test('rewriteRelativeLinks resolves query-only links against the commit-pinned s
     '# Ferrum Nexus v1.2.4 — release notes\n\nSee [line 3](https://github.com/ferrum-edge/ferrum-nexus/blob/abc1234/docs/release-notes.md?plain=1#L3).',
   );
 });
+
+test('extractChangelogSection and rewriteRelativeLinks handle single-dash Setext headings, colon headings, quoted-list fences, and autolinks', () => {
+  const changelog = [
+    '## v1.2.3: Bug fixes',
+    '',
+    'Notes for v1.2.3 with <https://example.com/docs/[name](guide)> and [real](docs/guide.md).',
+    '',
+    '- > ```md',
+    '  > [literal](docs/literal.md)',
+    '  > ```',
+    '',
+    '[1.2.2]',
+    '-',
+    '',
+    'Notes for v1.2.2.',
+  ].join('\n');
+
+  const section123 = extractChangelogSection(changelog, '1.2.3');
+  assert.equal(
+    section123,
+    [
+      'Notes for v1.2.3 with <https://example.com/docs/[name](guide)> and [real](docs/guide.md).',
+      '',
+      '- > ```md',
+      '  > [literal](docs/literal.md)',
+      '  > ```',
+    ].join('\n'),
+  );
+
+  const rewritten = rewriteRelativeLinks(section123, {
+    repo: 'ferrum-edge/ferrum-nexus',
+    ref: 'abc123',
+    sourceFile: 'CHANGELOG.md',
+  });
+  assert.equal(
+    rewritten,
+    [
+      'Notes for v1.2.3 with <https://example.com/docs/[name](guide)> and [real](https://github.com/ferrum-edge/ferrum-nexus/blob/abc123/docs/guide.md).',
+      '',
+      '- > ```md',
+      '  > [literal](docs/literal.md)',
+      '  > ```',
+    ].join('\n'),
+  );
+
+  // Single-dash Setext heading also matches when extracting 1.2.2 directly.
+  assert.equal(extractChangelogSection(changelog, '1.2.2'), 'Notes for v1.2.2.');
+});

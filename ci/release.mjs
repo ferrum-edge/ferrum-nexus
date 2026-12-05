@@ -894,6 +894,12 @@ function matchHtmlBlockStart(line, { allowType7 = false } = {}) {
   return null;
 }
 
+function canListItemInterruptParagraph(probe, listMatch) {
+  if (listMatch.remainingRest.trim() === '') return false;
+  const ordMatch = /^(\d{1,9})[.)]/.exec(probe);
+  return !ordMatch || Number(ordMatch[1]) === 1;
+}
+
 function isParagraphInterruptingLine(line, blockquoteDepth, baseListIndent) {
   const { depth, rest } = stripBlockquoteMarkers(line);
   if (depth > blockquoteDepth) return true;
@@ -903,10 +909,12 @@ function isParagraphInterruptingLine(line, blockquoteDepth, baseListIndent) {
   const stripped = stripLeadingColumns(rest, stripCols);
   if (/^ {0,3}(?:`{3,}|~{3,})/.test(stripped)) return true;
   if (/^ {0,3}#{1,6}(?:[ \t]|$)/.test(stripped)) return true;
-  if (/^ {0,3}(?:[-*_][ \t]*){3,}$/.test(stripped)) return true;
-  if (matchHtmlBlockStart(stripped)) return true;
+  if (isThematicBreak(stripped)) return true;
+  if (matchHtmlBlockStart(stripped, { allowType7: false })) return true;
   const relIndent = leadingIndent - stripCols;
-  if (relIndent <= 3 && matchListItemMarker(stripped.replace(/^[ \t]+/, ''), leadingIndent)) {
+  const probe = stripped.replace(/^[ \t]+/, '');
+  const listMatch = relIndent <= 3 ? matchListItemMarker(probe, leadingIndent) : null;
+  if (listMatch && canListItemInterruptParagraph(probe, listMatch)) {
     return true;
   }
   return false;
@@ -948,7 +956,13 @@ function createMarkdownState() {
       preBqIndent: 0,
     },
     htmlBlock: null,
-    comment: { inComment: false, codeSpanTicks: 0, containerIndent: 0, blockquoteDepth: 0 },
+    comment: {
+      inComment: false,
+      codeSpanTicks: 0,
+      containerIndent: 0,
+      blockquoteDepth: 0,
+      preBqIndent: 0,
+    },
     inIndentedCode: false,
     canStartBlock: true,
     listStack: [],
@@ -964,11 +978,19 @@ function createMarkdownState() {
 function classifyMarkdownLine(lines, index, state) {
   const line = lines[index];
   if (state.comment.inComment) {
+    const commentLineAfterPreBq =
+      state.comment.preBqIndent > 0 && measureLeadingIndent(line) >= state.comment.preBqIndent
+        ? stripLeadingColumns(line, state.comment.preBqIndent)
+        : line;
+    const commentPreBqOk =
+      state.comment.preBqIndent === 0 ||
+      line.trim() === '' ||
+      measureLeadingIndent(line) >= state.comment.preBqIndent;
     const { depth: commentBqDepth, rest: commentRest } = stripBlockquoteMarkers(
-      line,
+      commentLineAfterPreBq,
       state.comment.blockquoteDepth,
     );
-    const leftBlockquote = commentBqDepth < state.comment.blockquoteDepth;
+    const leftBlockquote = !commentPreBqOk || commentBqDepth < state.comment.blockquoteDepth;
     const dedentedOutOfList =
       commentRest.trim() !== '' &&
       measureLeadingIndent(commentRest) < state.comment.containerIndent;
@@ -978,6 +1000,7 @@ function classifyMarkdownLine(lines, index, state) {
       if (!state.comment.inComment) {
         state.comment.containerIndent = 0;
         state.comment.blockquoteDepth = 0;
+        state.comment.preBqIndent = 0;
         state.canStartBlock = true;
       }
       return {
@@ -993,17 +1016,29 @@ function classifyMarkdownLine(lines, index, state) {
     state.comment.inComment = false;
     state.comment.containerIndent = 0;
     state.comment.blockquoteDepth = 0;
+    state.comment.preBqIndent = 0;
     state.canStartBlock = true;
   }
 
   if (state.htmlBlock) {
+    const htmlPreBqIndent = state.htmlBlock.preBqIndent ?? 0;
+    const htmlLineAfterPreBq =
+      htmlPreBqIndent > 0 && measureLeadingIndent(line) >= htmlPreBqIndent
+        ? stripLeadingColumns(line, htmlPreBqIndent)
+        : line;
+    const htmlPreBqOk =
+      htmlPreBqIndent === 0 || line.trim() === '' || measureLeadingIndent(line) >= htmlPreBqIndent;
     const { depth: htmlBqDepth, rest: htmlRest } = stripBlockquoteMarkers(
-      line,
+      htmlLineAfterPreBq,
       state.htmlBlock.blockquoteDepth,
     );
     state.comment.codeSpanTicks = 0;
     if (htmlRest.trim() === '') {
-      if (state.htmlBlock.endPattern && htmlBqDepth >= state.htmlBlock.blockquoteDepth) {
+      if (
+        htmlPreBqOk &&
+        state.htmlBlock.endPattern &&
+        htmlBqDepth >= state.htmlBlock.blockquoteDepth
+      ) {
         return {
           kind: 'html-block',
           visibleText: line,
@@ -1021,6 +1056,7 @@ function classifyMarkdownLine(lines, index, state) {
     } else {
       const htmlLeadingIndent = measureLeadingIndent(htmlRest);
       if (
+        htmlPreBqOk &&
         htmlBqDepth >= state.htmlBlock.blockquoteDepth &&
         htmlLeadingIndent >= state.htmlBlock.containerIndent
       ) {
@@ -1242,6 +1278,15 @@ function classifyMarkdownLine(lines, index, state) {
     while (true) {
       const listMatch = matchListItemMarker(probe, currentIndent);
       if (!listMatch) break;
+      // CommonMark §5.2: an empty list item (e.g. a single-dash Setext underline `-`)
+      // or an ordered list not starting at 1 cannot interrupt a paragraph.
+      if (
+        !matchedListMarker &&
+        !state.canStartBlock &&
+        !canListItemInterruptParagraph(probe, listMatch)
+      ) {
+        break;
+      }
       matchedListMarker = true;
       state.comment.codeSpanTicks = 0;
       state.listStack.push(listMatch.contentIndent);
@@ -1250,6 +1295,18 @@ function classifyMarkdownLine(lines, index, state) {
       currentIndent = listMatch.contentIndent + nextExtra;
       if (nextExtra >= 4 || content.trim() === '') break;
       probe = content.replace(/^[ \t]+/, '');
+    }
+
+    // Peel a blockquote opening on the same line as a list marker (e.g. `- > ```md`)
+    // so fences, HTML blocks, and comments nested inside quoted list items are tracked.
+    if (matchedListMarker && state.blockquoteDepth === 0 && content.trim() !== '') {
+      const innerBq = stripBlockquoteMarkers(content);
+      if (innerBq.depth > 0) {
+        nestedBqInsideList = true;
+        nestedBqPreIndent = state.listStack[state.listStack.length - 1];
+        bqDepth = innerBq.depth;
+        content = innerBq.rest;
+      }
     }
   }
 
@@ -1317,8 +1374,9 @@ function classifyMarkdownLine(lines, index, state) {
     } else {
       state.htmlBlock = {
         endPattern: htmlStart.endPattern,
-        containerIndent: nestedBqInsideList ? nestedBqPreIndent : containerIndent,
+        containerIndent,
         blockquoteDepth: effectiveBqDepth,
+        preBqIndent: nestedBqInsideList ? nestedBqPreIndent : 0,
       };
       state.canStartBlock = false;
     }
@@ -1342,8 +1400,9 @@ function classifyMarkdownLine(lines, index, state) {
     paragraphHasClosingCodeSpan(lines, index, ticks, effectiveBqDepth, containerIndent),
   );
   if (state.comment.inComment) {
-    state.comment.containerIndent = nestedBqInsideList ? nestedBqPreIndent : containerIndent;
+    state.comment.containerIndent = containerIndent;
     state.comment.blockquoteDepth = effectiveBqDepth;
+    state.comment.preBqIndent = nestedBqInsideList ? nestedBqPreIndent : 0;
   }
   state.canStartBlock =
     info.kind === 'comment' || (matchedListMarker && content.trim() === '') || blockBoundary;
@@ -1596,9 +1655,39 @@ function hasVisibleMarkdownContent(lines) {
 }
 
 /**
- * Find closing `]` matching `[` at `startIdx`, skipping backslash escapes and
- * inline code spans. When `allowNested` is true, permits balanced nested `[...]`
- * (for linked images such as `[![badge](badge.png)](README.md)`).
+ * Return the index of the closing `>` if `text` starts with a CommonMark §6.5
+ * URI or email autolink at `startIdx`, or `-1` otherwise.
+ */
+function findAutolinkEnd(text, startIdx) {
+  if (text[startIdx] !== '<') return -1;
+  const closeIdx = text.indexOf('>', startIdx + 1);
+  if (closeIdx === -1) return -1;
+  const inner = text.slice(startIdx + 1, closeIdx);
+  const schemeMatch = /^[A-Za-z][A-Za-z0-9+.-]{1,31}:/.exec(inner);
+  if (schemeMatch) {
+    for (let k = schemeMatch[0].length; k < inner.length; k += 1) {
+      const code = inner.charCodeAt(k);
+      if (code <= 0x20 || code === 0x7f || code === 0x3c || code === 0x3e) {
+        return -1;
+      }
+    }
+    return closeIdx;
+  }
+  if (
+    /^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$/.test(
+      inner,
+    )
+  ) {
+    return closeIdx;
+  }
+  return -1;
+}
+
+/**
+ * Find closing `]` matching `[` at `startIdx`, skipping backslash escapes,
+ * inline code spans, HTML comments, and autolinks. When `allowNested` is true,
+ * permits balanced nested `[...]` (for linked images such as
+ * `[![badge](badge.png)](README.md)`).
  */
 function findMatchingBracket(
   text,
@@ -1629,6 +1718,13 @@ function findMatchingBracket(
       if (closeIdx === -1) return -1;
       i = closeIdx + 3;
       continue;
+    }
+    if (ch === '<') {
+      const autolinkEnd = findAutolinkEnd(text, i);
+      if (autolinkEnd !== -1) {
+        i = autolinkEnd + 1;
+        continue;
+      }
     }
     if (ch === '[') {
       if (!allowNested) return -1;
@@ -1679,6 +1775,13 @@ function collectReferencedLabelsInChunk(text, referenced, usage = null, footnote
       const closeIdx = findClosingCodeSpan(text, i + ticks, ticks);
       i = closeIdx !== -1 ? closeIdx + ticks : i + ticks;
       continue;
+    }
+    if (ch === '<') {
+      const autolinkEnd = findAutolinkEnd(text, i);
+      if (autolinkEnd !== -1) {
+        i = autolinkEnd + 1;
+        continue;
+      }
     }
     if (ch === '[') {
       const isImg = isUnescapedBangBefore(text, i);
@@ -1955,7 +2058,9 @@ function extractHeadingVersion(heading) {
     return null;
   }
 
-  const plainMatch = /^(?:`v?([^\s`]+)`|v?([^\s(`]+))(?=$|[ \t(\u2013\u2014:])/.exec(trimmed);
+  const plainMatch = /^(?:`v?([^\s`]+)`|v?([^\s(`\u2013\u2014:]+))(?=$|[ \t(\u2013\u2014:])/.exec(
+    trimmed,
+  );
   return plainMatch ? (plainMatch[1] ?? plainMatch[2]) : null;
 }
 
@@ -2656,6 +2761,15 @@ function rewriteInlineLinksInText(text, ctx, { allowBlockquoteContinuation = fal
       }
       out += text.slice(i);
       break;
+    }
+
+    if (text[i] === '<') {
+      const autolinkEnd = findAutolinkEnd(text, i);
+      if (autolinkEnd !== -1) {
+        out += text.slice(i, autolinkEnd + 1);
+        i = autolinkEnd + 1;
+        continue;
+      }
     }
 
     if (text[i] === '[') {

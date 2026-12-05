@@ -306,12 +306,17 @@ jobs:
             exit 1
           fi
 
-          # Query drafts explicitly via the REST releases endpoint (requiring a
-          # successful response under `set -euo pipefail`) so a transient draft
-          # lookup error can never be masked as "not found".
-          draft_url=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
-            --jq '.[]' \
-            | jq -rs --arg tag "$TAG" '[.[] | select(.draft == true and .tag_name == $tag) | .html_url] | first // empty')
+          # Snapshot existing releases (requiring a successful paginated response
+          # under `set -euo pipefail`) to fail closed on an existing same-tag draft
+          # and to detect any higher stable release published concurrently out-of-band.
+          releases_before="$RUNNER_TEMP/releases-before.json"
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq '.[] | {id, tag_name, draft, prerelease, html_url}' \
+            | jq -s '.' > "$releases_before"
+
+          draft_url=$(jq -r --arg tag "$TAG" \
+            '[.[] | select(.draft == true and .tag_name == $tag) | .html_url] | first // empty' \
+            "$releases_before")
           if [ -n "$draft_url" ]; then
             echo "::error::A draft GitHub Release for $TAG already exists at $draft_url; publish or delete the draft before re-running."
             exit 1
@@ -324,16 +329,15 @@ jobs:
             if current_latest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq '.tag_name' 2>"$latest_err"); then
               is_latest_flag=$(node ci/release.mjs is-latest --tag "$TAG" --current-latest "$current_latest")
               if [ "$is_latest_flag" = true ]; then
-                # Publish jobs are serialized by the `release-publish` concurrency
-                # group and `ci/release.mjs is-latest` enforces strict SemVer
-                # ordering, so pass `make_latest=true` explicitly (avoiding
-                # GitHub's `legacy` tag-date-first ordering).
-                make_latest=true
+                # Create with `legacy` first so GitHub never transiently demotes a
+                # concurrently published newer release, then reconcile SemVer Latest
+                # below if an older maintenance tag had a newer timestamp.
+                make_latest=legacy
               else
                 make_latest=false
               fi
             elif grep -q 'HTTP 404' "$latest_err"; then
-              make_latest=true
+              make_latest=legacy
             else
               cat "$latest_err" >&2
               exit 1
@@ -375,7 +379,65 @@ jobs:
               }')
           fi
 
-          if release_url=$(gh api --method POST "repos/$GITHUB_REPOSITORY/releases" --input - --jq '.html_url' <<< "$payload" 2>"$create_err"); then
+          if create_resp=$(gh api --method POST "repos/$GITHUB_REPOSITORY/releases" --input - <<< "$payload" 2>"$create_err"); then
+            created_id=$(jq -r '.id' <<< "$create_resp")
+            release_url=$(jq -r '.html_url' <<< "$create_resp")
+
+            if [ "$make_latest" = legacy ]; then
+              # 1. If GitHub's date-first `legacy` ordering left Latest on a lower
+              #    SemVer release (e.g., delayed v1.4.0 after a newer-dated v1.3.1),
+              #    promote this release explicitly.
+              after_latest_err="$RUNNER_TEMP/release-after-latest.err"
+              after_latest=""
+              if after_latest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq '.tag_name' 2>"$after_latest_err"); then
+                if [ "$after_latest" != "$TAG" ]; then
+                  should_promote=$(node ci/release.mjs is-latest --tag "$TAG" --current-latest "$after_latest")
+                  if [ "$should_promote" = true ]; then
+                    gh api --method PATCH "repos/$GITHUB_REPOSITORY/releases/$created_id" \
+                      -f make_latest=true >/dev/null
+                    after_latest="$TAG"
+                  fi
+                fi
+              elif grep -q 'HTTP 404' "$after_latest_err"; then
+                gh api --method PATCH "repos/$GITHUB_REPOSITORY/releases/$created_id" \
+                  -f make_latest=true >/dev/null
+                after_latest="$TAG"
+              else
+                cat "$after_latest_err" >&2
+                exit 1
+              fi
+
+              # 2. If a higher SemVer stable release was published concurrently
+              #    out-of-band (not already published in `releases_before`) and our
+              #    create or promote displaced it from Latest, restore it.
+              if [ "$after_latest" = "$TAG" ]; then
+                releases_after="$RUNNER_TEMP/releases-after.json"
+                gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+                  --jq '.[] | select(.draft == false and .prerelease == false) | {id, tag_name}' \
+                  | jq -s '.' > "$releases_after"
+
+                concurrent_new_tags=$(jq -r --slurpfile before "$releases_before" \
+                  '($before[0] | map(select(.draft == false and .prerelease == false) | .id)) as $old_ids
+                   | .[] | select((.id as $id | $old_ids | index($id)) == null) | .tag_name' \
+                  "$releases_after")
+                highest_concurrent=""
+                if [ -n "$concurrent_new_tags" ]; then
+                  highest_concurrent=$(printf '%s\n' "$concurrent_new_tags" | node ci/release.mjs highest-stable)
+                fi
+                if [ -n "$highest_concurrent" ] && [ "$highest_concurrent" != "$TAG" ]; then
+                  still_higher=$(node ci/release.mjs is-latest --tag "$highest_concurrent" --current-latest "$TAG")
+                  if [ "$still_higher" = true ]; then
+                    restore_id=$(jq -r --arg tag "$highest_concurrent" \
+                      '[.[] | select(.tag_name == $tag) | .id] | first // empty' "$releases_after")
+                    if [ -n "$restore_id" ]; then
+                      gh api --method PATCH "repos/$GITHUB_REPOSITORY/releases/$restore_id" \
+                        -f make_latest=true >/dev/null
+                    fi
+                  fi
+                fi
+              fi
+            fi
+
             echo "Created GitHub Release: $release_url"
             printf 'Published GitHub Release for `%s` (notes: `%s`): %s\n' \
               "$TAG" "$NOTES_SOURCE" "$release_url" >> "$GITHUB_STEP_SUMMARY"
