@@ -1321,6 +1321,7 @@ function classifyMarkdownLine(lines, index, state) {
       ) {
         return {
           kind: 'html-block',
+          isRawHtmlBlock: true,
           visibleText: line,
           startedInsideComment: false,
           unclosedCommentIdx: -1,
@@ -1340,6 +1341,7 @@ function classifyMarkdownLine(lines, index, state) {
         htmlBqDepth >= state.htmlBlock.blockquoteDepth &&
         htmlLeadingIndent >= state.htmlBlock.containerIndent
       ) {
+        const isRawHtmlBlock = Boolean(state.htmlBlock.endPattern);
         if (state.htmlBlock.endPattern && state.htmlBlock.endPattern.test(htmlRest)) {
           state.htmlBlock = null;
           state.canStartBlock = true;
@@ -1349,6 +1351,7 @@ function classifyMarkdownLine(lines, index, state) {
         state.inIndentedCode = false;
         return {
           kind: 'html-block',
+          isRawHtmlBlock,
           visibleText: line,
           startedInsideComment: false,
           unclosedCommentIdx: -1,
@@ -1702,6 +1705,7 @@ function classifyMarkdownLine(lines, index, state) {
     }
     return {
       kind: 'html-block',
+      isRawHtmlBlock: Boolean(htmlStart.endPattern),
       visibleText: line,
       startedInsideComment: false,
       unclosedCommentIdx: -1,
@@ -2852,6 +2856,203 @@ function isGfmTableStart(headerLine, delimiterLine) {
   return headerCells > 0 && headerCells === delimCells;
 }
 
+function updateDetailsDepth(line, depth, { isHtmlBlock = false } = {}) {
+  let nextDepth = depth;
+  let i = 0;
+  while (i < line.length) {
+    const ch = line[i];
+    if (!isHtmlBlock && ch === '\\' && i + 1 < line.length) {
+      i += 2;
+      continue;
+    }
+    if (!isHtmlBlock && ch === '`') {
+      let ticks = 1;
+      while (i + ticks < line.length && line[i + ticks] === '`') ticks += 1;
+      const closeIdx = findClosingCodeSpan(line, i + ticks, ticks);
+      i = closeIdx !== -1 ? closeIdx + ticks : i + ticks;
+      continue;
+    }
+    if (line.startsWith('<!--', i)) {
+      const closeIdx = line.indexOf('-->', i + 4);
+      if (closeIdx !== -1) {
+        i = closeIdx + 3;
+        continue;
+      }
+      if (isHtmlBlock) break;
+      i += 4;
+      continue;
+    }
+    if (ch === '<') {
+      const tagEnd = findInlineHtmlTagEnd(line, i);
+      if (tagEnd !== -1) {
+        const inner = line.slice(i + 1, tagEnd);
+        if (/^details(?:[ \t\r\n/]|$)/i.test(inner)) {
+          nextDepth += 1;
+        } else if (/^\/details(?:[ \t\r\n]|$)/i.test(inner)) {
+          nextDepth = Math.max(0, nextDepth - 1);
+        }
+        i = tagEnd + 1;
+        continue;
+      }
+      if (isHtmlBlock && /^<details(?:[ \t]|$)/i.test(line.slice(i))) {
+        nextDepth += 1;
+        break;
+      }
+    }
+    i += 1;
+  }
+  return nextDepth;
+}
+
+function decodeHtmlEntitiesOnly(value) {
+  return value.replace(
+    /&#([0-9]{1,7});|&#[xX]([0-9A-Fa-f]{1,6});|&([A-Za-z][A-Za-z0-9]{1,31});/g,
+    (full, dec, hex, named) => {
+      if (dec !== undefined || hex !== undefined) {
+        const cp = Number.parseInt(dec ?? hex, dec !== undefined ? 10 : 16);
+        if (!Number.isFinite(cp) || cp === 0 || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) {
+          return '\uFFFD';
+        }
+        return String.fromCodePoint(cp);
+      }
+      return HTML5_NAMED_ENTITIES[named] ?? full;
+    },
+  );
+}
+
+function parseGfmTableCells(row) {
+  let trimmed = row.trim();
+  if (trimmed.startsWith('|')) trimmed = trimmed.slice(1);
+  if (trimmed.endsWith('|') && !/(?:^|[^\\])(?:\\\\)*\\\|$/.test(trimmed)) {
+    trimmed = trimmed.slice(0, -1);
+  }
+  return splitGfmTableRowSegments(trimmed).map((cell) => cell.replace(/\\\|/g, '|'));
+}
+
+function extractRenderedInlineText(text, definedLabels = null) {
+  let out = '';
+  let i = 0;
+  while (i < text.length) {
+    const ch = text[i];
+    if (
+      ch === '\\' &&
+      i + 1 < text.length &&
+      /[!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~]/.test(text[i + 1])
+    ) {
+      out += text[i + 1];
+      i += 2;
+      continue;
+    }
+    if (ch === '`') {
+      let ticks = 1;
+      while (i + ticks < text.length && text[i + ticks] === '`') ticks += 1;
+      const closeIdx = findClosingCodeSpan(text, i + ticks, ticks);
+      if (closeIdx !== -1) {
+        let content = text.slice(i + ticks, closeIdx).replace(/\n/g, ' ');
+        if (
+          content.length >= 2 &&
+          content.startsWith(' ') &&
+          content.endsWith(' ') &&
+          content.trim() !== ''
+        ) {
+          content = content.slice(1, -1);
+        }
+        out += content;
+        i = closeIdx + ticks;
+        continue;
+      }
+      out += '`'.repeat(ticks);
+      i += ticks;
+      continue;
+    }
+    if (text.startsWith('<!--', i)) {
+      const closeIdx = text.indexOf('-->', i + 4);
+      if (closeIdx !== -1) {
+        i = closeIdx + 3;
+        continue;
+      }
+      out += '<!--';
+      i += 4;
+      continue;
+    }
+    if (ch === '<') {
+      const autolinkEnd = findAutolinkEnd(text, i);
+      if (autolinkEnd !== -1) {
+        out += text.slice(i + 1, autolinkEnd);
+        i = autolinkEnd + 1;
+        continue;
+      }
+      const htmlTagEnd = findInlineHtmlTagEnd(text, i);
+      if (htmlTagEnd !== -1) {
+        i = htmlTagEnd + 1;
+        continue;
+      }
+    }
+    if ((ch === '!' && text[i + 1] === '[') || ch === '[') {
+      const bracketStart = ch === '!' ? i + 1 : i;
+      const closeBracket = findMatchingBracket(text, bracketStart, { allowNested: true });
+      if (closeBracket !== -1) {
+        const inner = text.slice(bracketStart + 1, closeBracket);
+        const next = text[closeBracket + 1];
+        if (next === '(') {
+          const tail = parseInlineLinkTail(text, closeBracket + 1);
+          if (tail) {
+            out += extractRenderedInlineText(inner, definedLabels);
+            i = tail.closeIdx + 1;
+            continue;
+          }
+        }
+        if (next === '[' && definedLabels) {
+          const secondClose = findMatchingBracket(text, closeBracket + 1);
+          if (secondClose !== -1) {
+            const labelText = text.slice(closeBracket + 2, secondClose);
+            const rawLabel = labelText.length > 0 ? labelText : inner;
+            if (rawLabel && definedLabels.has(normalizeLabel(rawLabel))) {
+              out += extractRenderedInlineText(inner, definedLabels);
+              i = secondClose + 1;
+              continue;
+            }
+          }
+        }
+        if (definedLabels && inner && definedLabels.has(normalizeLabel(inner))) {
+          out += extractRenderedInlineText(inner, definedLabels);
+          i = closeBracket + 1;
+          continue;
+        }
+      }
+    }
+    if (ch === '*' || ch === '_' || ch === '~') {
+      let runEnd = i;
+      while (runEnd < text.length && text[runEnd] === ch) runEnd += 1;
+      const prev = i > 0 ? text[i - 1] : '';
+      const next = runEnd < text.length ? text[runEnd] : '';
+      const intraword =
+        (ch === '_' || ch === '~') && /[A-Za-z0-9]/.test(prev) && /[A-Za-z0-9]/.test(next);
+      if (!intraword) {
+        i = runEnd;
+        continue;
+      }
+      out += text.slice(i, runEnd);
+      i = runEnd;
+      continue;
+    }
+    if (ch === '&') {
+      const entityMatch =
+        /^&#([0-9]{1,7});|^&#[xX]([0-9A-Fa-f]{1,6});|^&([A-Za-z][A-Za-z0-9]{1,31});/.exec(
+          text.slice(i),
+        );
+      if (entityMatch) {
+        out += decodeHtmlEntitiesOnly(entityMatch[0]);
+        i += entityMatch[0].length;
+        continue;
+      }
+    }
+    out += ch;
+    i += 1;
+  }
+  return out.replace(/[ \t\r\n]+/g, ' ').trim();
+}
+
 /**
  * Extract the markdown body for `version` from a Keep a Changelog file.
  * Supports CommonMark 0–3-space indented ATX headings (even when a heading line
@@ -3004,6 +3205,7 @@ export function extractChangelogSection(markdown, version) {
     const pendingSetextTexts = [];
     let inLazyContainerParagraph = false;
     let inGfmTable = false;
+    let detailsDepth = 0;
 
     function resetPendingSetext() {
       pendingSetextStartIdx = -1;
@@ -3020,6 +3222,7 @@ export function extractChangelogSection(markdown, version) {
         skippingHeadingComment = false;
         const remainder = line.slice(closeIdx + 3).replace(/^[ \t]+/, '');
         if (remainder.trim() !== '') {
+          detailsDepth = updateDetailsDepth(remainder, detailsDepth, { isHtmlBlock: false });
           captured.push({ index: i, line: remainder });
         }
         continue;
@@ -3032,6 +3235,17 @@ export function extractChangelogSection(markdown, version) {
         info.startedInsideComment ||
         info.inContainer
       ) {
+        if (info.kind === 'html-block' && !info.isRawHtmlBlock && !info.inContainer) {
+          detailsDepth = updateDetailsDepth(line, detailsDepth, { isHtmlBlock: true });
+        } else if (
+          info.startedInsideComment &&
+          !info.inContainer &&
+          info.visibleText.trim() !== ''
+        ) {
+          detailsDepth = updateDetailsDepth(info.visibleText, detailsDepth, {
+            isHtmlBlock: false,
+          });
+        }
         resetPendingSetext();
         inGfmTable = false;
         inLazyContainerParagraph =
@@ -3049,8 +3263,11 @@ export function extractChangelogSection(markdown, version) {
       }
 
       // Setext heading underline (`===` level 1, `---` level 2) immediately
-      // following an uninterrupted top-level paragraph line.
-      const setextMatch = pendingSetextTexts.length > 0 ? /^ {0,3}(=+|-+)[ \t]*$/.exec(line) : null;
+      // following an uninterrupted top-level paragraph line outside `<details>`.
+      const setextMatch =
+        detailsDepth === 0 && pendingSetextTexts.length > 0
+          ? /^ {0,3}(=+|-+)[ \t]*$/.exec(line)
+          : null;
       if (setextMatch) {
         const level = setextMatch[1][0] === '=' ? 1 : 2;
         inLazyContainerParagraph = false;
@@ -3074,8 +3291,9 @@ export function extractChangelogSection(markdown, version) {
       }
 
       // ATX headings must begin with `#` on the raw line (a leading inline HTML
-      // comment such as `<!-- note --> ## [1.2.2]` is not an ATX heading).
-      if (/^ {0,3}#{1,2}(?:[ \t]|$)/.test(line)) {
+      // comment such as `<!-- note --> ## [1.2.2]` is not an ATX heading) and
+      // must be outside collapsible `<details>` blocks.
+      if (detailsDepth === 0 && /^ {0,3}#{1,2}(?:[ \t]|$)/.test(line)) {
         const headingMatch = /^ {0,3}(#{1,2})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$/.exec(
           info.visibleText,
         );
@@ -3097,6 +3315,9 @@ export function extractChangelogSection(markdown, version) {
         }
       }
 
+      const prevDetailsDepth = detailsDepth;
+      detailsDepth = updateDetailsDepth(info.visibleText, detailsDepth, { isHtmlBlock: false });
+
       if (info.isBlockBoundary) {
         resetPendingSetext();
         inLazyContainerParagraph = false;
@@ -3116,6 +3337,8 @@ export function extractChangelogSection(markdown, version) {
         resetPendingSetext();
         inGfmTable = true;
       } else if (
+        prevDetailsDepth === 0 &&
+        detailsDepth === 0 &&
         info.kind === 'prose' &&
         !inLazyContainerParagraph &&
         !defLineIndices.has(i) &&
@@ -3226,22 +3449,46 @@ export function extractChangelogSection(markdown, version) {
  */
 export function releaseNotesMatchesNexusTag(markdown, tag) {
   const lines = markdown.replace(/\r\n?/g, '\n').split('\n');
-  const nexusRowPattern =
-    /^[ \t]*\|?[ \t]*(?:\*\*)?Ferrum Nexus(?:\*\*)?[ \t]*\|[ \t]*([^|\r\n]+?)[ \t]*(?:\||$)/i;
-  const nexusTitlePrefix = /^`?Ferrum Nexus`?(?:[ \t]*[—–:-])?[ \t]+`?(.*)$/i;
+  const nexusTitlePrefix = /^Ferrum Nexus(?:[ \t]*[—–:-])?[ \t]+(.*)$/i;
   const exactTagAtStart = new RegExp(`^${escapeRegExp(tag)}(?![0-9A-Za-z_+-]|\\.[0-9A-Za-z_-])`);
 
-  // Extract top-level headings (both ATX and Setext) and actual GFM table body rows.
+  // Extract top-level headings (both ATX and Setext), reference definitions,
+  // and actual GFM table body rows.
   const events = [];
+  const definedLabels = new Set();
   const state = createMarkdownState();
   const pendingSetext = [];
   let inLazyContainerParagraph = false;
   let gfmTablePhase = 0; // 0 = none, 1 = next line is delimiter row, 2 = body rows
+  let detailsDepth = 0;
   let canStartDef = true;
 
   for (let i = 0; i < lines.length; i += 1) {
     const raw = lines[i];
     const info = classifyMarkdownLine(lines, i, state);
+    if (
+      info.inContainer &&
+      (info.kind === 'prose' ||
+        (info.kind === 'comment' && info.isInlineComment && !info.startedInsideComment))
+    ) {
+      const containerDef = parseReferenceDefinition(lines, i, canStartDef, info);
+      if (containerDef) {
+        if (containerDef.key) definedLabels.add(containerDef.key);
+        pendingSetext.length = 0;
+        inLazyContainerParagraph = false;
+        gfmTablePhase = 0;
+        state.comment.inComment = false;
+        state.comment.codeSpanTicks = 0;
+        state.comment.containerIndent = 0;
+        state.comment.blockquoteDepth = 0;
+        state.comment.preBqIndent = 0;
+        state.comment.isType2Block = false;
+        i = containerDef.endIndex;
+        canStartDef = true;
+        state.canStartBlock = true;
+        continue;
+      }
+    }
     if (
       info.kind === 'fence' ||
       info.kind === 'indented-code' ||
@@ -3249,11 +3496,16 @@ export function releaseNotesMatchesNexusTag(markdown, tag) {
       info.startedInsideComment ||
       info.inContainer
     ) {
+      if (info.kind === 'html-block' && !info.isRawHtmlBlock && !info.inContainer) {
+        detailsDepth = updateDetailsDepth(raw, detailsDepth, { isHtmlBlock: true });
+      } else if (info.startedInsideComment && !info.inContainer && info.visibleText.trim() !== '') {
+        detailsDepth = updateDetailsDepth(info.visibleText, detailsDepth, { isHtmlBlock: false });
+      }
       pendingSetext.length = 0;
       gfmTablePhase = 0;
       inLazyContainerParagraph =
         info.inContainer && info.kind === 'prose' && !info.isBlank && !info.isBlockBoundary;
-      canStartDef = true;
+      canStartDef = info.inContainer && info.kind === 'prose' ? state.canStartBlock : true;
       continue;
     }
     if (info.isBlank || info.visibleText.trim() === '') {
@@ -3271,6 +3523,7 @@ export function releaseNotesMatchesNexusTag(markdown, tag) {
     ) {
       const def = parseReferenceDefinition(lines, i, canStartDef, info);
       if (def) {
+        if (def.key) definedLabels.add(def.key);
         pendingSetext.length = 0;
         inLazyContainerParagraph = false;
         gfmTablePhase = 0;
@@ -3287,7 +3540,8 @@ export function releaseNotesMatchesNexusTag(markdown, tag) {
       }
     }
 
-    const setextMatch = pendingSetext.length > 0 ? /^ {0,3}(=+|-+)[ \t]*$/.exec(raw) : null;
+    const setextMatch =
+      detailsDepth === 0 && pendingSetext.length > 0 ? /^ {0,3}(=+|-+)[ \t]*$/.exec(raw) : null;
     if (setextMatch) {
       const level = setextMatch[1][0] === '=' ? 1 : 2;
       events.push({ type: 'heading', level, text: pendingSetext.join(' ').trim() });
@@ -3298,9 +3552,11 @@ export function releaseNotesMatchesNexusTag(markdown, tag) {
       continue;
     }
 
-    const atxMatch = /^ {0,3}#{1,2}(?:[ \t]|$)/.test(raw)
-      ? /^ {0,3}(#{1,2})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$/.exec(info.visibleText)
-      : null;
+    const atxSource = info.unclosedCommentIdx !== -1 ? raw.slice(0, info.unclosedCommentIdx) : raw;
+    const atxMatch =
+      detailsDepth === 0 && /^ {0,3}#{1,2}(?:[ \t]|$)/.test(raw)
+        ? /^ {0,3}(#{1,2})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$/.exec(atxSource)
+        : null;
     if (atxMatch) {
       pendingSetext.length = 0;
       inLazyContainerParagraph = false;
@@ -3309,6 +3565,9 @@ export function releaseNotesMatchesNexusTag(markdown, tag) {
       canStartDef = true;
       continue;
     }
+
+    const prevDetailsDepth = detailsDepth;
+    detailsDepth = updateDetailsDepth(info.visibleText, detailsDepth, { isHtmlBlock: false });
 
     if (info.isBlockBoundary) {
       pendingSetext.length = 0;
@@ -3325,7 +3584,7 @@ export function releaseNotesMatchesNexusTag(markdown, tag) {
       continue;
     }
     if (gfmTablePhase === 2) {
-      events.push({ type: 'table-row', text: info.visibleText });
+      events.push({ type: 'table-row', text: raw });
       canStartDef = false;
       continue;
     }
@@ -3345,8 +3604,13 @@ export function releaseNotesMatchesNexusTag(markdown, tag) {
       continue;
     }
 
-    if (info.kind === 'prose' && !inLazyContainerParagraph) {
-      pendingSetext.push(info.visibleText.trim());
+    if (
+      prevDetailsDepth === 0 &&
+      detailsDepth === 0 &&
+      info.kind === 'prose' &&
+      !inLazyContainerParagraph
+    ) {
+      pendingSetext.push(raw.trim());
     } else {
       pendingSetext.length = 0;
     }
@@ -3358,22 +3622,23 @@ export function releaseNotesMatchesNexusTag(markdown, tag) {
   let inSupportedCombination = false;
   for (const ev of events) {
     if (ev.type === 'heading') {
-      inSupportedCombination = ev.level === 2 && /^Supported combination$/i.test(ev.text);
+      const headingText = extractRenderedInlineText(ev.text, definedLabels);
+      inSupportedCombination = ev.level === 2 && /^Supported combination$/i.test(headingText);
       continue;
     }
     if (!inSupportedCombination || ev.type !== 'table-row') continue;
-    const rowMatch = nexusRowPattern.exec(ev.text);
-    if (!rowMatch) continue;
-    const versionCell = rowMatch[1]
-      .trim()
-      .replace(/^`+|`+$/g, '')
-      .trim();
+    const cells = parseGfmTableCells(ev.text);
+    if (cells.length < 2) continue;
+    const componentCell = extractRenderedInlineText(cells[0], definedLabels);
+    if (!/^Ferrum Nexus$/i.test(componentCell)) continue;
+    const versionCell = extractRenderedInlineText(cells[1], definedLabels);
     return versionCell === tag;
   }
 
   for (const ev of events) {
     if (ev.type === 'heading' && ev.level === 1) {
-      const prefixMatch = nexusTitlePrefix.exec(ev.text);
+      const titleText = extractRenderedInlineText(ev.text, definedLabels);
+      const prefixMatch = nexusTitlePrefix.exec(titleText);
       return Boolean(prefixMatch && exactTagAtStart.test(prefixMatch[1]));
     }
   }

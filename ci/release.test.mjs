@@ -2350,3 +2350,101 @@ test('extractChangelogSection, releaseNotesMatchesNexusTag, and rewriteRelativeL
   assert.equal(releaseNotesMatchesNexusTag(fallbackNotes, 'v1.2.3'), true);
   assert.equal(releaseNotesMatchesNexusTag(fallbackNotes, 'v1.2.2'), false);
 });
+
+test('releaseNotesMatchesNexusTag compares rendered cell text and extractChangelogSection preserves headings inside <details>', () => {
+  // Linked component cell with stale version must NOT fall back to the H1 title.
+  const staleLinkedRow = [
+    '# Ferrum Nexus v1.2.3 release notes',
+    '',
+    '## Supported combination',
+    '',
+    '| Component | Version |',
+    '| --- | --- |',
+    '| [Ferrum Nexus](../README.md) | v1.2.2 |',
+  ].join('\n');
+  assert.equal(releaseNotesMatchesNexusTag(staleLinkedRow, 'v1.2.3'), false);
+  assert.equal(releaseNotesMatchesNexusTag(staleLinkedRow, 'v1.2.2'), true);
+
+  // Reference-linked component and linked version cell must both render cleanly.
+  const refLinkedRow = [
+    '# Ferrum Nexus v1.2.3 release notes',
+    '',
+    '## Supported combination',
+    '',
+    '| Component | Version |',
+    '| --- | --- |',
+    '| **[Ferrum Nexus][nexus]** | [`v1.2.2`][rel] |',
+    '',
+    '[nexus]: ../README.md',
+    '[rel]: https://github.com/ferrum-edge/ferrum-nexus/releases/tag/v1.2.2',
+  ].join('\n');
+  assert.equal(releaseNotesMatchesNexusTag(refLinkedRow, 'v1.2.3'), false);
+  assert.equal(releaseNotesMatchesNexusTag(refLinkedRow, 'v1.2.2'), true);
+
+  const matchingLinkedRow = [
+    '# Ferrum Nexus v1.2.2 release notes',
+    '',
+    '## Supported combination',
+    '',
+    '| Component | Version |',
+    '| --- | --- |',
+    '| [Ferrum Nexus](../README.md) | [`v1.2.3`](https://github.com/ferrum-edge/ferrum-nexus/releases/tag/v1.2.3) |',
+  ].join('\n');
+  assert.equal(releaseNotesMatchesNexusTag(matchingLinkedRow, 'v1.2.3'), true);
+
+  // Headings inside `<details>` must not truncate the extracted release section,
+  // while `<details>` inside code spans/fences must not suppress real section boundaries.
+  const changelogWithDetails = [
+    '## [1.2.4] - 2026-12-10',
+    '',
+    '<details>',
+    '<summary>Historical note</summary>',
+    '',
+    '## [1.2.3] - example inside earlier details must not match',
+    '',
+    '</details>',
+    '',
+    '## [1.2.3] - 2026-12-05',
+    '',
+    '- Top-level change mentioning `<details>` in inline code.',
+    '',
+    '```html',
+    '<details>',
+    '```',
+    '',
+    '<details>',
+    '<summary>Database migration</summary>',
+    '',
+    '## Database migration',
+    '',
+    'Run `npm run migrate` before restarting.',
+    '',
+    '<details open>',
+    '<summary>Rollback</summary>',
+    '',
+    'Rollback steps',
+    '---',
+    '',
+    'Restore from backup.',
+    '',
+    '</details>',
+    '',
+    '</details>',
+    '',
+    '- Follow-up fix after the collapsible section.',
+    '',
+    '## [1.2.2] - 2026-11-01',
+    '',
+    '- Older release entry that must not leak.',
+  ].join('\n');
+
+  const extracted = extractChangelogSection(changelogWithDetails, '1.2.3');
+  assert.ok(extracted);
+  assert.ok(extracted.includes('- Top-level change mentioning `<details>` in inline code.'));
+  assert.ok(extracted.includes('## Database migration'));
+  assert.ok(extracted.includes('Run `npm run migrate` before restarting.'));
+  assert.ok(extracted.includes('Restore from backup.'));
+  assert.ok(extracted.includes('- Follow-up fix after the collapsible section.'));
+  assert.ok(!extracted.includes('Older release entry'));
+  assert.ok(!extracted.includes('example inside earlier details'));
+});
