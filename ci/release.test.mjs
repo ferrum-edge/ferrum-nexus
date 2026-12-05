@@ -2105,3 +2105,37 @@ test('extractChangelogSection and rewriteRelativeLinks handle list refs inside q
     /\[other\]: https:\/\/github\.com\/ferrum-edge\/ferrum-nexus\/blob\/abc123\/docs\/api\.md/,
   );
 });
+
+test('resolveReleaseNotes preserves links spanning multiline inline comments and keeps paragraph text after inline comments', () => {
+  const commentEnd = ['-', '-', '>'].join('');
+  const root = mkdtempSync(join(tmpdir(), 'nexus-release-inline-comment-para-'));
+  mkdirSync(join(root, 'docs'), { recursive: true });
+  writeFileSync(join(root, 'docs', 'operations.md'), '# Operations\n');
+  writeFileSync(
+    join(root, 'CHANGELOG.md'),
+    [
+      '## [1.2.3] - 2026-12-05',
+      '',
+      '[Upgrade <!-- note',
+      `continues ${commentEnd} guide](docs/operations.md)`,
+      '',
+      'Follow the setup <!-- inline note',
+      `ends here ${commentEnd}`,
+      '[requirements]: docs/operations.md',
+    ].join('\n'),
+  );
+
+  const resolved = resolveReleaseNotes({
+    root,
+    tag: 'v1.2.3',
+    repo: 'ferrum-edge/ferrum-nexus',
+    ref: 'abc123',
+  });
+  assert.equal(resolved.source, 'CHANGELOG.md');
+  assert.ok(
+    resolved.body.includes(
+      `[Upgrade <!-- note\ncontinues ${commentEnd} guide](https://github.com/ferrum-edge/ferrum-nexus/blob/abc123/docs/operations.md)`,
+    ),
+  );
+  assert.ok(resolved.body.includes('\n[requirements]: docs/operations.md'));
+});

@@ -1206,6 +1206,7 @@ function createMarkdownState() {
       containerIndent: 0,
       blockquoteDepth: 0,
       preBqIndent: 0,
+      isType2Block: false,
       skipUntilLine: -1,
       skipUntilCol: 0,
     },
@@ -1246,6 +1247,7 @@ function classifyMarkdownLine(lines, index, state) {
       const activeCommentBq = state.comment.blockquoteDepth;
       const activeCommentIndent = state.comment.containerIndent;
       const activeCommentPreBq = state.comment.preBqIndent;
+      const wasType2Block = state.comment.isType2Block;
       const info = scanLineHtmlComments(
         line,
         state.comment,
@@ -1273,10 +1275,12 @@ function classifyMarkdownLine(lines, index, state) {
         state.comment.containerIndent = 0;
         state.comment.blockquoteDepth = 0;
         state.comment.preBqIndent = 0;
-        state.canStartBlock = true;
+        state.comment.isType2Block = false;
+        state.canStartBlock = wasType2Block;
       }
       return {
         ...info,
+        isInlineComment: !wasType2Block,
         inContainer: state.blockquoteDepth > 0 || state.listStack.length > 0,
         blockquoteDepth: state.blockquoteDepth,
         containerBaseIndent:
@@ -1289,6 +1293,7 @@ function classifyMarkdownLine(lines, index, state) {
     state.comment.containerIndent = 0;
     state.comment.blockquoteDepth = 0;
     state.comment.preBqIndent = 0;
+    state.comment.isType2Block = false;
     state.canStartBlock = true;
   }
 
@@ -1736,18 +1741,22 @@ function classifyMarkdownLine(lines, index, state) {
         paragraphHasClosingHtmlComment(lines, index, effectiveBqDepth, containerIndent),
     },
   );
+  const isType2CommentLine = type2CommentCol !== -1 || blockBoundary;
   if (state.comment.inComment) {
     state.comment.containerIndent = containerIndent;
     state.comment.blockquoteDepth = effectiveBqDepth;
     state.comment.preBqIndent = nestedBqInsideList ? nestedBqPreIndent : 0;
+    state.comment.isType2Block = isType2CommentLine;
   }
+  const isInlineComment = info.kind === 'comment' && !isType2CommentLine;
   state.canStartBlock =
-    info.kind === 'comment' ||
+    (info.kind === 'comment' && !isInlineComment) ||
     (matchedListMarker && content.trim() === '') ||
     blockBoundary ||
     isSetextUnderline;
   return {
     ...info,
+    isInlineComment,
     inContainer,
     blockquoteDepth: effectiveBqDepth,
     containerBaseIndent: nestedBqInsideList ? nestedBqPreIndent : baseIndent,
@@ -2416,6 +2425,17 @@ function collectReferenceUsage(lines) {
     }
     if (info.kind === 'comment') {
       gfmTablePhase = 0;
+      if (info.isInlineComment) {
+        if (info.visibleText.trim() !== '') {
+          if (current.length > 0 && info.blockquoteDepth > currentBqDepth) {
+            flushCurrent();
+          }
+          if (current.length === 0) currentBqDepth = info.blockquoteDepth;
+          current.push(stripReferenceUsageLinePrefix(info.visibleText, info));
+        }
+        canStartDef = false;
+        continue;
+      }
       if (info.startedInsideComment) {
         flushCurrent();
       }
@@ -2776,7 +2796,7 @@ export function extractChangelogSection(markdown, version) {
     for (let i = 0; i < lines.length; i += 1) {
       const info = classifyMarkdownLine(lines, i, state);
       if (info.kind !== 'prose') {
-        canStartDef = true;
+        canStartDef = info.kind === 'comment' && info.isInlineComment ? false : true;
         continue;
       }
       if (info.isFootnoteDefStart) {
@@ -3629,6 +3649,12 @@ export function rewriteRelativeLinks(
 
     if (info.kind === 'comment') {
       gfmTablePhase = 0;
+      if (info.isInlineComment) {
+        if (proseBuffer.length === 0) proseInBlockquote = info.blockquoteDepth > 0;
+        proseBuffer.push(line);
+        canStartDef = false;
+        continue;
+      }
       if (info.visibleText.trim() === '') {
         flushProse();
         out.push(line);
