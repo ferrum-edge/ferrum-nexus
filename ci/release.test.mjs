@@ -2070,7 +2070,7 @@ test('extractChangelogSection and rewriteRelativeLinks handle list refs inside q
   );
   assert.match(
     insideNotes.body,
-    /\[Source\]\(https:\/\/github\.com\/ferrum-edge\/ferrum-nexus\/blob\/abc123\/README\.md\?mode=ops\\&amp;preview=on\)/,
+    /\[Source\]\(https:\/\/github\.com\/ferrum-edge\/ferrum-nexus\/blob\/abc123\/README\.md\?mode=ops&amp;amp;preview=on\)/,
   );
 
   // Outside the selected section: list refs inside a blockquote nested in a list must be exported.
@@ -3646,4 +3646,37 @@ test('extractChangelogSection prepends winning footnotes when shadowed inside a 
       '[Markdown](https://github.com/ferrum-edge/ferrum-nexus/blob/abc123/docs/price-%C2%80.png)',
     ),
   );
+});
+
+test('rewriteRelativeLinks preserves entity-like query values with &amp; and extractChangelogSection matches formatted version headings', () => {
+  const root = mkdtempSync(join(tmpdir(), 'nexus-release-query-amp-fmt-heading-'));
+  writeFileSync(join(root, 'README.md'), '# README\n');
+
+  // 1. Query strings containing `&amp;copy;` must serialize as `&amp;copy;` (not `\&copy;`).
+  const queryOut = rewriteRelativeLinks('[Original](README.md?value=R&amp;copy;#local)', {
+    root,
+    repo: 'ferrum-edge/ferrum-nexus',
+    ref: 'abc123',
+    sourceFile: 'CHANGELOG.md',
+  });
+  assert.equal(
+    queryOut,
+    '[Original](https://github.com/ferrum-edge/ferrum-nexus/blob/abc123/README.md?value=R&amp;copy;#local)',
+  );
+
+  // 2. Formatted changelog headings (bold, linked bold, HTML entities, bold brackets) match their rendered version.
+  for (const heading of [
+    '## **1.2.3** - 2026-12-05',
+    '## *v1.2.3* (2026-12-05)',
+    '## [**1.2.3**](./docs/operations.md) - 2026-12-05',
+    '## [1&#46;2&#46;3] - 2026-12-05',
+    '## **[1.2.3]** - 2026-12-05',
+  ]) {
+    const md = `${heading}\n\n- Added support for Example API.\n\n## [1.2.2]\n\n- Older change.`;
+    assert.equal(
+      extractChangelogSection(md, '1.2.3'),
+      '- Added support for Example API.',
+      `Expected heading to match: ${heading}`,
+    );
+  }
 });

@@ -3115,14 +3115,13 @@ function parseFootnoteDefinition(lines, startIndex, containerCtx = {}) {
  * links (`[1.2.3]`, `[1.2.3][]`, `[1.2.3][v123]`), and inline links
  * (`[1.2.3](https://...)`).
  */
-function extractHeadingVersion(heading) {
+function extractHeadingVersion(heading, definedLabels = null) {
   const trimmed = heading.trim();
   if (trimmed.startsWith('[')) {
     const closeIdx = findMatchingBracket(trimmed, 0);
     if (closeIdx === -1) return null;
-    const inner = trimmed.slice(1, closeIdx).trim();
-    const unquoted = /^`[^`]+`$/.test(inner) ? inner.slice(1, -1).trim() : inner;
-    const versionMatch = /^v?([^\s\]`]+)$/.exec(unquoted);
+    const inner = extractRenderedInlineText(trimmed.slice(1, closeIdx), definedLabels);
+    const versionMatch = /^v?([^\s\]`]+)$/.exec(inner);
     if (!versionMatch) return null;
 
     let nextIdx = closeIdx + 1;
@@ -3146,10 +3145,13 @@ function extractHeadingVersion(heading) {
     return null;
   }
 
-  const plainMatch = /^(?:`v?([^\s`]+)`|v?([^\s(`\u2013\u2014:]+))(?=$|[ \t(\u2013\u2014:])/.exec(
-    trimmed,
-  );
-  return plainMatch ? (plainMatch[1] ?? plainMatch[2]) : null;
+  const rendered = extractRenderedInlineText(trimmed, definedLabels);
+  if (rendered.startsWith('[')) {
+    const bracketMatch = /^\[v?([^\s\]]+)\](?=$|[ \t(\u2013\u2014:]|-[ \t])/.exec(rendered);
+    return bracketMatch ? bracketMatch[1] : null;
+  }
+  const plainMatch = /^v?([^\s(\u2013\u2014:]+)(?=$|[ \t(\u2013\u2014:])/.exec(rendered);
+  return plainMatch ? plainMatch[1] : null;
 }
 
 function countGfmTableCells(line, { allowPipeFreeSingleCell = false } = {}) {
@@ -3870,7 +3872,7 @@ export function extractChangelogSection(markdown, version) {
         const heading = pendingSetextTexts.join(' ').trim();
         resetPendingSetext();
         if (level === 2) {
-          const headingVersion = extractHeadingVersion(heading);
+          const headingVersion = extractHeadingVersion(heading, allDefs);
           if (headingVersion === version) {
             capturing = true;
             continue;
@@ -3895,7 +3897,7 @@ export function extractChangelogSection(markdown, version) {
           if (capturing) break;
           if (level === 2) {
             const heading = (headingMatch[2] ?? '').trim();
-            const headingVersion = extractHeadingVersion(heading);
+            const headingVersion = extractHeadingVersion(heading, allDefs);
             if (headingVersion === version) {
               capturing = true;
               skippingHeadingComment = state.comment.inComment;
@@ -4458,15 +4460,16 @@ function encodeInlineUnsafeQueryOrHash(value) {
   // (breaks angle-bracketed destinations), `|` (splits GFM table cells when
   // rewritten from escaped `\|` inside table links), and `\` (so trailing
   // decoded backslashes like `&#92;` cannot escape the closing `)` or `>`),
-  // then escape `&` before HTML character-reference syntax (`&amp;`, `&copy;`,
-  // `&#58;`) so CommonMark does not double-decode literal query/hash text.
+  // then entity-escape `&` as `&amp;` before HTML character-reference syntax
+  // (`&amp;`, `&copy;`, `&#58;`) so CommonMark decodes `&amp;` back to literal
+  // `&` without decoding the following entity name/code.
   return value
     .replace(/[()<>|\\\s]/g, (ch) => {
       if (ch === '(') return '%28';
       if (ch === ')') return '%29';
       return encodeURIComponent(ch);
     })
-    .replace(/&(?=(?:#[0-9]{1,7}|#[xX][0-9A-Fa-f]{1,6}|[A-Za-z][A-Za-z0-9]{1,31});)/g, '\\&');
+    .replace(/&(?=(?:#[0-9]{1,7}|#[xX][0-9A-Fa-f]{1,6}|[A-Za-z][A-Za-z0-9]{1,31});)/g, '&amp;');
 }
 
 function rewriteRelativeTarget(
