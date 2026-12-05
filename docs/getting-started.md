@@ -25,8 +25,9 @@ without the web UI. The matching UI steps are noted as you go.
 >   `NEXUS_ALLOW_PRIVATE_UPSTREAMS`), so step 5's `servers[0].url` must be a
 >   public HTTPS backend.
 >
-> Every release's [verbatim quickstart gate](release-notes.md#release-step)
-> follows this path.
+> The [verbatim quickstart gate](release-notes.md#release-step) follows this path
+> automatically before each release is published (and can be run on demand for
+> earlier tags).
 
 ---
 
@@ -46,8 +47,9 @@ No database server is needed: Nexus defaults to SQLite.
 
 Nexus is a front end for a gateway, so the gateway comes first.
 
-Clone Nexus, check out a release tag (the command below picks the latest one on
-`main`; name another tag to install that release), and load the
+Clone Nexus, check out a published release tag from the
+[releases page](https://github.com/ferrum-edge/ferrum-nexus/releases) (replace
+`v1.0.0` below with the release you want to install), and load the
 [compatibility record](../release/compatibility.env). The record names the
 exact Edge image this release was tested with, the same one the
 [Compose example](operations.md#compose) uses:
@@ -55,7 +57,7 @@ exact Edge image this release was tested with, the same one the
 ```bash
 git clone https://github.com/ferrum-edge/ferrum-nexus.git
 cd ferrum-nexus
-git checkout --detach "$(git describe --tags --abbrev=0 --match 'v[0-9]*')"
+git checkout --detach v1.0.0
 set -a
 . ./release/compatibility.env
 set +a

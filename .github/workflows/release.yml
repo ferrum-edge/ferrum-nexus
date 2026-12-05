@@ -1,0 +1,444 @@
+name: Release
+
+# Automated release workflow for Ferrum Nexus: pushing a `v*` tag whose commit
+# includes this workflow (or dispatching it from `main` for an existing tag if a
+# tag push event was suppressed) verifies tag parity, `origin/main`
+# reachability, and a green `CI` push run on `main` (including `acceptance`),
+# runs build/test checks and the verbatim quickstart gate, and idempotently
+# publishes the GitHub Release from the matching CHANGELOG.md section (falling
+# back to docs/release-notes.md or GitHub's generated release notes).
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing v* release tag on main to verify and publish
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: >-
+    release-${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', inputs.tag) || github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: Verify release tag and build
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+      version: ${{ steps.tag.outputs.version }}
+      prerelease: ${{ steps.tag.outputs.prerelease }}
+      commit: ${{ steps.git.outputs.commit }}
+    steps:
+      # Fetch full history without `ref:` so refs/remotes/origin/main and
+      # refs/tags/* are both present for reachability and tag-target checks.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+
+      - name: Resolve tag commit and verify origin/main reachability
+        id: git
+        env:
+          EVENT: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          EVENT_REF: ${{ github.ref }}
+          EVENT_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT" = workflow_dispatch ]; then
+            if [ "$EVENT_REF" != refs/heads/main ]; then
+              echo "::error::Manual release dispatch must run from main (got $EVENT_REF)"
+              exit 1
+            fi
+            tag=$INPUT_TAG
+          else
+            if [ "$REF_TYPE" != tag ]; then
+              echo "::error::Release workflow requires a tag ref (got ref_type=$REF_TYPE)"
+              exit 1
+            fi
+            tag=$REF_NAME
+          fi
+
+          # Validate single-line lowercase SemVer tag shape (not ending in .lock)
+          # before touching git refs, without echoing untrusted input to stdout.
+          if [[ "$tag" == *$'\n'* || "$tag" == *$'\r'* || "$tag" == *.lock || ! "$tag" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9a-z.-]+)?$ ]]; then
+            echo '::error::Invalid release tag format (expected lowercase v<major>.<minor>.<patch> with optional -<prerelease>, not ending in .lock).'
+            exit 1
+          fi
+
+          if ! tag_sha=$(git rev-parse --verify --quiet "refs/tags/$tag^{commit}"); then
+            echo "::error::Tag refs/tags/$tag does not exist in the repository"
+            exit 1
+          fi
+
+          if [ "$EVENT" = push ]; then
+            head_sha=$(git rev-parse 'HEAD^{commit}')
+            if [ "$head_sha" != "$EVENT_SHA" ]; then
+              echo "::error::Checked-out commit $head_sha does not match event SHA $EVENT_SHA"
+              exit 1
+            fi
+            if [ "$tag_sha" != "$EVENT_SHA" ]; then
+              echo "::error::Tag $tag points to $tag_sha, not event SHA $EVENT_SHA"
+              exit 1
+            fi
+          else
+            git checkout --detach "$tag_sha"
+          fi
+
+          if [ ! -f ci/release.mjs ] || [ ! -f .github/workflows/release.yml ]; then
+            echo "::error::Tag $tag ($tag_sha) predates the automated release workflow"
+            exit 1
+          fi
+
+          if ! git rev-parse --verify --quiet 'refs/remotes/origin/main^{commit}' >/dev/null; then
+            echo '::error::refs/remotes/origin/main is missing from the repository checkout'
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor "$tag_sha" 'refs/remotes/origin/main'; then
+            echo "::error::Tag $tag ($tag_sha) is not reachable from origin/main"
+            exit 1
+          fi
+
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "commit=$tag_sha" >> "$GITHUB_OUTPUT"
+          echo "Verified $tag ($tag_sha) is reachable from origin/main."
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      - name: Verify tag matches package versions and compatibility record
+        id: tag
+        env:
+          TAG: ${{ steps.git.outputs.tag }}
+        run: |
+          set -euo pipefail
+          node ci/release.mjs verify-tag --tag "$TAG" --github-output "$GITHUB_OUTPUT"
+
+      - name: Verify main CI workflow passed for tagged commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.tag.outputs.tag }}
+          COMMIT_SHA: ${{ steps.git.outputs.commit }}
+        run: |
+          set -euo pipefail
+          latest_run=$(gh api --paginate \
+            "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$COMMIT_SHA&branch=main&event=push&per_page=100" \
+            --jq '.workflow_runs[]' \
+            | jq -s 'sort_by(.run_number) | last // empty')
+          if [ -z "$latest_run" ]; then
+            echo "::error::No retained main push CI run found for $TAG ($COMMIT_SHA); wait for CI on main to succeed (within GitHub Actions run retention) and re-run."
+            exit 1
+          fi
+          run_id=$(jq -r '.id' <<< "$latest_run")
+          run_status=$(jq -r '.status' <<< "$latest_run")
+          run_conclusion=$(jq -r '.conclusion // ""' <<< "$latest_run")
+          run_url=$(jq -r '.html_url' <<< "$latest_run")
+          if [ "$run_status" != completed ] || [ "$run_conclusion" != success ]; then
+            echo "::error::Latest main CI run for $TAG ($COMMIT_SHA) is status=$run_status conclusion=$run_conclusion ($run_url); wait for green CI and re-run."
+            exit 1
+          fi
+
+          # Use filter=all so partial reruns of failed jobs still report earlier
+          # successful jobs; evaluate each required job's most recent attempt.
+          jobs_json=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/jobs?filter=all&per_page=100" \
+            --jq '.jobs[]' | jq -s '.')
+          for required_job in 'quickstart-config' 'action-pins' 'Supported Node minimum' 'store-contracts' 'docker' 'acceptance'; do
+            if ! jq -e --arg name "$required_job" \
+              '([.[] | select(.name == $name)] | sort_by(.run_attempt, .id) | last) as $j
+               | ($j != null and $j.status == "completed" and $j.conclusion == "success")' \
+              <<< "$jobs_json" >/dev/null; then
+              echo "::error::Required CI job '$required_job' did not succeed in main CI run $run_url"
+              exit 1
+            fi
+          done
+          echo "Verified main CI run succeeded (including acceptance): $run_url"
+
+      - name: Install dependencies, typecheck, test, format-check and build
+        env:
+          npm_config_engine_strict: 'true'
+        run: |
+          set -euo pipefail
+          npm ci
+          npm run typecheck
+          npm test
+          npm run format:check
+          npm run build
+
+      - name: Verify release automation tests, pins and quickstart config
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+          COMMIT_SHA: ${{ steps.git.outputs.commit }}
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: |
+          set -euo pipefail
+          node --test ci/release.test.mjs
+          node --test ci/check-image-runtime-deps.test.mjs
+          bash ci/check-image-pins.sh
+          env -i PATH="$PATH" HOME="$HOME" bash ci/check-compose-quickstart.sh
+          rm -f docker-compose.yml
+          node ci/release.mjs notes \
+            --tag "$TAG" \
+            --repo "$GITHUB_REPOSITORY" \
+            --ref "$COMMIT_SHA" \
+            --server-url "$GITHUB_SERVER_URL" \
+            --output "$RUNNER_TEMP/release-notes.md"
+
+  quickstart:
+    name: Verbatim quickstart gate
+    needs: verify
+    uses: ./.github/workflows/quickstart-gate.yml
+    permissions:
+      contents: read
+    with:
+      ref: ${{ needs.verify.outputs.commit }}
+      gate_ref: ${{ needs.verify.outputs.commit }}
+
+  publish:
+    name: Publish GitHub Release
+    needs: [verify, quickstart]
+    concurrency:
+      group: release-publish
+      cancel-in-progress: false
+      queue: max
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.verify.outputs.commit }}
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+
+      - name: Extract release notes from verified commit
+        id: notes
+        env:
+          TAG: ${{ needs.verify.outputs.tag }}
+          EXPECTED_SHA: ${{ needs.verify.outputs.commit }}
+        run: |
+          set -euo pipefail
+          head_sha=$(git rev-parse 'HEAD^{commit}')
+          if [ "$head_sha" != "$EXPECTED_SHA" ]; then
+            echo "::error::Checked-out commit $head_sha does not match verified commit $EXPECTED_SHA"
+            exit 1
+          fi
+          node ci/release.mjs notes \
+            --tag "$TAG" \
+            --repo "$GITHUB_REPOSITORY" \
+            --ref "$EXPECTED_SHA" \
+            --server-url "$GITHUB_SERVER_URL" \
+            --output "$RUNNER_TEMP/release-notes.md" \
+            --github-output "$GITHUB_OUTPUT"
+
+      - name: Verify live remote tag and publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.verify.outputs.tag }}
+          PRERELEASE: ${{ needs.verify.outputs.prerelease }}
+          COMMIT_SHA: ${{ needs.verify.outputs.commit }}
+          NOTES_SOURCE: ${{ steps.notes.outputs.source }}
+          HAS_NOTES: ${{ steps.notes.outputs.has-notes }}
+        run: |
+          set -euo pipefail
+          title="Ferrum Nexus $TAG"
+          notes_file="$RUNNER_TEMP/release-notes.md"
+          create_err="$RUNNER_TEMP/release-create.err"
+
+          # Verify the live remote tag still resolves to the verified commit
+          # and remains reachable from main right before publishing.
+          ref_json=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG")
+          obj_type=$(jq -r '.object.type' <<< "$ref_json")
+          obj_sha=$(jq -r '.object.sha' <<< "$ref_json")
+          tag_created_at=""
+          hops=0
+          while [ "$obj_type" = tag ]; do
+            hops=$((hops + 1))
+            if [ "$hops" -gt 10 ]; then
+              echo "::error::Tag $TAG exceeded maximum dereference depth"
+              exit 1
+            fi
+            tag_obj=$(gh api "repos/$GITHUB_REPOSITORY/git/tags/$obj_sha")
+            if [ -z "$tag_created_at" ]; then
+              tag_created_at=$(jq -r '.tagger.date // empty' <<< "$tag_obj")
+            fi
+            obj_type=$(jq -r '.object.type' <<< "$tag_obj")
+            obj_sha=$(jq -r '.object.sha' <<< "$tag_obj")
+          done
+          if [ "$obj_type" != commit ] || [ "$obj_sha" != "$COMMIT_SHA" ]; then
+            echo "::error::Remote tag $TAG resolves to $obj_type:$obj_sha, expected commit:$COMMIT_SHA"
+            exit 1
+          fi
+          if [ -z "$tag_created_at" ]; then
+            tag_created_at=$(gh api "repos/$GITHUB_REPOSITORY/git/commits/$COMMIT_SHA" --jq '.committer.date // empty')
+          fi
+          compare_status=$(gh api "repos/$GITHUB_REPOSITORY/compare/${COMMIT_SHA}...main" --jq '.status')
+          if [ "$compare_status" != identical ] && [ "$compare_status" != ahead ]; then
+            echo "::error::Commit $COMMIT_SHA is not reachable from main (compare status: $compare_status)"
+            exit 1
+          fi
+
+          # Check the published-release endpoint directly first so a same-tag
+          # draft cannot interfere with an already-published rerun.
+          # Already-published releases are left untouched (including GitHub's Latest
+          # pointer, so a rerun never overrides a manual Latest selection).
+          pub_err="$RUNNER_TEMP/release-pub.err"
+          if published_url=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --jq '.html_url' 2>"$pub_err"); then
+            echo "::notice::GitHub Release for $TAG already exists at $published_url; skipping creation."
+            printf 'GitHub Release for `%s` already published: %s\n' "$TAG" "$published_url" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          if ! grep -q 'HTTP 404' "$pub_err"; then
+            cat "$pub_err" >&2
+            exit 1
+          fi
+
+          # Snapshot existing releases (requiring a successful paginated response
+          # under `set -euo pipefail`) to fail closed on an existing same-tag draft
+          # and determine the highest already-published stable version.
+          releases_before="$RUNNER_TEMP/releases-before.json"
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq '.[] | {id, tag_name, draft, prerelease, html_url}' \
+            | jq -s '.' > "$releases_before"
+
+          draft_url=$(jq -r --arg tag "$TAG" \
+            '[.[] | select(.draft == true and .tag_name == $tag) | .html_url] | first // empty' \
+            "$releases_before")
+          if [ -n "$draft_url" ]; then
+            echo "::error::A draft GitHub Release for $TAG already exists at $draft_url; publish or delete the draft before re-running."
+            exit 1
+          fi
+
+          latest_warning=""
+          if [ "$PRERELEASE" = true ]; then
+            make_latest=false
+          else
+            existing_highest=$(jq -r '.[] | select(.draft == false and .prerelease == false) | .tag_name' "$releases_before" \
+              | node ci/release.mjs highest-stable)
+            above_all_stable=true
+            if [ -n "$existing_highest" ]; then
+              above_all_stable=$(node ci/release.mjs is-latest --tag "$TAG" --current-latest "$existing_highest")
+            fi
+
+            if [ "$above_all_stable" != true ]; then
+              # A published stable release with equal or higher SemVer already exists;
+              # never disturb Latest (including after a manual rollback).
+              make_latest=false
+            else
+              latest_err="$RUNNER_TEMP/release-latest.err"
+              if latest_json=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" 2>"$latest_err"); then
+                current_latest=$(jq -r '.tag_name' <<< "$latest_json")
+                current_latest_created_at=$(jq -r '.created_at // empty' <<< "$latest_json")
+                is_latest_flag=$(node ci/release.mjs is-latest --tag "$TAG" --current-latest "$current_latest")
+                if [ "$is_latest_flag" = true ]; then
+                  # GitHub's `legacy` mode is atomic against concurrent out-of-band
+                  # releases, but orders by tag/commit timestamp first and SemVer
+                  # second. When this tag's Git timestamp is older than
+                  # `current_latest` (for example, an immutable lightweight tag on
+                  # an older commit), publish with `make_latest=false` and warn
+                  # instead of issuing a non-atomic `make_latest=true` or blocking
+                  # an immutable tag from publishing.
+                  tag_ts_status=$(node -e '
+                    const tagMs = Date.parse(process.argv[1]);
+                    const latestMs = Date.parse(process.argv[2]);
+                    if (!Number.isFinite(tagMs) || !Number.isFinite(latestMs)) {
+                      process.stdout.write("unknown");
+                    } else if (tagMs < latestMs) {
+                      process.stdout.write("older");
+                    } else {
+                      process.stdout.write("ok");
+                    }
+                  ' "$tag_created_at" "$current_latest_created_at")
+                  if [ "$tag_ts_status" = ok ]; then
+                    make_latest=legacy
+                  else
+                    make_latest=false
+                    latest_warning="Tag \`$TAG\` Git timestamp (\`$tag_created_at\`) is not >= current Latest release \`$current_latest\` (\`$current_latest_created_at\`; status: \`$tag_ts_status\`); published without updating Latest so concurrent releases cannot be demoted. Mark \`$TAG\` as Latest manually in GitHub Releases if intended, and use annotated tags (\`git tag -a\`) for future releases."
+                    echo "::warning::$latest_warning"
+                  fi
+                else
+                  make_latest=false
+                fi
+              elif grep -q 'HTTP 404' "$latest_err"; then
+                make_latest=legacy
+              else
+                cat "$latest_err" >&2
+                exit 1
+              fi
+            fi
+          fi
+
+          # Omit `target_commitish` because the live immutable tag was already
+          # verified above; passing a SHA whose workflow files differ from main
+          # causes GitHub's create-release API to reject GITHUB_TOKEN (403/404).
+          if [ "$HAS_NOTES" = true ]; then
+            payload=$(jq -n \
+              --arg tag_name "$TAG" \
+              --arg name "$title" \
+              --arg make_latest "$make_latest" \
+              --argjson prerelease "$PRERELEASE" \
+              --rawfile body "$notes_file" \
+              '{
+                tag_name: $tag_name,
+                name: $name,
+                body: $body,
+                draft: false,
+                prerelease: $prerelease,
+                make_latest: $make_latest,
+                generate_release_notes: false
+              }')
+          else
+            payload=$(jq -n \
+              --arg tag_name "$TAG" \
+              --arg name "$title" \
+              --arg make_latest "$make_latest" \
+              --argjson prerelease "$PRERELEASE" \
+              '{
+                tag_name: $tag_name,
+                name: $name,
+                draft: false,
+                prerelease: $prerelease,
+                make_latest: $make_latest,
+                generate_release_notes: true
+              }')
+          fi
+
+          if release_url=$(gh api --method POST "repos/$GITHUB_REPOSITORY/releases" --input - --jq '.html_url' <<< "$payload" 2>"$create_err"); then
+            echo "Created GitHub Release: $release_url"
+            printf 'Published GitHub Release for `%s` (notes: `%s`): %s\n' \
+              "$TAG" "$NOTES_SOURCE" "$release_url" >> "$GITHUB_STEP_SUMMARY"
+            if [ -n "$latest_warning" ]; then
+              printf '\n> [!WARNING]\n> %s\n' "$latest_warning" >> "$GITHUB_STEP_SUMMARY"
+            fi
+            exit 0
+          fi
+
+          # Handle a concurrent publisher creating the same published release cleanly.
+          if published_url=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --jq '.html_url' 2>/dev/null); then
+            echo "::notice::GitHub Release for $TAG was published concurrently at $published_url; skipping creation."
+            printf 'GitHub Release for `%s` already published: %s\n' "$TAG" "$published_url" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          cat "$create_err" >&2
+          exit 1

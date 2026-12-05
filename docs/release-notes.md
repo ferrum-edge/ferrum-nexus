@@ -95,19 +95,51 @@ See [known limitations](known-limitations.md) for the current standing limits.
 
 ## Release step
 
-1. Merge the release change and require every check, `acceptance` included, to pass on
-   the merge commit.
-2. Create the release tag at that commit and publish a GitHub release for it with these
-   notes.
-3. Require a green run of the **verbatim quickstart gate** for the tag
-   (`.github/workflows/quickstart-gate.yml`, run by the tag push). In a clean hosted
-   runner it checks out the tag, runs the README's full-stack block — the lines between
-   the `compose-quickstart` markers, exactly as written — waits a bounded time for
-   PostgreSQL, Nexus and the gateway to be healthy, then follows the
-   [getting-started walkthrough](getting-started.md) on that stack: the founding
-   registration with the logged bootstrap token, a published `key_auth` API, an approved
-   access request, an issued key, a `200` through the gateway on `:8000` carrying the
-   expected body, a `401` without the key and a `403` after revocation. Any other
-   outcome fails the run, and the stack is torn down either way. Run it again for any
-   release from **Actions → Verbatim quickstart gate → Run workflow**; `ref` defaults to
-   the latest published release.
+1. Merge the release preparation PR (updating `package.json`, the workspace manifests,
+   `release/compatibility.env`, `CHANGELOG.md`, and this file) and require every check,
+   `acceptance` included, to pass on the merge commit on `main`.
+2. Push an annotated version tag at that verified merge commit SHA
+   (`git tag -a v<version> -m "Ferrum Nexus v<version>" <merge-commit-sha>` and
+   `git push origin v<version>`). The tag
+   must follow lowercase `v<major>.<minor>.<patch>` (optionally `-<prerelease>` with
+   valid lowercase SemVer prerelease identifiers; `+build` metadata, uppercase letters,
+   and a `.lock` suffix are rejected), pass `git check-ref-format refs/tags/v<version>`,
+   and match `package.json`, every workspace manifest, and `NEXUS_RELEASE_TAG` in
+   `release/compatibility.env` — verify before pushing because the repository ruleset
+   protects `v*` tags from updates and deletions. Once pushed and fetched, reachable `v*`
+   tags are visible to `git describe --tags`; consumers should install a published
+   release tag from the GitHub Releases page once the gate passes.
+3. For releases whose tagged commit contains `.github/workflows/release.yml`, pushing the
+   `v*` tag runs the automated **Release** workflow with zero manual publishing steps:
+   - Verifies the tag matches `v<package.json version>`, every workspace `package.json`,
+     and `NEXUS_RELEASE_TAG` in [`release/compatibility.env`](../release/compatibility.env),
+     that the tagged commit is reachable from `origin/main`, and that the `CI` workflow on
+     `main` (`acceptance` included) succeeded for that commit.
+   - Runs the release build, typecheck, test, format, pin, and quickstart-config checks.
+   - Runs the **verbatim quickstart gate** (`.github/workflows/quickstart-gate.yml`)
+     against the verified commit. In a clean hosted runner it checks out the commit, runs
+     the README's full-stack block — the lines between the `compose-quickstart` markers,
+     exactly as written — waits a bounded time for PostgreSQL, Nexus and the gateway to
+     be healthy, then follows the [getting-started walkthrough](getting-started.md) on
+     that stack: the founding registration with the logged bootstrap token, a published
+     `key_auth` API, an approved access request, an issued key, a `200` through the
+     gateway on `:8000` carrying the expected body, a `401` without the key and a `403`
+     after revocation. Any other outcome fails the run, and the stack is torn down either
+     way.
+   - Re-verifies the live remote tag target and idempotently publishes the GitHub Release
+     (`Ferrum Nexus v<version>`) using the matching section from
+     [`CHANGELOG.md`](../CHANGELOG.md) (falling back to `docs/release-notes.md` when its
+     `Ferrum Nexus` supported-combination row or anchored first top-level title heading
+     matches the tag, or GitHub's generated release notes). Re-running the workflow for an
+     already-published tag leaves the existing release untouched; if a draft release already
+     exists for the same tag, the publish job fails closed until a maintainer publishes or
+     deletes the draft and re-runs.
+4. If a tag push event was suppressed by GitHub (for example, pushing more than three tags
+   in one command or pushing with `GITHUB_TOKEN`), run **Actions → Release → Run workflow**
+   from `main` with `tag` set to the pushed `v<version>` tag. Manual dispatch must be run
+   while the tagged commit's `CI` `push` run on `main` is still within GitHub Actions'
+   workflow-run retention window (default 90 days); once that run expires, cut a new
+   release commit and tag on `main` instead.
+5. The verbatim quickstart gate can also be run on demand for any release from
+   **Actions → Verbatim quickstart gate → Run workflow**; `ref` defaults to `latest`,
+   which resolves the latest published stable (non-prerelease) release.
