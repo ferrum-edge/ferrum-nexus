@@ -6,25 +6,39 @@
 //   verify-tag --tag <vX.Y.Z> [--root <dir>] [--github-output <path>]
 //   notes      --tag <vX.Y.Z> [--root <dir>] [--output <path>] [--github-output <path>]
 //              [--repo <owner/name> --ref <commit-or-tag>] [--server-url <url>]
+import { execFileSync } from 'node:child_process';
 import {
   appendFileSync,
   existsSync,
-  globSync,
   readFileSync,
   realpathSync,
+  rmSync,
   statSync,
   writeFileSync,
 } from 'node:fs';
-import { basename, dirname, join, posix, resolve } from 'node:path';
+import { createRequire } from 'node:module';
+import { basename, dirname, join, posix, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-// SemVer 2.0.0 §9: numeric prerelease identifiers must not include leading zeros.
-const PRERELEASE_ID = '(?:0|[1-9]\\d*|\\d*[A-Za-z-][0-9A-Za-z-]*)';
+// SemVer 2.0.0 §9 with lowercase prerelease identifiers (so tags remain unique
+// under GitHub Actions' case-insensitive concurrency groups). Numeric
+// prerelease identifiers must not include leading zeros.
+const PRERELEASE_ID = '(?:0|[1-9]\\d*|\\d*[a-z-][0-9a-z-]*)';
 const SEMVER_TAG = new RegExp(
   `^v(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)(?:-(${PRERELEASE_ID}(?:\\.${PRERELEASE_ID})*))?$`,
 );
 
 const COMPATIBILITY_ENV_PATH = 'release/compatibility.env';
+
+let cachedMapWorkspaces = null;
+
+function loadMapWorkspaces() {
+  if (cachedMapWorkspaces) return cachedMapWorkspaces;
+  const npmRoot = execFileSync('npm', ['root', '-g'], { encoding: 'utf8' }).trim();
+  const require = createRequire(import.meta.url);
+  cachedMapWorkspaces = require(join(npmRoot, 'npm', 'node_modules', '@npmcli', 'map-workspaces'));
+  return cachedMapWorkspaces;
+}
 
 function escapeRegExp(value) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -34,11 +48,8 @@ function normalizeLabel(label) {
   return label.trim().replace(/\s+/g, ' ').toLowerCase();
 }
 
-function normalizeWorkspacePath(relPath) {
-  return relPath
-    .replace(/\\/g, '/')
-    .replace(/^(?:\.\/)+/, '')
-    .replace(/\/+$/, '');
+function trimAsciiHorizontal(line) {
+  return line.replace(/^[ \t]+|[ \t]+$/g, '');
 }
 
 function canonicalPath(filePath) {
@@ -53,10 +64,25 @@ function canonicalPath(filePath) {
   return abs;
 }
 
+function pathsAliasSameFile(pathA, pathB) {
+  if (canonicalPath(pathA) === canonicalPath(pathB)) {
+    return true;
+  }
+  if (existsSync(pathA) && existsSync(pathB)) {
+    const statA = statSync(pathA);
+    const statB = statSync(pathB);
+    if (statA.dev === statB.dev && statA.ino === statB.ino) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
  * Parse a release tag of the form `v<major>.<minor>.<patch>[-<prerelease>]`.
- * Rejects build metadata (`+...`), leading zeros (including in numeric
- * prerelease identifiers per SemVer §9), whitespace, and non-`v` tags.
+ * Rejects build metadata (`+...`), uppercase characters, leading zeros
+ * (including in numeric prerelease identifiers per SemVer §9), whitespace, and
+ * non-`v` tags.
  */
 export function parseReleaseTag(tag) {
   if (typeof tag !== 'string') {
@@ -65,7 +91,7 @@ export function parseReleaseTag(tag) {
   const match = SEMVER_TAG.exec(tag);
   if (!match) {
     throw new Error(
-      `Release tag "${tag}" must match SemVer v<major>.<minor>.<patch> (with optional -<prerelease>).`,
+      `Release tag "${tag}" must match lowercase SemVer v<major>.<minor>.<patch> (with optional -<prerelease>).`,
     );
   }
   return {
@@ -77,9 +103,9 @@ export function parseReleaseTag(tag) {
 
 /**
  * Parse `NEXUS_RELEASE_TAG` assignments from a Bash-sourced flat `.env` file.
- * Rejects CRLF (Bash treats `\r` as part of an unquoted value), rejects
- * non-assignment shell syntax (such as conditionals or control operators),
- * rejects whitespace immediately after `=`, and supports safe unquoted,
+ * Uses ASCII-only whitespace handling (matching Bash, which preserves Unicode
+ * whitespace like U+00A0), rejects CRLF, rejects non-assignment shell syntax
+ * and shell metacharacters in unquoted values, and supports unquoted,
  * single-quoted, and double-quoted values with optional trailing `# comment`.
  */
 function parseCompatibilityTag(source) {
@@ -94,7 +120,7 @@ function parseCompatibilityTag(source) {
   }
 
   for (const [index, rawLine] of source.split('\n').entries()) {
-    const trimmed = rawLine.trim();
+    const trimmed = trimAsciiHorizontal(rawLine);
     if (!trimmed || trimmed.startsWith('#')) continue;
 
     const envLine = /^(?:export[ \t]+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$/.exec(trimmed);
@@ -108,7 +134,6 @@ function parseCompatibilityTag(source) {
     const [, key, rhs] = envLine;
     const singleQuoted = /^'([^']*)'(?:[ \t]+#.*|[ \t]*)$/.exec(rhs);
     const doubleQuoted = /^"([^"\\`$]*)"(?:[ \t]+#.*|[ \t]*)$/.exec(rhs);
-    // Reject shell metacharacters (;, &, |, <, >, (, ), *, ?, etc.) in unquoted values.
     const unquoted = /^([A-Za-z0-9_./:@+=-]+)(?:[ \t]+#.*|[ \t]*)$/.exec(rhs);
 
     if (!singleQuoted && !doubleQuoted && !unquoted) {
@@ -127,28 +152,11 @@ function parseCompatibilityTag(source) {
 }
 
 /**
- * Expand simple npm extglob `@(a|b)` segments into `{a,b}` brace groups for
- * `fs.globSync`. Returns `{ pattern, unsupported }` when an extglob operator
- * outside `@(...)` (or nested parens) cannot be safely converted.
+ * Resolve workspace directories using npm's own `@npmcli/map-workspaces` so
+ * workspace discovery matches npm's exact glob, extglob, and negation rules.
  */
-function prepareGlobPattern(pattern) {
-  let converted = pattern;
-  // Iteratively convert simple `@(a|b|c)` groups without nested parentheses.
-  const atGroup = /@\(([^()]+)\)/g;
-  converted = converted.replace(atGroup, (_, inner) => `{${inner.split('|').join(',')}}`);
-  if (/[@+*?!]\(/.test(converted)) {
-    return { pattern: converted, unsupported: true };
-  }
-  return { pattern: converted, unsupported: false };
-}
-
-/**
- * Resolve workspace directories from package.json `workspaces` (array or
- * `{ packages: [...] }`, including glob, `@(a|b)` extglob, and `!` / `!!`
- * negation parity), matching npm's `./` normalization and skipping glob-matched
- * directories that lack a `package.json`.
- */
-function resolveWorkspaceDirs(repoRoot, workspacesField) {
+async function resolveWorkspaceDirs(repoRoot, rootManifest) {
+  const workspacesField = rootManifest.workspaces;
   if (workspacesField === undefined) {
     return { dirs: [], errors: [] };
   }
@@ -169,62 +177,30 @@ function resolveWorkspaceDirs(repoRoot, workspacesField) {
     };
   }
 
-  const errors = [];
-  const selected = new Set();
-
-  for (const rawPattern of patterns) {
-    if (typeof rawPattern !== 'string' || rawPattern.trim() === '') {
-      errors.push(`Invalid workspace entry in package.json: ${String(rawPattern)}.`);
-      continue;
-    }
-
-    // Match npm/minimatch negation parity: odd leading `!` negates, even cancels out.
-    let bangs = 0;
-    while (rawPattern[bangs] === '!') bangs += 1;
-    const negated = bangs % 2 === 1;
-    const pattern = normalizeWorkspacePath(rawPattern.slice(bangs));
-    if (!pattern) {
-      errors.push(`Invalid workspace entry in package.json: ${rawPattern}.`);
-      continue;
-    }
-
-    const isGlob = /[*?[\]{}]|[@+*?!]\(/.test(pattern);
-    if (isGlob) {
-      const prepared = prepareGlobPattern(pattern);
-      if (prepared.unsupported) {
-        errors.push(`Unsupported workspace extglob pattern in package.json: ${rawPattern}.`);
-        continue;
-      }
-      const matched = globSync(prepared.pattern, { cwd: repoRoot })
-        .map(normalizeWorkspacePath)
-        .filter((rel) => {
-          const full = join(repoRoot, rel);
-          return (
-            existsSync(full) &&
-            statSync(full).isDirectory() &&
-            existsSync(join(full, 'package.json'))
-          );
-        });
-      for (const rel of matched) {
-        if (negated) selected.delete(rel);
-        else selected.add(rel);
-      }
-    } else if (negated) {
-      selected.delete(pattern);
-    } else {
-      selected.add(pattern);
-    }
+  try {
+    const mapWorkspaces = loadMapWorkspaces();
+    const mapped = await mapWorkspaces({
+      cwd: repoRoot,
+      pkg: { ...rootManifest, workspaces: patterns },
+    });
+    const dirs = [
+      ...new Set([...mapped.values()].map((abs) => relative(repoRoot, abs).replace(/\\/g, '/'))),
+    ].sort();
+    return { dirs, errors: [] };
+  } catch (error) {
+    return {
+      dirs: [],
+      errors: [`Unable to resolve workspaces from package.json: ${error.message}`],
+    };
   }
-
-  return { dirs: [...selected].sort(), errors };
 }
 
 /**
- * Verify that `tag` is a valid SemVer `v*` tag matching root `package.json`,
- * every workspace `package.json`, and `NEXUS_RELEASE_TAG` in
- * `release/compatibility.env`.
+ * Verify that `tag` is a valid lowercase SemVer `v*` tag matching root
+ * `package.json`, every npm workspace `package.json`, and `NEXUS_RELEASE_TAG`
+ * in `release/compatibility.env`.
  */
-export function verifyReleaseTag({ root = process.cwd(), tag }) {
+export async function verifyReleaseTag({ root = process.cwd(), tag }) {
   const repoRoot = resolve(root);
   const errors = [];
   let parsed = null;
@@ -253,9 +229,9 @@ export function verifyReleaseTag({ root = process.cwd(), tag }) {
     );
   }
 
-  const { dirs: workspaces, errors: workspaceErrors } = resolveWorkspaceDirs(
+  const { dirs: workspaces, errors: workspaceErrors } = await resolveWorkspaceDirs(
     repoRoot,
-    rootManifest.workspaces,
+    rootManifest,
   );
   errors.push(...workspaceErrors);
 
@@ -321,46 +297,63 @@ function updateFenceState(line, state) {
   return false;
 }
 
-function updateHtmlCommentState(line, state) {
-  let pos = 0;
-  const startedInside = state.inComment;
-  while (pos < line.length) {
-    if (!state.inComment) {
-      const openIdx = line.indexOf('<!--', pos);
-      if (openIdx === -1) break;
-      state.inComment = true;
-      pos = openIdx + 4;
-    } else {
-      const closeIdx = line.indexOf('-->', pos);
-      if (closeIdx === -1) break;
-      state.inComment = false;
-      pos = closeIdx + 3;
-    }
-  }
-  if (startedInside || state.inComment) return true;
-  return /^ {0,3}<!--.*-->[ \t]*$/.test(line);
-}
-
 /**
- * Advance mutually exclusive fenced-code and HTML-comment states for `line`.
- * Returns `'fence'`, `'comment'`, or `'prose'`.
+ * Scan a prose line for HTML comments (`<!-- ... -->`) while skipping inline
+ * code spans (`` `...` ``), updating `state.inComment`. Returns `{ kind, visibleText }`:
+ * - `kind === 'comment'` when the line started inside or stays inside a multiline
+ *   HTML comment, or contains only HTML comment(s) and whitespace.
+ * - `visibleText` is the line with any complete inline HTML comments removed
+ *   (while preserving inline code spans).
  */
-function classifyMarkdownLine(line, state) {
-  if (state.fence.inFence) {
-    updateFenceState(line, state.fence);
-    return 'fence';
+function scanLineHtmlComments(line, state) {
+  const startedInside = state.inComment;
+  let visible = '';
+  let i = 0;
+
+  while (i < line.length) {
+    if (state.inComment) {
+      const closeIdx = line.indexOf('-->', i);
+      if (closeIdx === -1) {
+        return { kind: 'comment', visibleText: visible };
+      }
+      state.inComment = false;
+      i = closeIdx + 3;
+      continue;
+    }
+
+    // Inline code spans are literal text; `<!--` inside backticks never opens a comment.
+    if (line[i] === '`') {
+      let ticks = 1;
+      while (i + ticks < line.length && line[i + ticks] === '`') ticks += 1;
+      const closer = '`'.repeat(ticks);
+      const closeIdx = line.indexOf(closer, i + ticks);
+      if (closeIdx !== -1) {
+        visible += line.slice(i, closeIdx + ticks);
+        i = closeIdx + ticks;
+        continue;
+      }
+      visible += closer;
+      i += ticks;
+      continue;
+    }
+
+    if (line.startsWith('<!--', i)) {
+      state.inComment = true;
+      i += 4;
+      continue;
+    }
+
+    visible += line[i];
+    i += 1;
   }
-  if (state.comment.inComment) {
-    updateHtmlCommentState(line, state.comment);
-    return 'comment';
+
+  if (startedInside || state.inComment) {
+    return { kind: 'comment', visibleText: visible };
   }
-  if (updateFenceState(line, state.fence)) {
-    return 'fence';
+  if (line.includes('<!--') && visible.trim() === '') {
+    return { kind: 'comment', visibleText: '' };
   }
-  if (updateHtmlCommentState(line, state.comment)) {
-    return 'comment';
-  }
-  return 'prose';
+  return { kind: 'prose', visibleText: visible };
 }
 
 function createMarkdownState() {
@@ -371,9 +364,33 @@ function createMarkdownState() {
 }
 
 /**
- * Parse a CommonMark link reference definition starting at `lines[index]`.
- * Supports zero or more spaces after `:`, destination on the same or next line,
- * optional angle-bracket destination, and optional title on the same or next line.
+ * Advance mutually exclusive fenced-code and HTML-comment states for `line`.
+ * Returns `{ kind: 'fence' | 'comment' | 'prose', visibleText: string }`.
+ */
+function classifyMarkdownLine(line, state) {
+  if (state.fence.inFence) {
+    updateFenceState(line, state.fence);
+    return { kind: 'fence', visibleText: line };
+  }
+  if (state.comment.inComment) {
+    return scanLineHtmlComments(line, state.comment);
+  }
+  if (updateFenceState(line, state.fence)) {
+    return { kind: 'fence', visibleText: line };
+  }
+  return scanLineHtmlComments(line, state.comment);
+}
+
+const LINK_DEST_AND_OPT_TITLE =
+  /^(?:<[^>\r\n]+>|[^\s<>]+)(?:[ \t]+(?:"[^"]*"|'[^']*'|\([^)]*\)))?$/;
+const STANDALONE_LINK_DEST = /^(?:<[^>\r\n]+>|[^\s<>]+)$/;
+const STANDALONE_LINK_TITLE = /^ {0,3}(?:"[^"]*"|'[^']*'|\([^)]*\))[ \t]*$/;
+
+/**
+ * Parse a CommonMark §4.7 link reference definition starting at `lines[index]`.
+ * Strictly requires `[label]: <dest> [optional title]` with no trailing prose
+ * words so ordinary text such as `[Important]: use the migration command first.`
+ * is never misclassified as a link definition.
  */
 function parseReferenceDefinition(lines, index) {
   const first = /^ {0,3}\[([^\]]+)\]:[ \t]*(.*)$/.exec(lines[index]);
@@ -383,27 +400,27 @@ function parseReferenceDefinition(lines, index) {
   let endIndex = index;
 
   if (rest !== '') {
+    if (!LINK_DEST_AND_OPT_TITLE.test(rest)) {
+      return null;
+    }
     if (
       index + 1 < lines.length &&
-      /^(?:<[^>\r\n]+>|[^\s<>]+)$/.test(rest) &&
-      /^ {0,3}(?:"[^"]*"|'[^']*'|\([^)]*\))[ \t]*$/.test(lines[index + 1])
+      STANDALONE_LINK_DEST.test(rest) &&
+      STANDALONE_LINK_TITLE.test(lines[index + 1])
     ) {
       endIndex = index + 1;
     }
   } else {
     if (index + 1 >= lines.length) return null;
     const nextLine = lines[index + 1].trim();
-    if (
-      !nextLine ||
-      !/^(?:<[^>\r\n]+>|[^\s<>]+)(?:[ \t]+(?:"[^"]*"|'[^']*'|\([^)]*\)))?$/.test(nextLine)
-    ) {
+    if (!nextLine || !LINK_DEST_AND_OPT_TITLE.test(nextLine)) {
       return null;
     }
     endIndex = index + 1;
     if (
       endIndex + 1 < lines.length &&
-      /^(?:<[^>\r\n]+>|[^\s<>]+)$/.test(nextLine) &&
-      /^ {0,3}(?:"[^"]*"|'[^']*'|\([^)]*\))[ \t]*$/.test(lines[endIndex + 1])
+      STANDALONE_LINK_DEST.test(nextLine) &&
+      STANDALONE_LINK_TITLE.test(lines[endIndex + 1])
     ) {
       endIndex += 1;
     }
@@ -444,11 +461,9 @@ function stripInlineCodeSpans(text) {
 function hasVisibleMarkdownContent(lines) {
   const state = createMarkdownState();
   for (const line of lines) {
-    const kind = classifyMarkdownLine(line, state);
-    if (kind === 'comment') continue;
+    const { kind, visibleText } = classifyMarkdownLine(line, state);
     if (kind === 'fence') return true;
-    const withoutInlineComments = line.replace(/<!--[\s\S]*?-->/g, '');
-    if (withoutInlineComments.trim() !== '') return true;
+    if (visibleText.trim() !== '') return true;
   }
   return false;
 }
@@ -459,7 +474,7 @@ function collectReferencedLabels(lines) {
   const state = createMarkdownState();
 
   for (const line of lines) {
-    const kind = classifyMarkdownLine(line, state);
+    const { kind, visibleText } = classifyMarkdownLine(line, state);
     if (kind !== 'prose') {
       if (current.length > 0) {
         chunks.push(current.join('\n'));
@@ -467,7 +482,7 @@ function collectReferencedLabels(lines) {
       }
       continue;
     }
-    current.push(line);
+    current.push(visibleText);
   }
   if (current.length > 0) {
     chunks.push(current.join('\n'));
@@ -476,7 +491,7 @@ function collectReferencedLabels(lines) {
   const referenced = new Set();
   const refPattern = /(?:\[[^[\]]+\]\[([^[\]]+)\]|\[([^[\]]+)\]\[\]|\[([^[\]]+)\](?![([]))/g;
   for (const chunk of chunks) {
-    const cleaned = stripInlineCodeSpans(chunk.replace(/<!--[\s\S]*?-->/g, ''));
+    const cleaned = stripInlineCodeSpans(chunk);
     for (const match of cleaned.matchAll(refPattern)) {
       const rawLabel = match[1] ?? match[2] ?? match[3];
       if (rawLabel) referenced.add(normalizeLabel(rawLabel));
@@ -488,11 +503,11 @@ function collectReferencedLabels(lines) {
 /**
  * Extract the markdown body for `version` from a Keep a Changelog file.
  * Supports CommonMark 0–3-space indented ATX headings, keeps fenced-code and
- * HTML-comment states mutually exclusive, stops at the next level-1 or level-2
- * heading, preserves any link reference definitions referenced by the body
- * (including zero-space and multi-line CommonMark definitions anywhere in the
- * file), drops unreferenced definitions, and returns `null` if no visible
- * non-empty section matches `version`.
+ * HTML-comment states mutually exclusive (respecting inline code spans), stops
+ * at the next level-1 or level-2 heading, preserves any link reference
+ * definitions referenced by the body anywhere in the file, drops unreferenced
+ * definitions, and returns `null` if no visible non-empty section matches
+ * `version`.
  */
 export function extractChangelogSection(markdown, version) {
   const lines = markdown.replace(/\r\n?/g, '\n').split('\n');
@@ -503,7 +518,7 @@ export function extractChangelogSection(markdown, version) {
   {
     const state = createMarkdownState();
     for (let i = 0; i < lines.length; i += 1) {
-      if (classifyMarkdownLine(lines[i], state) !== 'prose') continue;
+      if (classifyMarkdownLine(lines[i], state).kind !== 'prose') continue;
       const def = parseReferenceDefinition(lines, i);
       if (!def) continue;
       for (let j = i; j <= def.endIndex; j += 1) {
@@ -523,7 +538,7 @@ export function extractChangelogSection(markdown, version) {
     const state = createMarkdownState();
     for (let i = 0; i < lines.length; i += 1) {
       const line = lines[i];
-      if (classifyMarkdownLine(line, state) !== 'prose') {
+      if (classifyMarkdownLine(line, state).kind !== 'prose') {
         if (capturing) captured.push({ index: i, line });
         continue;
       }
@@ -578,29 +593,27 @@ export function extractChangelogSection(markdown, version) {
   return `${trimmedBody.join('\n')}\n\n${neededDefs.join('\n')}`;
 }
 
-function isStandaloneTag(text, tag) {
-  const pattern = new RegExp(
-    `(?<![0-9A-Za-z._+-])${escapeRegExp(tag)}(?![0-9A-Za-z_+-]|\\.[0-9A-Za-z])`,
-  );
-  return pattern.test(text);
-}
-
 /**
  * Return true if `docs/release-notes.md` explicitly describes Nexus release `tag`.
  * Ignores fenced code blocks and HTML comments, checks the `Ferrum Nexus` row of
  * the Supported combination table when present (so a Ferrum Edge version mention
  * never matches a stale Nexus document), and otherwise requires a level-1 or
- * level-2 heading naming both Ferrum Nexus and `tag`.
+ * level-2 heading where `tag` directly follows `Ferrum Nexus`.
  */
 export function releaseNotesMatchesNexusTag(markdown, tag) {
   const lines = markdown.replace(/\r\n?/g, '\n').split('\n');
   const nexusRowPattern = /^\|\s*(?:\*\*)?Ferrum Nexus(?:\*\*)?\s*\|\s*([^|]+?)\s*\|/i;
+  const nexusHeadingTagPattern = new RegExp(
+    `\\bFerrum Nexus\\b(?:[ \\t]*[—–:-])?[ \\t]+\`?${escapeRegExp(tag)}\`?(?![0-9A-Za-z_+-]|\\.[0-9A-Za-z])`,
+    'i',
+  );
 
   const proseLines = [];
   const state = createMarkdownState();
   for (const line of lines) {
-    if (classifyMarkdownLine(line, state) === 'prose') {
-      proseLines.push(line);
+    const { kind, visibleText } = classifyMarkdownLine(line, state);
+    if (kind === 'prose') {
+      proseLines.push(visibleText);
     }
   }
 
@@ -624,23 +637,30 @@ export function releaseNotesMatchesNexusTag(markdown, tag) {
   for (const line of proseLines) {
     const headingMatch = /^ {0,3}#{1,2}[ \t]+(.+)$/.exec(line);
     if (!headingMatch) continue;
-    if (/\bFerrum Nexus\b/i.test(headingMatch[1]) && isStandaloneTag(headingMatch[1], tag)) {
+    if (nexusHeadingTagPattern.test(headingMatch[1])) {
       return true;
     }
   }
   return false;
 }
 
+function unescapeCommonMarkPunctuation(value) {
+  return value.replace(/\\([!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~])/g, '$1');
+}
+
 function encodePathSegmentPreservingPercent(segment) {
-  return segment.replace(/%[0-9A-Fa-f]{2}|[^A-Za-z0-9._~:@!$&'()*+,;=-]/g, (match) =>
+  // `/u` processes full Unicode code points (including astral emoji) rather than lone UTF-16 surrogates.
+  return segment.replace(/%[0-9A-Fa-f]{2}|[^A-Za-z0-9._~:@!$&'()*+,;=-]/gu, (match) =>
     match.length === 3 && match[0] === '%' ? match : encodeURIComponent(match),
   );
 }
 
 function rewriteRelativeTarget(rawTarget, { root, baseDir, serverUrl, repo, ref }) {
   const trimmed = rawTarget.trim();
-  const unwrapped =
-    trimmed.startsWith('<') && trimmed.endsWith('>') ? trimmed.slice(1, -1) : trimmed;
+  const isAngleBracketed = trimmed.startsWith('<') && trimmed.endsWith('>');
+  const unwrapped = unescapeCommonMarkPunctuation(
+    isAngleBracketed ? trimmed.slice(1, -1) : trimmed,
+  );
   if (
     !unwrapped ||
     unwrapped.startsWith('#') ||
@@ -678,7 +698,7 @@ function rewriteRelativeTarget(rawTarget, { root, baseDir, serverUrl, repo, ref 
   const baseUrl = serverUrl.replace(/\/+$/, '');
   const encodedPath = normalized.split('/').map(encodePathSegmentPreservingPercent).join('/');
   const rewritten = `${baseUrl}/${repo}/${kind}/${encodeURIComponent(ref)}/${encodedPath}${query}${hash}`;
-  return trimmed.startsWith('<') && trimmed.endsWith('>') ? `<${rewritten}>` : rewritten;
+  return isAngleBracketed ? `<${rewritten}>` : rewritten;
 }
 
 function rewriteInlineLinksInText(text, ctx) {
@@ -686,7 +706,6 @@ function rewriteInlineLinksInText(text, ctx) {
   let i = 0;
 
   while (i < text.length) {
-    // Skip inline code spans untouched.
     if (text[i] === '`') {
       let ticks = 1;
       while (i + ticks < text.length && text[i + ticks] === '`') ticks += 1;
@@ -702,7 +721,6 @@ function rewriteInlineLinksInText(text, ctx) {
       continue;
     }
 
-    // Skip inline HTML comments untouched.
     if (text.startsWith('<!--', i)) {
       const closeIdx = text.indexOf('-->', i + 4);
       if (closeIdx !== -1) {
@@ -776,10 +794,8 @@ function rewriteInlineLinksInText(text, ctx) {
 
 /**
  * Rewrite repository-relative Markdown links (inline, including multiline
- * destinations, and reference definitions) to absolute GitHub blob/tree URLs
- * pinned to `ref` so links work on GitHub Releases pages. Preserves existing
- * percent-encoding and skips fenced code blocks, inline code spans, and HTML
- * comments.
+ * destinations, and CommonMark reference definitions) to absolute GitHub
+ * blob/tree URLs pinned to `ref` so links work on GitHub Releases pages.
  */
 export function rewriteRelativeLinks(
   markdown,
@@ -800,29 +816,32 @@ export function rewriteRelativeLinks(
 
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i];
-    if (classifyMarkdownLine(line, state) !== 'prose') {
+    if (classifyMarkdownLine(line, state).kind !== 'prose') {
       flushProse();
       out.push(line);
       continue;
     }
 
-    const defSameLine = /^( {0,3}\[[^\]]+\]:[ \t]*)(<[^>\r\n]+>|[^\s<>]+)(.*)$/.exec(line);
-    if (defSameLine) {
+    const def = parseReferenceDefinition(lines, i);
+    if (def) {
       flushProse();
-      const [, prefix, target, suffix] = defSameLine;
-      out.push(`${prefix}${rewriteRelativeTarget(target, ctx)}${suffix}`);
-      continue;
-    }
-    const defNextLineHeader = /^( {0,3}\[[^\]]+\]:[ \t]*)$/.exec(line);
-    if (defNextLineHeader && i + 1 < lines.length) {
-      const nextDest = /^([ \t]*)(<[^>\r\n]+>|[^\s<>]+)(.*)$/.exec(lines[i + 1]);
-      if (nextDest) {
-        flushProse();
-        out.push(line);
+      const firstMatch = /^( {0,3}\[[^\]]+\]:[ \t]*)(.*)$/.exec(lines[i]);
+      if (firstMatch[2].trim() !== '') {
+        const targetMatch = /^(<[^>\r\n]+>|[^\s<>]+)(.*)$/.exec(firstMatch[2]);
+        out.push(`${firstMatch[1]}${rewriteRelativeTarget(targetMatch[1], ctx)}${targetMatch[2]}`);
+        for (let j = i + 1; j <= def.endIndex; j += 1) {
+          out.push(lines[j]);
+        }
+      } else {
+        out.push(lines[i]);
+        const nextDest = /^([ \t]*)(<[^>\r\n]+>|[^\s<>]+)(.*)$/.exec(lines[i + 1]);
         out.push(`${nextDest[1]}${rewriteRelativeTarget(nextDest[2], ctx)}${nextDest[3]}`);
-        i += 1;
-        continue;
+        for (let j = i + 2; j <= def.endIndex; j += 1) {
+          out.push(lines[j]);
+        }
       }
+      i = def.endIndex;
+      continue;
     }
 
     proseBuffer.push(line);
@@ -945,7 +964,7 @@ function writeGithubOutput(filePath, entries) {
   appendFileSync(filePath, `${lines.join('\n')}\n`, 'utf8');
 }
 
-function main(argv) {
+async function main(argv) {
   const [command, ...rest] = argv;
   if (!Object.hasOwn(COMMAND_OPTIONS, command)) {
     console.error(
@@ -970,7 +989,7 @@ function main(argv) {
   const root = options.root ?? process.cwd();
 
   if (command === 'verify-tag') {
-    const result = verifyReleaseTag({ root, tag: options.tag });
+    const result = await verifyReleaseTag({ root, tag: options.tag });
     if (!result.ok) {
       for (const message of result.errors) {
         console.log(`::error::${message}`);
@@ -996,7 +1015,7 @@ function main(argv) {
   if (
     options.output &&
     options['github-output'] &&
-    canonicalPath(options.output) === canonicalPath(options['github-output'])
+    pathsAliasSameFile(options.output, options['github-output'])
   ) {
     console.error('::error::--output and --github-output must not refer to the same file.');
     process.exit(2);
@@ -1016,8 +1035,12 @@ function main(argv) {
     process.exit(1);
   }
 
-  if (resolved.body !== null && options.output) {
-    writeFileSync(options.output, `${resolved.body}\n`, 'utf8');
+  if (options.output) {
+    if (resolved.body !== null) {
+      writeFileSync(options.output, `${resolved.body}\n`, 'utf8');
+    } else {
+      rmSync(options.output, { force: true });
+    }
   }
   writeGithubOutput(options['github-output'], {
     source: resolved.source,
@@ -1027,5 +1050,5 @@ function main(argv) {
 }
 
 if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  main(process.argv.slice(2));
+  await main(process.argv.slice(2));
 }

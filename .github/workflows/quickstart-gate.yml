@@ -19,6 +19,11 @@ on:
         description: Tag or commit to install
         required: true
         type: string
+      gate_ref:
+        description: Commit or ref providing ci/verbatim-quickstart-gate.sh (defaults to caller commit)
+        required: false
+        default: ''
+        type: string
   workflow_dispatch:
     inputs:
       ref:
@@ -71,8 +76,12 @@ jobs:
                 fi
                 ref="refs/tags/$latest_tag"
               elif [[ "$ref" != refs/* && "$ref" != */../* && "$ref" != ../* && "$ref" != */.. && "$ref" != *//* && "$ref" =~ ^[A-Za-z0-9._/-]+$ && ! "$ref" =~ ^[0-9a-fA-F]{40}$ ]]; then
-                if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$ref" >/dev/null 2>&1; then
+                tag_err="$RUNNER_TEMP/tag-lookup.err"
+                if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$ref" >/dev/null 2>"$tag_err"; then
                   ref="refs/tags/$ref"
+                elif ! grep -q 'HTTP 404' "$tag_err"; then
+                  cat "$tag_err" >&2
+                  exit 1
                 fi
               fi
             fi
@@ -95,11 +104,12 @@ jobs:
           echo "Installing $ref"
           echo "ref=$ref" >> "$GITHUB_OUTPUT"
 
-      # The gate itself comes from the workflow's own commit, so a tag cut
-      # before the gate existed can still be checked.
+      # The gate itself comes from the caller-specified gate_ref (for release
+      # runs) or the workflow's own commit (so an older tag can still be checked).
       - name: Check out the gate
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.gate_ref }}
           path: gate
           persist-credentials: false
 
