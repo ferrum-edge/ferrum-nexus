@@ -1741,3 +1741,55 @@ test('extractChangelogSection and rewriteRelativeLinks handle comment markers in
     /\[ops-ref\]: https:\/\/github\.com\/ferrum-edge\/ferrum-nexus\/blob\/abc123\/docs\/getting-started\.md/,
   );
 });
+
+test('verifyReleaseTag catches missing .// relative literal workspaces and extractor/rewriter handle ordered-list fences and table pipe queries', (t) => {
+  // Missing literal workspace with duplicate leading slash (`.//new-package`) must fail verification.
+  const root = makeFixture(t, { version: '1.2.0' });
+  writeFileSync(
+    join(root, 'package.json'),
+    JSON.stringify({
+      name: 'ferrum-nexus-fixture',
+      private: true,
+      version: '1.2.0',
+      workspaces: ['shared', 'server', 'web', './/new-package'],
+    }),
+  );
+  const wsResult = verifyReleaseTag({ root, tag: 'v1.2.0' });
+  assert.equal(wsResult.ok, false);
+  assert.ok(
+    wsResult.errors.some((e) => e.includes('new-package')),
+    `Expected missing new-package workspace error, got: ${wsResult.errors.join('; ')}`,
+  );
+
+  // Ordered list item `2.` starting with a fence immediately after `1.` must close before `## [1.2.2]`.
+  const orderedFenceChangelog = [
+    '## [1.2.3] - 2026-12-05',
+    '',
+    '1. First step.',
+    '2. ```bash',
+    '   echo hi',
+    '   ```',
+    '',
+    '| Link | Notes |',
+    '| --- | --- |',
+    '| [filter](docs/api.md?options=a\\|b) | Second cell |',
+    '',
+    '## [1.2.2] - 2026-11-01',
+    '',
+    '- Older release notes must not be included.',
+  ].join('\n');
+
+  const extracted = extractChangelogSection(orderedFenceChangelog, '1.2.3');
+  assert.ok(extracted);
+  assert.doesNotMatch(extracted, /Older release notes/);
+
+  const rewritten = rewriteRelativeLinks(extracted, {
+    repo: 'ferrum-edge/ferrum-nexus',
+    ref: 'abc123',
+    sourceFile: 'CHANGELOG.md',
+  });
+  assert.match(
+    rewritten,
+    /\| \[filter\]\(https:\/\/github\.com\/ferrum-edge\/ferrum-nexus\/blob\/abc123\/docs\/api\.md\?options=a%7Cb\) \| Second cell \|/,
+  );
+});

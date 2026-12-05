@@ -329,6 +329,7 @@ jobs:
             exit 1
           fi
 
+          latest_warning=""
           if [ "$PRERELEASE" = true ]; then
             make_latest=false
           else
@@ -352,10 +353,11 @@ jobs:
                 if [ "$is_latest_flag" = true ]; then
                   # GitHub's `legacy` mode is atomic against concurrent out-of-band
                   # releases, but orders by tag/commit timestamp first and SemVer
-                  # second. Fail closed before creating the release if this tag's
-                  # Git timestamp is older than `current_latest` (or unparseable)
-                  # rather than silently leaving Latest behind or issuing a
-                  # non-atomic `make_latest=true`.
+                  # second. When this tag's Git timestamp is older than
+                  # `current_latest` (for example, an immutable lightweight tag on
+                  # an older commit), publish with `make_latest=false` and warn
+                  # instead of issuing a non-atomic `make_latest=true` or blocking
+                  # an immutable tag from publishing.
                   tag_ts_status=$(node -e '
                     const tagMs = Date.parse(process.argv[1]);
                     const latestMs = Date.parse(process.argv[2]);
@@ -367,11 +369,13 @@ jobs:
                       process.stdout.write("ok");
                     }
                   ' "$tag_created_at" "$current_latest_created_at")
-                  if [ "$tag_ts_status" != ok ]; then
-                    echo "::error::Tag $TAG timestamp ($tag_created_at) is not >= current Latest release $current_latest timestamp ($current_latest_created_at) (status: $tag_ts_status); re-tag with a current annotated tag (git tag -a $TAG $COMMIT_SHA) so GitHub can atomically promote Latest."
-                    exit 1
+                  if [ "$tag_ts_status" = ok ]; then
+                    make_latest=legacy
+                  else
+                    make_latest=false
+                    latest_warning="Tag \`$TAG\` Git timestamp (\`$tag_created_at\`) is not >= current Latest release \`$current_latest\` (\`$current_latest_created_at\`; status: \`$tag_ts_status\`); published without updating Latest so concurrent releases cannot be demoted. Mark \`$TAG\` as Latest manually in GitHub Releases if intended, and use annotated tags (\`git tag -a\`) for future releases."
+                    echo "::warning::$latest_warning"
                   fi
-                  make_latest=legacy
                 else
                   make_latest=false
                 fi
@@ -423,6 +427,9 @@ jobs:
             echo "Created GitHub Release: $release_url"
             printf 'Published GitHub Release for `%s` (notes: `%s`): %s\n' \
               "$TAG" "$NOTES_SOURCE" "$release_url" >> "$GITHUB_STEP_SUMMARY"
+            if [ -n "$latest_warning" ]; then
+              printf '\n> [!WARNING]\n> %s\n' "$latest_warning" >> "$GITHUB_STEP_SUMMARY"
+            fi
             exit 0
           fi
 

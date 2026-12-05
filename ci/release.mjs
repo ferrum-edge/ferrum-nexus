@@ -51,8 +51,8 @@ function trimAsciiHorizontal(line) {
 function normalizeWorkspaceLiteral(relPath) {
   return relPath
     .replace(/\\/g, '/')
-    .replace(/^\/+/, '')
-    .replace(/^(?:\.\/)+/, '')
+    .replace(/\/+/g, '/')
+    .replace(/^(?:\/+|\.\/)+/, '')
     .replace(/\/+$/, '');
 }
 
@@ -1315,12 +1315,14 @@ function classifyMarkdownLine(lines, index, state) {
   }
 
   const leadingIndent = measureLeadingIndent(rest);
+  let poppedListItem = false;
   if (!nestedBqInsideList) {
     while (
       state.listStack.length > 0 &&
       leadingIndent < state.listStack[state.listStack.length - 1]
     ) {
       state.listStack.pop();
+      poppedListItem = true;
     }
   }
 
@@ -1359,9 +1361,11 @@ function classifyMarkdownLine(lines, index, state) {
       const listMatch = matchListItemMarker(probe, currentIndent);
       if (!listMatch) break;
       // CommonMark §5.2: an empty list item (e.g. a single-dash Setext underline `-`)
-      // or an ordered list not starting at 1 cannot interrupt a paragraph.
+      // or an ordered list not starting at 1 cannot interrupt a paragraph (but sibling
+      // items of an already-open list such as `2.` after `1.` are always allowed).
       if (
         !matchedListMarker &&
+        !poppedListItem &&
         !state.canStartBlock &&
         !canListItemInterruptParagraph(probe, listMatch)
       ) {
@@ -2759,7 +2763,9 @@ function encodePathSegmentPreservingPercent(segment) {
 }
 
 function encodeInlineUnsafeQueryOrHash(value) {
-  return value.replace(/[()\s]/g, (ch) => {
+  // Percent-encode `(` / `)` (breaks inline destinations), whitespace, and `|`
+  // (splits GFM table cells when rewritten from escaped `\|` inside table links).
+  return value.replace(/[()|\s]/g, (ch) => {
     if (ch === '(') return '%28';
     if (ch === ')') return '%29';
     return encodeURIComponent(ch);

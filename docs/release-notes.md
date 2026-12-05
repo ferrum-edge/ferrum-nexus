@@ -98,8 +98,9 @@ See [known limitations](known-limitations.md) for the current standing limits.
 1. Merge the release preparation PR (updating `package.json`, the workspace manifests,
    `release/compatibility.env`, `CHANGELOG.md`, and this file) and require every check,
    `acceptance` included, to pass on the merge commit on `main`.
-2. Push the matching version tag at that verified merge commit SHA
-   (`git tag v<version> <merge-commit-sha>` and `git push origin v<version>`). The tag
+2. Push an annotated version tag at that verified merge commit SHA
+   (`git tag -a v<version> -m "Ferrum Nexus v<version>" <merge-commit-sha>` and
+   `git push origin v<version>`). The tag
    must follow lowercase `v<major>.<minor>.<patch>` (optionally `-<prerelease>` with
    valid lowercase SemVer prerelease identifiers; `+build` metadata, uppercase letters,
    and a `.lock` suffix are rejected), pass `git check-ref-format refs/tags/v<version>`,
