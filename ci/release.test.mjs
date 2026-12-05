@@ -4326,7 +4326,8 @@ test('resolveReleaseNotes and CLI bound oversized release notes to GitHub 125,00
     ),
   );
 
-  // 5. Oversized `<details>` block closes `</details>` before the truncation notice (or cuts before `<details>`).
+  // 5. Oversized `<details>` block (single-line and multiline opening tag) closes `</details>`
+  // before the truncation notice, and oversized single-line `<pre>...</pre>` closes `</pre>`.
   const detailsOnly = [
     '<details>',
     '<summary>Full migration log</summary>',
@@ -4343,6 +4344,51 @@ test('resolveReleaseNotes and CLI bound oversized release notes to GitHub 125,00
   assert.equal(boundedDetails.truncated, true);
   assert.ok(boundedDetails.body.length <= 360);
   assert.ok(boundedDetails.body.includes('\n</details>\n\n---'));
+
+  const multilineDetails = [
+    '<details',
+    '  open>',
+    '<summary>Expanded migration log</summary>',
+    '',
+    ...Array.from({ length: 40 }, () => `- Item ${'m'.repeat(20)}`),
+    '</details>',
+  ].join('\n');
+  const boundedMultiDetails = boundReleaseNotesBody(multilineDetails, {
+    source: 'CHANGELOG.md',
+    repo: 'ferrum-edge/ferrum-nexus',
+    ref: 'abc123',
+    maxChars: 380,
+  });
+  assert.equal(boundedMultiDetails.truncated, true);
+  assert.ok(boundedMultiDetails.body.length <= 380);
+  assert.ok(boundedMultiDetails.body.includes('\n</details>\n\n---'));
+
+  const singleLinePre = `<pre>${'p'.repeat(1000)}</pre>`;
+  const boundedSinglePre = boundReleaseNotesBody(singleLinePre, {
+    source: 'CHANGELOG.md',
+    repo: 'ferrum-edge/ferrum-nexus',
+    ref: 'abc123',
+    maxChars: 320,
+  });
+  assert.equal(boundedSinglePre.truncated, true);
+  assert.ok(boundedSinglePre.body.length <= 320);
+  assert.ok(boundedSinglePre.body.includes('…\n</pre>\n\n---'));
+
+  const singleLineIncompleteTag = `<details title="${'t'.repeat(1000)}">body</details>`;
+  const boundedIncompleteTag = boundReleaseNotesBody(singleLineIncompleteTag, {
+    source: 'CHANGELOG.md',
+    repo: 'ferrum-edge/ferrum-nexus',
+    ref: 'abc123',
+    maxChars: 320,
+  });
+  assert.equal(boundedIncompleteTag.truncated, true);
+  assert.ok(boundedIncompleteTag.body.length <= 320);
+  assert.ok(!boundedIncompleteTag.body.includes('<details'));
+  assert.ok(
+    boundedIncompleteTag.body.includes(
+      '[CHANGELOG.md](https://github.com/ferrum-edge/ferrum-nexus/blob/abc123/CHANGELOG.md)',
+    ),
+  );
 
   // 6. Truncating a section with appended link/footnote definitions preserves definitions
   // still referenced by the retained prefix while staying strictly within maxChars.

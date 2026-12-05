@@ -6062,6 +6062,105 @@ function collectDefinitionsInMarkdown(lines) {
   return { defs, footnotes };
 }
 
+function scanSingleLineUnclosedHtml(str) {
+  const commentEnd = ['-', '-', '>'].join('');
+  const stack = [];
+  let inComment = false;
+  let cutBeforeUnclosedLt = -1;
+  let i = 0;
+
+  while (i < str.length) {
+    if (inComment) {
+      const closeIdx = str.indexOf(commentEnd, i);
+      if (closeIdx === -1) break;
+      inComment = false;
+      i = closeIdx + 3;
+      continue;
+    }
+    const ch = str[i];
+    if (ch === '\\' && i + 1 < str.length && stack.length === 0) {
+      i += 2;
+      continue;
+    }
+    if (ch === '`' && stack.length === 0) {
+      let ticks = 1;
+      while (i + ticks < str.length && str[i + ticks] === '`') ticks += 1;
+      const closeIdx = findClosingCodeSpan(str, i + ticks, ticks);
+      if (closeIdx !== -1) {
+        i = closeIdx + ticks;
+        continue;
+      }
+      i += ticks;
+      continue;
+    }
+    if (str.startsWith('<!--', i)) {
+      const closeIdx = str.indexOf(commentEnd, i + 4);
+      if (closeIdx === -1) {
+        inComment = true;
+        break;
+      }
+      i = closeIdx + 3;
+      continue;
+    }
+    if (ch === '<') {
+      if (str.startsWith('<?', i)) {
+        const closeIdx = str.indexOf('?>', i + 2);
+        if (closeIdx === -1) {
+          stack.push('?>');
+          break;
+        }
+        i = closeIdx + 2;
+        continue;
+      }
+      if (str.startsWith('<![CDATA[', i)) {
+        const closeIdx = str.indexOf(']]>', i + 9);
+        if (closeIdx === -1) {
+          stack.push(']]>');
+          break;
+        }
+        i = closeIdx + 3;
+        continue;
+      }
+      const autolinkEnd = stack.length === 0 ? findAutolinkEnd(str, i) : -1;
+      if (autolinkEnd !== -1) {
+        i = autolinkEnd + 1;
+        continue;
+      }
+      const tagEnd = findInlineHtmlTagEnd(str, i);
+      if (tagEnd !== -1) {
+        const inner = str.slice(i + 1, tagEnd);
+        const openMatch = /^(pre|script|style|textarea|details|summary)(?:[ \t\r\n/]|$)/i.exec(
+          inner,
+        );
+        const closeMatch = /^\/(pre|script|style|textarea|details|summary)(?:[ \t\r\n]|$)/i.exec(
+          inner,
+        );
+        if (openMatch && !/\/\s*$/.test(inner)) {
+          stack.push(`</${openMatch[1].toLowerCase()}>`);
+        } else if (closeMatch) {
+          const closeTag = `</${closeMatch[1].toLowerCase()}>`;
+          const idx = stack.lastIndexOf(closeTag);
+          if (idx !== -1) stack.splice(idx, 1);
+        }
+        i = tagEnd + 1;
+        continue;
+      }
+      if (/^<\/?[A-Za-z!]/.test(str.slice(i))) {
+        cutBeforeUnclosedLt = i;
+        break;
+      }
+    }
+    i += 1;
+  }
+
+  const closeTags = [];
+  if (inComment) closeTags.push(commentEnd);
+  for (let k = stack.length - 1; k >= 0; k -= 1) {
+    closeTags.push(stack[k]);
+  }
+  return { cutBeforeUnclosedLt, closeTags };
+}
+
 /**
  * Bound a release notes body to GitHub's 125,000-character Releases API cap,
  * cutting on a clean Markdown block boundary whenever possible, preserving any
@@ -6105,9 +6204,11 @@ export function boundReleaseNotesBody(
     if (prefixBudget <= 0) return '';
     const state = createMarkdownState();
     let detailsDepth = 0;
+    const detailsSkip = { untilLine: -1, untilCol: 0, codeSpanTicks: 0, inHtmlComment: false };
     const keptLines = [];
     let keptLen = 0;
     let lastCleanCount = 0;
+    let lastSafeCount = 0;
     let lastClosingSuffix = '';
 
     for (let i = 0; i < lines.length; i += 1) {
@@ -6115,13 +6216,34 @@ export function boundReleaseNotesBody(
       const nextLen = keptLen + (keptLines.length > 0 ? 1 : 0) + line.length;
       if (nextLen > prefixBudget) break;
       const info = classifyMarkdownLine(lines, i, state);
-      if (info.kind === 'html-block' && !info.isPreHtmlBlock) {
-        detailsDepth = updateDetailsDepth(line, detailsDepth, { isHtmlBlock: true });
+      if (info.kind === 'html-block' && !info.isRawHtmlBlock) {
+        detailsSkip.codeSpanTicks = 0;
+        detailsDepth = updateDetailsDepth(line, detailsDepth, {
+          isHtmlBlock: true,
+          lines,
+          lineIndex: i,
+          skipState: detailsSkip,
+        });
       } else if (
         info.kind === 'prose' ||
         (info.kind === 'comment' && info.isInlineComment && !info.startedInsideComment)
       ) {
-        detailsDepth = updateDetailsDepth(info.visibleText, detailsDepth, { isHtmlBlock: false });
+        detailsSkip.inHtmlComment = false;
+        detailsDepth = updateDetailsDepth(info.visibleText, detailsDepth, {
+          isHtmlBlock: false,
+          lines,
+          lineIndex: i,
+          skipState: detailsSkip,
+        });
+      } else if (
+        info.kind === 'fence' ||
+        info.kind === 'indented-code' ||
+        (info.kind === 'html-block' && info.isRawHtmlBlock)
+      ) {
+        detailsSkip.untilLine = -1;
+        detailsSkip.untilCol = 0;
+        detailsSkip.codeSpanTicks = 0;
+        detailsSkip.inHtmlComment = false;
       }
 
       const closeParts = [];
@@ -6134,7 +6256,7 @@ export function boundReleaseNotesBody(
         state.fence.containerIndent === 0
       ) {
         closeParts.push(state.fence.char.repeat(state.fence.len));
-      } else if (state.comment.inComment) {
+      } else if (state.comment.inComment || detailsSkip.inHtmlComment) {
         closeParts.push(commentEnd);
       } else if (state.htmlBlock && state.htmlBlock.endClose) {
         closeParts.push(state.htmlBlock.endClose);
@@ -6147,40 +6269,54 @@ export function boundReleaseNotesBody(
       if (nextLen + closingSuffix.length > prefixBudget) break;
       keptLines.push(line);
       keptLen = nextLen;
-      lastClosingSuffix = closingSuffix;
-      if (
-        !state.fence.inFence &&
-        !state.comment.inComment &&
-        !state.htmlBlock &&
-        detailsDepth === 0
-      ) {
-        lastCleanCount = keptLines.length;
+      const midMultilineTag = detailsSkip.untilLine > i;
+      if (!midMultilineTag) {
+        lastSafeCount = keptLines.length;
+        lastClosingSuffix = closingSuffix;
+        if (
+          !state.fence.inFence &&
+          !state.comment.inComment &&
+          !detailsSkip.inHtmlComment &&
+          !state.htmlBlock &&
+          detailsDepth === 0
+        ) {
+          lastCleanCount = keptLines.length;
+        }
       }
     }
 
     if (lastCleanCount > 0) {
       return keptLines.slice(0, lastCleanCount).join('\n').trimEnd();
     }
+    if (lastSafeCount > 0) {
+      return `${keptLines.slice(0, lastSafeCount).join('\n').trimEnd()}${lastClosingSuffix}`;
+    }
     if (keptLines.length > 0) {
-      return `${keptLines.join('\n').trimEnd()}${lastClosingSuffix}`;
+      // Every line that fit remained inside an incomplete multiline opening tag.
+      return '';
     }
 
-    let rawSlice = sliceSurrogateSafe(lines[0], Math.max(0, prefixBudget - 1)).trimEnd();
-    const closeParts = [];
-    if (rawSlice.includes('<!--') && !rawSlice.includes(commentEnd)) {
-      closeParts.push(commentEnd);
+    // Single oversized first line: drop incomplete fence openers, and close any
+    // open raw/collapsible HTML containers (e.g. `<pre>`, `<details>`, `<!--`)
+    // before appending the truncation notice.
+    if (/^ {0,3}(?:`{3,}|~{3,})/.test(lines[0])) return '';
+    let sliceLimit = Math.max(0, prefixBudget - 1);
+    for (let pass = 0; pass < 4; pass += 1) {
+      if (sliceLimit <= 0) return '';
+      let rawSlice = sliceSurrogateSafe(lines[0], sliceLimit).trimEnd();
+      let scan = scanSingleLineUnclosedHtml(rawSlice);
+      if (scan.cutBeforeUnclosedLt !== -1) {
+        rawSlice = rawSlice.slice(0, scan.cutBeforeUnclosedLt).trimEnd();
+        if (rawSlice === '') return '';
+        scan = scanSingleLineUnclosedHtml(rawSlice);
+      }
+      const extraClose = scan.closeTags.length > 0 ? `\n${scan.closeTags.join('\n')}` : '';
+      if (rawSlice.length + 1 + extraClose.length <= prefixBudget) {
+        return `${rawSlice}…${extraClose}`;
+      }
+      sliceLimit = Math.min(sliceLimit - 1, prefixBudget - extraClose.length - 1);
     }
-    const sliceDetailsDepth = updateDetailsDepth(rawSlice, 0, { isHtmlBlock: false });
-    for (let d = 0; d < sliceDetailsDepth; d += 1) {
-      closeParts.push('</details>');
-    }
-    if (closeParts.length > 0) {
-      const extraClose = `\n${closeParts.join('\n')}`;
-      const adjustedBudget = Math.max(0, prefixBudget - extraClose.length - 1);
-      rawSlice = sliceSurrogateSafe(lines[0], adjustedBudget).trimEnd();
-      return adjustedBudget > 0 ? `${rawSlice}…${extraClose}` : '';
-    }
-    return prefixBudget >= 1 ? `${rawSlice}…` : '';
+    return '';
   }
 
   function buildPreservedDefinitionsSuffix(prefix) {
