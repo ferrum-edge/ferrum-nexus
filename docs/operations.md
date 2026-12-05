@@ -1871,9 +1871,10 @@ Before the first start, edit `nexus.env`:
   `http://`, Nexus sends its Admin API bearer tokens in cleartext, so keep that
   override for a trusted private network such as this shared Docker network
   ([security guide](security.md#9-ferrum-edge-admin-jwt-hygiene)).
-  `host.docker.internal` resolves on Docker Desktop only, and even with
-  `--add-host=host.docker.internal:host-gateway` on Linux Docker Engine it does
-  not reach a port the gateway publishes only on `127.0.0.1`.
+  `host.docker.internal` is provided by Docker Desktop and Rancher Desktop. On
+  Linux Docker Engine, `--add-host=host.docker.internal:host-gateway` maps it
+  to the default bridge's gateway address by default, which does not reach a
+  port the gateway publishes only on `127.0.0.1`.
 - **`FERRUM_GATEWAY_PUBLIC_URL`**: the origin of the gateway's proxy listener
   as API clients reach it. Nexus appends each API's listen path to it to build
   the API's `invoke_url` (for example `https://api.example.com/nexus/orders`),
@@ -1919,11 +1920,18 @@ docker run -d --rm --name nexus -p 127.0.0.1:8787:8787 \
   -v nexus-data:/app/data \
   ferrum-nexus
 
-# First run only: once the portal answers, the generated bootstrap token is in
-# the log.
-until curl -sf http://127.0.0.1:8787/api/health >/dev/null; do sleep 1; done
+# First run only: wait up to a minute for the portal to answer, then read the
+# generated bootstrap token from the log.
+for _ in $(seq 60); do
+  curl -sf --max-time 2 http://127.0.0.1:8787/api/health >/dev/null && break
+  sleep 1
+done
 docker logs nexus 2>&1 | grep -A8 'FIRST-RUN BOOTSTRAP'
 ```
+
+If `docker logs` reports no such container, Nexus refused to start and `--rm`
+removed it. Run the same `docker run` without `-d` to see the error in the
+terminal, correct `nexus.env`, and start it again.
 
 For a gateway on another host, skip the two network commands and drop
 `--network ferrum-nexus`. Joining the network changes how Nexus reaches the
