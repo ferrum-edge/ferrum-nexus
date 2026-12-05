@@ -938,7 +938,7 @@ function createMarkdownState() {
   return {
     fence: { inFence: false, char: '', len: 0, containerIndent: 0, blockquoteDepth: 0 },
     htmlBlock: null,
-    comment: { inComment: false, codeSpanTicks: 0 },
+    comment: { inComment: false, codeSpanTicks: 0, containerIndent: 0, blockquoteDepth: 0 },
     inIndentedCode: false,
     canStartBlock: true,
     listStack: [],
@@ -954,16 +954,36 @@ function createMarkdownState() {
 function classifyMarkdownLine(lines, index, state) {
   const line = lines[index];
   if (state.comment.inComment) {
-    const info = scanLineHtmlComments(line, state.comment);
-    state.inIndentedCode = false;
-    if (!state.comment.inComment) state.canStartBlock = true;
-    return {
-      ...info,
-      inContainer: state.blockquoteDepth > 0 || state.listStack.length > 0,
-      blockquoteDepth: state.blockquoteDepth,
-      containerBaseIndent:
-        state.listStack.length > 0 ? state.listStack[state.listStack.length - 1] : 0,
-    };
+    const { depth: commentBqDepth, rest: commentRest } = stripBlockquoteMarkers(
+      line,
+      state.comment.blockquoteDepth,
+    );
+    const leftBlockquote = commentBqDepth < state.comment.blockquoteDepth;
+    const dedentedOutOfList =
+      commentRest.trim() !== '' &&
+      measureLeadingIndent(commentRest) < state.comment.containerIndent;
+    if (!leftBlockquote && !dedentedOutOfList) {
+      const info = scanLineHtmlComments(line, state.comment);
+      state.inIndentedCode = false;
+      if (!state.comment.inComment) {
+        state.comment.containerIndent = 0;
+        state.comment.blockquoteDepth = 0;
+        state.canStartBlock = true;
+      }
+      return {
+        ...info,
+        inContainer: state.blockquoteDepth > 0 || state.listStack.length > 0,
+        blockquoteDepth: state.blockquoteDepth,
+        containerBaseIndent:
+          state.listStack.length > 0 ? state.listStack[state.listStack.length - 1] : 0,
+      };
+    }
+    // Dedented out of the enclosing list item or blockquote; CommonMark closes
+    // the HTML comment block at the container boundary.
+    state.comment.inComment = false;
+    state.comment.containerIndent = 0;
+    state.comment.blockquoteDepth = 0;
+    state.canStartBlock = true;
   }
 
   if (state.htmlBlock) {
@@ -1238,6 +1258,10 @@ function classifyMarkdownLine(lines, index, state) {
   const info = scanLineHtmlComments(line, state.comment, (ticks) =>
     paragraphHasClosingCodeSpan(lines, index, ticks, state.blockquoteDepth, containerIndent),
   );
+  if (state.comment.inComment) {
+    state.comment.containerIndent = containerIndent;
+    state.comment.blockquoteDepth = state.blockquoteDepth;
+  }
   state.canStartBlock =
     info.kind === 'comment' || (matchedListMarker && content.trim() === '') || blockBoundary;
   return {
@@ -1490,7 +1514,11 @@ function hasVisibleMarkdownContent(lines) {
  * inline code spans. When `allowNested` is true, permits balanced nested `[...]`
  * (for linked images such as `[![badge](badge.png)](README.md)`).
  */
-function findMatchingBracket(text, startIdx, { allowNested = false } = {}) {
+function findMatchingBracket(
+  text,
+  startIdx,
+  { allowNested = false, allowBlockquoteContinuation = false } = {},
+) {
   let i = startIdx + 1;
   let depth = 0;
   while (i < text.length) {
@@ -1525,6 +1553,13 @@ function findMatchingBracket(text, startIdx, { allowNested = false } = {}) {
     if (ch === ']') {
       if (depth === 0) return i;
       depth -= 1;
+      if (allowNested && text[i + 1] === '(') {
+        const tail = parseInlineLinkTail(text, i + 1, { allowBlockquoteContinuation });
+        if (tail) {
+          i = tail.closeIdx + 1;
+          continue;
+        }
+      }
       i += 1;
       continue;
     }
@@ -1953,12 +1988,12 @@ export function releaseNotesMatchesNexusTag(markdown, tag) {
   const nexusTitlePrefix = /^`?Ferrum Nexus`?(?:[ \t]*[—–:-])?[ \t]+`?(.*)$/i;
   const exactTagAtStart = new RegExp(`^${escapeRegExp(tag)}(?![0-9A-Za-z_+-]|\\.[0-9A-Za-z_-])`);
 
-  // Extract top-level headings (both ATX and Setext) and top-level non-heading lines.
+  // Extract top-level headings (both ATX and Setext) and actual GFM table body rows.
   const events = [];
   const state = createMarkdownState();
   const pendingSetext = [];
   let inLazyContainerParagraph = false;
-  let inGfmTable = false;
+  let gfmTablePhase = 0; // 0 = none, 1 = next line is delimiter row, 2 = body rows
 
   for (let i = 0; i < lines.length; i += 1) {
     const raw = lines[i];
@@ -1971,7 +2006,7 @@ export function releaseNotesMatchesNexusTag(markdown, tag) {
       info.inContainer
     ) {
       pendingSetext.length = 0;
-      inGfmTable = false;
+      gfmTablePhase = 0;
       inLazyContainerParagraph =
         info.inContainer && info.kind === 'prose' && !info.isBlank && !info.isBlockBoundary;
       continue;
@@ -1979,7 +2014,7 @@ export function releaseNotesMatchesNexusTag(markdown, tag) {
     if (info.isBlank || info.visibleText.trim() === '') {
       pendingSetext.length = 0;
       inLazyContainerParagraph = false;
-      inGfmTable = false;
+      gfmTablePhase = 0;
       continue;
     }
 
@@ -1989,7 +2024,7 @@ export function releaseNotesMatchesNexusTag(markdown, tag) {
       events.push({ type: 'heading', level, text: pendingSetext.join(' ').trim() });
       pendingSetext.length = 0;
       inLazyContainerParagraph = false;
-      inGfmTable = false;
+      gfmTablePhase = 0;
       continue;
     }
 
@@ -1999,7 +2034,7 @@ export function releaseNotesMatchesNexusTag(markdown, tag) {
     if (atxMatch) {
       pendingSetext.length = 0;
       inLazyContainerParagraph = false;
-      inGfmTable = false;
+      gfmTablePhase = 0;
       events.push({ type: 'heading', level: atxMatch[1].length, text: (atxMatch[2] ?? '').trim() });
       continue;
     }
@@ -2007,17 +2042,32 @@ export function releaseNotesMatchesNexusTag(markdown, tag) {
     if (info.isBlockBoundary) {
       pendingSetext.length = 0;
       inLazyContainerParagraph = false;
-      inGfmTable = false;
-    } else if (
-      inGfmTable ||
-      (info.kind === 'prose' &&
-        !inLazyContainerParagraph &&
-        pendingSetext.length === 0 &&
-        isGfmTableStart(raw, lines[i + 1]))
+      gfmTablePhase = 0;
+      events.push({ type: 'line', text: info.visibleText });
+      continue;
+    }
+
+    if (gfmTablePhase === 1) {
+      gfmTablePhase = 2;
+      continue;
+    }
+    if (gfmTablePhase === 2) {
+      events.push({ type: 'table-row', text: info.visibleText });
+      continue;
+    }
+
+    if (
+      info.kind === 'prose' &&
+      !inLazyContainerParagraph &&
+      pendingSetext.length === 0 &&
+      isGfmTableStart(raw, lines[i + 1])
     ) {
       pendingSetext.length = 0;
-      inGfmTable = true;
-    } else if (info.kind === 'prose' && !inLazyContainerParagraph) {
+      gfmTablePhase = 1;
+      continue;
+    }
+
+    if (info.kind === 'prose' && !inLazyContainerParagraph) {
       pendingSetext.push(info.visibleText.trim());
     } else {
       pendingSetext.length = 0;
@@ -2032,7 +2082,7 @@ export function releaseNotesMatchesNexusTag(markdown, tag) {
       inSupportedCombination = ev.level === 2 && /^Supported combination$/i.test(ev.text);
       continue;
     }
-    if (!inSupportedCombination) continue;
+    if (!inSupportedCombination || ev.type !== 'table-row') continue;
     const rowMatch = nexusRowPattern.exec(ev.text);
     if (!rowMatch) continue;
     const versionCell = rowMatch[1]
@@ -2262,7 +2312,10 @@ function rewriteInlineLinksInText(text, ctx, { allowBlockquoteContinuation = fal
 
     if (text[i] === '[') {
       const isImage = isUnescapedBangBefore(text, i);
-      const closeBracket = findMatchingBracket(text, i, { allowNested: true });
+      const closeBracket = findMatchingBracket(text, i, {
+        allowNested: true,
+        allowBlockquoteContinuation,
+      });
       if (closeBracket !== -1 && text[closeBracket + 1] === '(') {
         const tail = parseInlineLinkTail(text, closeBracket + 1, {
           allowBlockquoteContinuation,

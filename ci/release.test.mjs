@@ -591,6 +591,23 @@ test('extractChangelogSection supports unbracketed/v-prefixed headings and treat
   assert.match(setextExtracted, /- Setext release notes after rules\./);
   assert.doesNotMatch(setextExtracted, /Older release notes/);
   assert.equal(extractChangelogSection(setextChangelog, '1.0.0'), '- Older release notes.');
+
+  // An unclosed HTML comment inside a list item ends when the list item ends.
+  const listCommentChangelog = [
+    '# Changelog',
+    '',
+    '## [1.2.3]',
+    '',
+    '- <!-- unclosed comment in list item',
+    '  still inside list item',
+    '',
+    '## [1.2.2]',
+    '',
+    'Older release notes.',
+  ].join('\n');
+  const listCommentBody = extractChangelogSection(listCommentChangelog, '1.2.3');
+  assert.doesNotMatch(listCommentBody ?? '', /Older release notes/);
+  assert.equal(extractChangelogSection(listCommentChangelog, '1.2.2'), 'Older release notes.');
 });
 
 test('releaseNotesMatchesNexusTag checks Nexus table row or anchored first H1 title only', () => {
@@ -715,6 +732,21 @@ test('releaseNotesMatchesNexusTag checks Nexus table row or anchored first H1 ti
   ].join('\n');
   assert.equal(releaseNotesMatchesNexusTag(setextSupportedNotes, 'v2.0.0'), false);
   assert.equal(releaseNotesMatchesNexusTag(setextSupportedNotes, 'v1.9.0'), true);
+
+  // Plain-text pipe lines under Supported combination must not override the actual GFM table.
+  const plainPipeExampleNotes = [
+    '# Ferrum Nexus v1.2.2 release notes',
+    '',
+    '## Supported combination',
+    '',
+    'Ferrum Nexus | v1.2.3 | Example only',
+    '',
+    '| Component | Version | Pinned as |',
+    '| --- | --- | --- |',
+    '| Ferrum Nexus | `v1.2.2` | Build from tag |',
+  ].join('\n');
+  assert.equal(releaseNotesMatchesNexusTag(plainPipeExampleNotes, 'v1.2.3'), false);
+  assert.equal(releaseNotesMatchesNexusTag(plainPipeExampleNotes, 'v1.2.2'), true);
 });
 
 test('rewriteRelativeLinks skips indented code and escaped brackets, handles titles with parens, emoji, and multiline links', (t) => {
@@ -732,7 +764,7 @@ test('rewriteRelativeLinks skips indented code and escaped brackets, handles tit
     'See [Security](SECURITY.md), [Upgrading](docs/operations.md#upgrading), [Dir](docs), [Root](.),',
     '[Encoded](docs/Getting%20Started.md), [Emoji](docs/🚀.md), [Escaped](docs/Guide\\(v2\\).md),',
     '[Plan](docs/Plan\\(draft.md), [Titled](docs/operations.md "Ops (beta"),',
-    '[![badge](docs/badge.png)](README.md), ![Catalog](docs/screenshots/catalog.png), ![Shot][shot], [view shot][shot], \\![EscBang](docs/operations.md), [Frag](docs/operations.md#sec\\(1\\)),',
+    '[![badge](docs/badge.png)](README.md), [![Preview](docs/screenshots/catalog.png "Nexus ] preview")](README.md), ![Catalog](docs/screenshots/catalog.png), ![Shot][shot], [view shot][shot], \\![EscBang](docs/operations.md), [Frag](docs/operations.md#sec\\(1\\)),',
     '\\[literal](README.md), [External](https://example.com/a), [Anchor](#top), `foo ``` [example](README.md)`, and `[inline](SECURITY.md)`.',
     '',
     '    <!-- comment in indented code must not suppress later link rewriting',
@@ -839,6 +871,10 @@ test('rewriteRelativeLinks skips indented code and escaped brackets, handles tit
   assert.match(
     rewritten,
     /\[!\[badge\]\(https:\/\/github\.com\/ferrum-edge\/ferrum-nexus\/raw\/abc123\/docs\/badge\.png\)\]\(https:\/\/github\.com\/ferrum-edge\/ferrum-nexus\/blob\/abc123\/README\.md\)/,
+  );
+  assert.match(
+    rewritten,
+    /\[!\[Preview\]\(https:\/\/github\.com\/ferrum-edge\/ferrum-nexus\/raw\/abc123\/docs\/screenshots\/catalog\.png "Nexus \] preview"\)\]\(https:\/\/github\.com\/ferrum-edge\/ferrum-nexus\/blob\/abc123\/README\.md\)/,
   );
   assert.match(
     rewritten,
