@@ -37,7 +37,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: quickstart-gate-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  group: quickstart-gate-${{ github.workflow }}-${{ github.event_name }}-${{ inputs.ref || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -70,7 +70,7 @@ jobs:
                   exit 1
                 fi
                 ref="refs/tags/$latest_tag"
-              elif [[ "$ref" =~ ^[A-Za-z0-9._-]+$ && ! "$ref" =~ ^[0-9a-fA-F]{40}$ ]]; then
+              elif [[ "$ref" != refs/* && "$ref" != */../* && "$ref" != ../* && "$ref" != */.. && "$ref" != *//* && "$ref" =~ ^[A-Za-z0-9._/-]+$ && ! "$ref" =~ ^[0-9a-fA-F]{40}$ ]]; then
                 if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$ref" >/dev/null 2>&1; then
                   ref="refs/tags/$ref"
                 fi

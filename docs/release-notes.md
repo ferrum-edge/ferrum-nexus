@@ -127,6 +127,9 @@ See [known limitations](known-limitations.md) for the current standing limits.
      [`CHANGELOG.md`](../CHANGELOG.md) (falling back to `docs/release-notes.md` when it
      references the tag, or GitHub's generated release notes). Re-running the workflow for
      an already-published tag leaves the existing release untouched.
-4. The verbatim quickstart gate can also be run on demand for any release from
+4. If a tag push event was suppressed by GitHub (for example, pushing more than three tags
+   in one command or pushing with `GITHUB_TOKEN`), run **Actions → Release → Run workflow**
+   from `main` with `tag` set to the pushed `v<version>` tag.
+5. The verbatim quickstart gate can also be run on demand for any release from
    **Actions → Verbatim quickstart gate → Run workflow**; `ref` defaults to `latest`,
    which resolves the latest published stable (non-prerelease) release.

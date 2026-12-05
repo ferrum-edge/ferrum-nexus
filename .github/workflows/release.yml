@@ -1,21 +1,29 @@
 name: Release
 
 # Automated release workflow for Ferrum Nexus: pushing a `v*` tag whose commit
-# includes this workflow verifies tag parity, `origin/main` reachability, and a
-# green `CI` push run on `main` (including `acceptance`), runs build/test checks
-# and the verbatim quickstart gate, and idempotently publishes the GitHub
-# Release from the matching CHANGELOG.md section (falling back to
-# docs/release-notes.md or GitHub's generated release notes).
+# includes this workflow (or dispatching it from `main` for an existing tag if a
+# tag push event was suppressed) verifies tag parity, `origin/main`
+# reachability, and a green `CI` push run on `main` (including `acceptance`),
+# runs build/test checks and the verbatim quickstart gate, and idempotently
+# publishes the GitHub Release from the matching CHANGELOG.md section (falling
+# back to docs/release-notes.md or GitHub's generated release notes).
 
 on:
   push:
     tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing v* release tag on main to verify and publish
+        required: true
+        type: string
 
 permissions:
   contents: read
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: >-
+    release-${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', inputs.tag) || github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -40,6 +48,74 @@ jobs:
           fetch-tags: true
           persist-credentials: false
 
+      - name: Resolve tag commit and verify origin/main reachability
+        id: git
+        env:
+          EVENT: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          EVENT_REF: ${{ github.ref }}
+          EVENT_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT" = workflow_dispatch ]; then
+            if [ "$EVENT_REF" != refs/heads/main ]; then
+              echo "::error::Manual release dispatch must run from main (got $EVENT_REF)"
+              exit 1
+            fi
+            tag=$INPUT_TAG
+          else
+            if [ "$REF_TYPE" != tag ]; then
+              echo "::error::Release workflow requires a tag ref (got ref_type=$REF_TYPE)"
+              exit 1
+            fi
+            tag=$REF_NAME
+          fi
+
+          # Validate basic single-line SemVer tag shape before touching git refs.
+          if [[ "$tag" == *$'\n'* || "$tag" == *$'\r'* || ! "$tag" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Invalid release tag format: $tag"
+            exit 1
+          fi
+
+          if ! tag_sha=$(git rev-parse --verify --quiet "refs/tags/$tag^{commit}"); then
+            echo "::error::Tag refs/tags/$tag does not exist in the repository"
+            exit 1
+          fi
+
+          if [ "$EVENT" = push ]; then
+            head_sha=$(git rev-parse 'HEAD^{commit}')
+            if [ "$head_sha" != "$EVENT_SHA" ]; then
+              echo "::error::Checked-out commit $head_sha does not match event SHA $EVENT_SHA"
+              exit 1
+            fi
+            if [ "$tag_sha" != "$EVENT_SHA" ]; then
+              echo "::error::Tag $tag points to $tag_sha, not event SHA $EVENT_SHA"
+              exit 1
+            fi
+          else
+            git checkout --detach "$tag_sha"
+          fi
+
+          if [ ! -f ci/release.mjs ] || [ ! -f .github/workflows/release.yml ]; then
+            echo "::error::Tag $tag ($tag_sha) predates the automated release workflow"
+            exit 1
+          fi
+
+          if ! git rev-parse --verify --quiet 'refs/remotes/origin/main^{commit}' >/dev/null; then
+            echo '::error::refs/remotes/origin/main is missing from the repository checkout'
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor "$tag_sha" 'refs/remotes/origin/main'; then
+            echo "::error::Tag $tag ($tag_sha) is not reachable from origin/main"
+            exit 1
+          fi
+
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "commit=$tag_sha" >> "$GITHUB_OUTPUT"
+          echo "Verified $tag ($tag_sha) is reachable from origin/main."
+
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version-file: .nvmrc
@@ -48,43 +124,10 @@ jobs:
       - name: Verify tag matches package versions and compatibility record
         id: tag
         env:
-          REF_TYPE: ${{ github.ref_type }}
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ steps.git.outputs.tag }}
         run: |
           set -euo pipefail
-          if [ "$REF_TYPE" != tag ]; then
-            echo "::error::Release workflow requires a tag ref (got ref_type=$REF_TYPE)"
-            exit 1
-          fi
           node ci/release.mjs verify-tag --tag "$TAG" --github-output "$GITHUB_OUTPUT"
-
-      - name: Verify tag commit is reachable from origin/main
-        id: git
-        env:
-          TAG: ${{ steps.tag.outputs.tag }}
-          EXPECTED_SHA: ${{ github.sha }}
-        run: |
-          set -euo pipefail
-          head_sha=$(git rev-parse 'HEAD^{commit}')
-          if [ "$head_sha" != "$EXPECTED_SHA" ]; then
-            echo "::error::Checked-out commit $head_sha does not match event SHA $EXPECTED_SHA"
-            exit 1
-          fi
-          tag_sha=$(git rev-parse "refs/tags/$TAG^{commit}")
-          if [ "$tag_sha" != "$EXPECTED_SHA" ]; then
-            echo "::error::Tag $TAG points to $tag_sha, not event SHA $EXPECTED_SHA"
-            exit 1
-          fi
-          if ! git rev-parse --verify --quiet 'refs/remotes/origin/main^{commit}' >/dev/null; then
-            echo '::error::refs/remotes/origin/main is missing from the repository checkout'
-            exit 1
-          fi
-          if ! git merge-base --is-ancestor "$EXPECTED_SHA" 'refs/remotes/origin/main'; then
-            echo "::error::Tag $TAG ($EXPECTED_SHA) is not reachable from origin/main"
-            exit 1
-          fi
-          echo "commit=$EXPECTED_SHA" >> "$GITHUB_OUTPUT"
-          echo "Verified $TAG ($EXPECTED_SHA) is reachable from origin/main."
 
       - name: Verify main CI workflow passed for tagged commit
         env:
@@ -110,11 +153,14 @@ jobs:
             exit 1
           fi
 
-          jobs_json=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/jobs?per_page=100" \
+          # Use filter=all so partial reruns of failed jobs still report earlier
+          # successful jobs; evaluate each required job's most recent attempt.
+          jobs_json=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/jobs?filter=all&per_page=100" \
             --jq '.jobs[]' | jq -s '.')
           for required_job in 'quickstart-config' 'action-pins' 'Supported Node minimum' 'store-contracts' 'docker' 'acceptance'; do
             if ! jq -e --arg name "$required_job" \
-              'any(.[]; .name == $name and .status == "completed" and .conclusion == "success")' \
+              '([.[] | select(.name == $name)] | sort_by(.run_attempt, .id) | last) as $j
+               | ($j != null and $j.status == "completed" and $j.conclusion == "success")' \
               <<< "$jobs_json" >/dev/null; then
               echo "::error::Required CI job '$required_job' did not succeed in main CI run $run_url"
               exit 1

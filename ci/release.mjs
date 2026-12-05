@@ -15,7 +15,7 @@ import {
   statSync,
   writeFileSync,
 } from 'node:fs';
-import { join, posix, resolve } from 'node:path';
+import { basename, dirname, join, posix, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 // SemVer 2.0.0 §9: numeric prerelease identifiers must not include leading zeros.
@@ -39,6 +39,18 @@ function normalizeWorkspacePath(relPath) {
     .replace(/\\/g, '/')
     .replace(/^(?:\.\/)+/, '')
     .replace(/\/+$/, '');
+}
+
+function canonicalPath(filePath) {
+  const abs = resolve(filePath);
+  if (existsSync(abs)) {
+    return realpathSync(abs);
+  }
+  const parent = dirname(abs);
+  if (existsSync(parent)) {
+    return join(realpathSync(parent), basename(abs));
+  }
+  return abs;
 }
 
 /**
@@ -66,9 +78,9 @@ export function parseReleaseTag(tag) {
 /**
  * Parse `NEXUS_RELEASE_TAG` assignments from a Bash-sourced flat `.env` file.
  * Rejects CRLF (Bash treats `\r` as part of an unquoted value), rejects
- * arbitrary shell control flow (such as conditionals), rejects whitespace
- * immediately after `=`, and supports unquoted/single-quoted/double-quoted
- * values with optional trailing `# comment`.
+ * non-assignment shell syntax (such as conditionals or control operators),
+ * rejects whitespace immediately after `=`, and supports safe unquoted,
+ * single-quoted, and double-quoted values with optional trailing `# comment`.
  */
 function parseCompatibilityTag(source) {
   const matches = [];
@@ -96,7 +108,8 @@ function parseCompatibilityTag(source) {
     const [, key, rhs] = envLine;
     const singleQuoted = /^'([^']*)'(?:[ \t]+#.*|[ \t]*)$/.exec(rhs);
     const doubleQuoted = /^"([^"\\`$]*)"(?:[ \t]+#.*|[ \t]*)$/.exec(rhs);
-    const unquoted = /^([^\s#'"\\`$]+)(?:[ \t]+#.*|[ \t]*)$/.exec(rhs);
+    // Reject shell metacharacters (;, &, |, <, >, (, ), *, ?, etc.) in unquoted values.
+    const unquoted = /^([A-Za-z0-9_./:@+=-]+)(?:[ \t]+#.*|[ \t]*)$/.exec(rhs);
 
     if (!singleQuoted && !doubleQuoted && !unquoted) {
       syntaxErrors.push(
@@ -114,9 +127,25 @@ function parseCompatibilityTag(source) {
 }
 
 /**
+ * Expand simple npm extglob `@(a|b)` segments into `{a,b}` brace groups for
+ * `fs.globSync`. Returns `{ pattern, unsupported }` when an extglob operator
+ * outside `@(...)` (or nested parens) cannot be safely converted.
+ */
+function prepareGlobPattern(pattern) {
+  let converted = pattern;
+  // Iteratively convert simple `@(a|b|c)` groups without nested parentheses.
+  const atGroup = /@\(([^()]+)\)/g;
+  converted = converted.replace(atGroup, (_, inner) => `{${inner.split('|').join(',')}}`);
+  if (/[@+*?!]\(/.test(converted)) {
+    return { pattern: converted, unsupported: true };
+  }
+  return { pattern: converted, unsupported: false };
+}
+
+/**
  * Resolve workspace directories from package.json `workspaces` (array or
- * `{ packages: [...] }`, including glob and `!` negation entries), matching
- * npm's normalization (`./` prefixes stripped) and skipping glob-matched
+ * `{ packages: [...] }`, including glob, `@(a|b)` extglob, and `!` / `!!`
+ * negation parity), matching npm's `./` normalization and skipping glob-matched
  * directories that lack a `package.json`.
  */
 function resolveWorkspaceDirs(repoRoot, workspacesField) {
@@ -148,16 +177,25 @@ function resolveWorkspaceDirs(repoRoot, workspacesField) {
       errors.push(`Invalid workspace entry in package.json: ${String(rawPattern)}.`);
       continue;
     }
-    const negated = rawPattern.startsWith('!');
-    const pattern = normalizeWorkspacePath(negated ? rawPattern.slice(1) : rawPattern);
+
+    // Match npm/minimatch negation parity: odd leading `!` negates, even cancels out.
+    let bangs = 0;
+    while (rawPattern[bangs] === '!') bangs += 1;
+    const negated = bangs % 2 === 1;
+    const pattern = normalizeWorkspacePath(rawPattern.slice(bangs));
     if (!pattern) {
       errors.push(`Invalid workspace entry in package.json: ${rawPattern}.`);
       continue;
     }
-    const isGlob = /[*?[\]{}]/.test(pattern);
 
+    const isGlob = /[*?[\]{}]|[@+*?!]\(/.test(pattern);
     if (isGlob) {
-      const matched = globSync(pattern, { cwd: repoRoot })
+      const prepared = prepareGlobPattern(pattern);
+      if (prepared.unsupported) {
+        errors.push(`Unsupported workspace extglob pattern in package.json: ${rawPattern}.`);
+        continue;
+      }
+      const matched = globSync(prepared.pattern, { cwd: repoRoot })
         .map(normalizeWorkspacePath)
         .filter((rel) => {
           const full = join(repoRoot, rel);
@@ -283,14 +321,9 @@ function updateFenceState(line, state) {
   return false;
 }
 
-/**
- * Track multi-line CommonMark HTML comments (`<!-- ... -->`) outside fenced
- * code blocks. Returns true when `line` is inside or part of an HTML comment
- * block so block constructs inside comments do not act as headings or defs.
- */
 function updateHtmlCommentState(line, state) {
   let pos = 0;
-  let startedInside = state.inComment;
+  const startedInside = state.inComment;
   while (pos < line.length) {
     if (!state.inComment) {
       const openIdx = line.indexOf('<!--', pos);
@@ -309,6 +342,35 @@ function updateHtmlCommentState(line, state) {
 }
 
 /**
+ * Advance mutually exclusive fenced-code and HTML-comment states for `line`.
+ * Returns `'fence'`, `'comment'`, or `'prose'`.
+ */
+function classifyMarkdownLine(line, state) {
+  if (state.fence.inFence) {
+    updateFenceState(line, state.fence);
+    return 'fence';
+  }
+  if (state.comment.inComment) {
+    updateHtmlCommentState(line, state.comment);
+    return 'comment';
+  }
+  if (updateFenceState(line, state.fence)) {
+    return 'fence';
+  }
+  if (updateHtmlCommentState(line, state.comment)) {
+    return 'comment';
+  }
+  return 'prose';
+}
+
+function createMarkdownState() {
+  return {
+    fence: { inFence: false, char: '', len: 0 },
+    comment: { inComment: false },
+  };
+}
+
+/**
  * Parse a CommonMark link reference definition starting at `lines[index]`.
  * Supports zero or more spaces after `:`, destination on the same or next line,
  * optional angle-bracket destination, and optional title on the same or next line.
@@ -321,7 +383,6 @@ function parseReferenceDefinition(lines, index) {
   let endIndex = index;
 
   if (rest !== '') {
-    // Destination is on the same line; check if the following line is a standalone title.
     if (
       index + 1 < lines.length &&
       /^(?:<[^>\r\n]+>|[^\s<>]+)$/.test(rest) &&
@@ -330,7 +391,6 @@ function parseReferenceDefinition(lines, index) {
       endIndex = index + 1;
     }
   } else {
-    // Destination is on the next line (CommonMark §4.7 allows one newline after `:`).
     if (index + 1 >= lines.length) return null;
     const nextLine = lines[index + 1].trim();
     if (
@@ -381,22 +441,26 @@ function stripInlineCodeSpans(text) {
   return result;
 }
 
+function hasVisibleMarkdownContent(lines) {
+  const state = createMarkdownState();
+  for (const line of lines) {
+    const kind = classifyMarkdownLine(line, state);
+    if (kind === 'comment') continue;
+    if (kind === 'fence') return true;
+    const withoutInlineComments = line.replace(/<!--[\s\S]*?-->/g, '');
+    if (withoutInlineComments.trim() !== '') return true;
+  }
+  return false;
+}
+
 function collectReferencedLabels(lines) {
   const chunks = [];
   let current = [];
-  const fence = { inFence: false, char: '', len: 0 };
-  const comment = { inComment: false };
+  const state = createMarkdownState();
 
   for (const line of lines) {
-    const toggled = updateFenceState(line, fence);
-    if (toggled || fence.inFence) {
-      if (current.length > 0) {
-        chunks.push(current.join('\n'));
-        current = [];
-      }
-      continue;
-    }
-    if (updateHtmlCommentState(line, comment)) {
+    const kind = classifyMarkdownLine(line, state);
+    if (kind !== 'prose') {
       if (current.length > 0) {
         chunks.push(current.join('\n'));
         current = [];
@@ -412,7 +476,7 @@ function collectReferencedLabels(lines) {
   const referenced = new Set();
   const refPattern = /(?:\[[^[\]]+\]\[([^[\]]+)\]|\[([^[\]]+)\]\[\]|\[([^[\]]+)\](?![([]))/g;
   for (const chunk of chunks) {
-    const cleaned = stripInlineCodeSpans(chunk);
+    const cleaned = stripInlineCodeSpans(chunk.replace(/<!--[\s\S]*?-->/g, ''));
     for (const match of cleaned.matchAll(refPattern)) {
       const rawLabel = match[1] ?? match[2] ?? match[3];
       if (rawLabel) referenced.add(normalizeLabel(rawLabel));
@@ -423,12 +487,12 @@ function collectReferencedLabels(lines) {
 
 /**
  * Extract the markdown body for `version` from a Keep a Changelog file.
- * Supports CommonMark 0–3-space indented ATX headings, ignores headings inside
- * fenced code blocks and HTML comments, stops at the next level-1 or level-2
+ * Supports CommonMark 0–3-space indented ATX headings, keeps fenced-code and
+ * HTML-comment states mutually exclusive, stops at the next level-1 or level-2
  * heading, preserves any link reference definitions referenced by the body
  * (including zero-space and multi-line CommonMark definitions anywhere in the
- * file), drops unreferenced definitions, and returns `null` if no non-empty
- * section matches `version`.
+ * file), drops unreferenced definitions, and returns `null` if no visible
+ * non-empty section matches `version`.
  */
 export function extractChangelogSection(markdown, version) {
   const lines = markdown.replace(/\r\n?/g, '\n').split('\n');
@@ -437,13 +501,9 @@ export function extractChangelogSection(markdown, version) {
   const allDefs = new Map();
   const defLineIndices = new Set();
   {
-    const fence = { inFence: false, char: '', len: 0 };
-    const comment = { inComment: false };
+    const state = createMarkdownState();
     for (let i = 0; i < lines.length; i += 1) {
-      const line = lines[i];
-      const toggled = updateFenceState(line, fence);
-      if (toggled || fence.inFence) continue;
-      if (updateHtmlCommentState(line, comment)) continue;
+      if (classifyMarkdownLine(lines[i], state) !== 'prose') continue;
       const def = parseReferenceDefinition(lines, i);
       if (!def) continue;
       for (let j = i; j <= def.endIndex; j += 1) {
@@ -460,16 +520,10 @@ export function extractChangelogSection(markdown, version) {
   let capturing = false;
   const captured = [];
   {
-    const fence = { inFence: false, char: '', len: 0 };
-    const comment = { inComment: false };
+    const state = createMarkdownState();
     for (let i = 0; i < lines.length; i += 1) {
       const line = lines[i];
-      const toggled = updateFenceState(line, fence);
-      if (toggled || fence.inFence) {
-        if (capturing) captured.push({ index: i, line });
-        continue;
-      }
-      if (updateHtmlCommentState(line, comment)) {
+      if (classifyMarkdownLine(line, state) !== 'prose') {
         if (capturing) captured.push({ index: i, line });
         continue;
       }
@@ -497,8 +551,6 @@ export function extractChangelogSection(markdown, version) {
 
   if (!capturing) return null;
 
-  // Drop reference definition lines inside the section; referenced ones (from
-  // anywhere in the file) are re-attached in document order below.
   const bodyLines = captured
     .filter(({ index }) => !defLineIndices.has(index))
     .map(({ line }) => line);
@@ -510,6 +562,8 @@ export function extractChangelogSection(markdown, version) {
   if (start >= end) return null;
 
   const trimmedBody = bodyLines.slice(start, end);
+  if (!hasVisibleMarkdownContent(trimmedBody)) return null;
+
   const referencedLabels = collectReferencedLabels(trimmedBody);
   const neededDefs = [];
   for (const [key, defBlock] of allDefs.entries()) {
@@ -533,16 +587,25 @@ function isStandaloneTag(text, tag) {
 
 /**
  * Return true if `docs/release-notes.md` explicitly describes Nexus release `tag`.
- * Checks the `Ferrum Nexus` row of the Supported combination table when present
- * (so a Ferrum Edge version mention never matches a stale Nexus document), and
- * otherwise requires a top-level heading naming both Ferrum Nexus and `tag`.
+ * Ignores fenced code blocks and HTML comments, checks the `Ferrum Nexus` row of
+ * the Supported combination table when present (so a Ferrum Edge version mention
+ * never matches a stale Nexus document), and otherwise requires a level-1 or
+ * level-2 heading naming both Ferrum Nexus and `tag`.
  */
 export function releaseNotesMatchesNexusTag(markdown, tag) {
   const lines = markdown.replace(/\r\n?/g, '\n').split('\n');
   const nexusRowPattern = /^\|\s*(?:\*\*)?Ferrum Nexus(?:\*\*)?\s*\|\s*([^|]+?)\s*\|/i;
 
-  let sawNexusRow = false;
+  const proseLines = [];
+  const state = createMarkdownState();
   for (const line of lines) {
+    if (classifyMarkdownLine(line, state) === 'prose') {
+      proseLines.push(line);
+    }
+  }
+
+  let sawNexusRow = false;
+  for (const line of proseLines) {
     const rowMatch = nexusRowPattern.exec(line);
     if (!rowMatch) continue;
     sawNexusRow = true;
@@ -558,7 +621,7 @@ export function releaseNotesMatchesNexusTag(markdown, tag) {
     return false;
   }
 
-  for (const line of lines) {
+  for (const line of proseLines) {
     const headingMatch = /^ {0,3}#{1,2}[ \t]+(.+)$/.exec(line);
     if (!headingMatch) continue;
     if (/\bFerrum Nexus\b/i.test(headingMatch[1]) && isStandaloneTag(headingMatch[1], tag)) {
@@ -566,6 +629,12 @@ export function releaseNotesMatchesNexusTag(markdown, tag) {
     }
   }
   return false;
+}
+
+function encodePathSegmentPreservingPercent(segment) {
+  return segment.replace(/%[0-9A-Fa-f]{2}|[^A-Za-z0-9._~:@!$&'()*+,;=-]/g, (match) =>
+    match.length === 3 && match[0] === '%' ? match : encodeURIComponent(match),
+  );
 }
 
 function rewriteRelativeTarget(rawTarget, { root, baseDir, serverUrl, repo, ref }) {
@@ -598,27 +667,33 @@ function rewriteRelativeTarget(rawTarget, { root, baseDir, serverUrl, repo, ref 
     return rawTarget;
   }
 
-  const fullPath = join(root, normalized);
+  let fsPath = normalized;
+  try {
+    fsPath = decodeURIComponent(normalized);
+  } catch {
+    // Keep raw path when percent sequences are malformed.
+  }
+  const fullPath = join(root, fsPath);
   const kind = existsSync(fullPath) && statSync(fullPath).isDirectory() ? 'tree' : 'blob';
   const baseUrl = serverUrl.replace(/\/+$/, '');
-  const encodedPath = normalized.split('/').map(encodeURIComponent).join('/');
+  const encodedPath = normalized.split('/').map(encodePathSegmentPreservingPercent).join('/');
   const rewritten = `${baseUrl}/${repo}/${kind}/${encodeURIComponent(ref)}/${encodedPath}${query}${hash}`;
   return trimmed.startsWith('<') && trimmed.endsWith('>') ? `<${rewritten}>` : rewritten;
 }
 
-function rewriteInlineLinksInLine(line, ctx) {
+function rewriteInlineLinksInText(text, ctx) {
   let out = '';
   let i = 0;
 
-  while (i < line.length) {
+  while (i < text.length) {
     // Skip inline code spans untouched.
-    if (line[i] === '`') {
+    if (text[i] === '`') {
       let ticks = 1;
-      while (i + ticks < line.length && line[i + ticks] === '`') ticks += 1;
+      while (i + ticks < text.length && text[i + ticks] === '`') ticks += 1;
       const closer = '`'.repeat(ticks);
-      const closeIdx = line.indexOf(closer, i + ticks);
+      const closeIdx = text.indexOf(closer, i + ticks);
       if (closeIdx !== -1) {
-        out += line.slice(i, closeIdx + ticks);
+        out += text.slice(i, closeIdx + ticks);
         i = closeIdx + ticks;
         continue;
       }
@@ -627,19 +702,29 @@ function rewriteInlineLinksInLine(line, ctx) {
       continue;
     }
 
-    if (line[i] === ']' && line[i + 1] === '(') {
+    // Skip inline HTML comments untouched.
+    if (text.startsWith('<!--', i)) {
+      const closeIdx = text.indexOf('-->', i + 4);
+      if (closeIdx !== -1) {
+        out += text.slice(i, closeIdx + 3);
+        i = closeIdx + 3;
+        continue;
+      }
+    }
+
+    if (text[i] === ']' && text[i + 1] === '(') {
       let j = i + 2;
-      while (j < line.length && (line[j] === ' ' || line[j] === '\t')) j += 1;
+      while (j < text.length && /[ \t\r\n]/.test(text[j])) j += 1;
       const targetStart = j;
-      if (line[j] === '<') {
+      if (text[j] === '<') {
         j += 1;
-        while (j < line.length && line[j] !== '>') j += 1;
-        if (j < line.length && line[j] === '>') j += 1;
+        while (j < text.length && text[j] !== '>' && text[j] !== '\n') j += 1;
+        if (j < text.length && text[j] === '>') j += 1;
       } else {
         let depth = 0;
-        while (j < line.length) {
-          const ch = line[j];
-          if (ch === '\\' && j + 1 < line.length) {
+        while (j < text.length) {
+          const ch = text[j];
+          if (ch === '\\' && j + 1 < text.length) {
             j += 2;
             continue;
           }
@@ -647,20 +732,19 @@ function rewriteInlineLinksInLine(line, ctx) {
           else if (ch === ')') {
             if (depth === 0) break;
             depth -= 1;
-          } else if (ch === ' ' || ch === '\t') {
+          } else if (/[ \t\r\n]/.test(ch)) {
             break;
           }
           j += 1;
         }
       }
       const targetEnd = j;
-      // Ensure the link closes with `)` on this line.
       let k = targetEnd;
       let depth = 0;
       let foundClose = false;
-      while (k < line.length) {
-        const ch = line[k];
-        if (ch === '\\' && k + 1 < line.length) {
+      while (k < text.length) {
+        const ch = text[k];
+        if (ch === '\\' && k + 1 < text.length) {
           k += 2;
           continue;
         }
@@ -675,15 +759,15 @@ function rewriteInlineLinksInLine(line, ctx) {
         k += 1;
       }
       if (foundClose && targetEnd > targetStart) {
-        const rawTarget = line.slice(targetStart, targetEnd);
+        const rawTarget = text.slice(targetStart, targetEnd);
         const rewritten = rewriteRelativeTarget(rawTarget, ctx);
-        out += line.slice(i, targetStart) + rewritten + line.slice(targetEnd, k + 1);
+        out += text.slice(i, targetStart) + rewritten + text.slice(targetEnd, k + 1);
         i = k + 1;
         continue;
       }
     }
 
-    out += line[i];
+    out += text[i];
     i += 1;
   }
 
@@ -691,9 +775,11 @@ function rewriteInlineLinksInLine(line, ctx) {
 }
 
 /**
- * Rewrite repository-relative Markdown links (inline and reference definitions)
- * to absolute GitHub blob/tree URLs pinned to `ref` so links work on GitHub
- * Releases pages. Skips fenced code blocks, inline code spans, and HTML comments.
+ * Rewrite repository-relative Markdown links (inline, including multiline
+ * destinations, and reference definitions) to absolute GitHub blob/tree URLs
+ * pinned to `ref` so links work on GitHub Releases pages. Preserves existing
+ * percent-encoding and skips fenced code blocks, inline code spans, and HTML
+ * comments.
  */
 export function rewriteRelativeLinks(
   markdown,
@@ -703,24 +789,26 @@ export function rewriteRelativeLinks(
   const ctx = { root: resolve(root), baseDir, serverUrl, repo, ref };
   const lines = markdown.split('\n');
   const out = [];
-  const fence = { inFence: false, char: '', len: 0 };
-  const comment = { inComment: false };
+  const proseBuffer = [];
+  const state = createMarkdownState();
+
+  function flushProse() {
+    if (proseBuffer.length === 0) return;
+    out.push(rewriteInlineLinksInText(proseBuffer.join('\n'), ctx));
+    proseBuffer.length = 0;
+  }
 
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i];
-    const toggled = updateFenceState(line, fence);
-    if (toggled || fence.inFence) {
-      out.push(line);
-      continue;
-    }
-    if (updateHtmlCommentState(line, comment)) {
+    if (classifyMarkdownLine(line, state) !== 'prose') {
+      flushProse();
       out.push(line);
       continue;
     }
 
-    // Rewrite link reference definitions (same-line or next-line destination).
     const defSameLine = /^( {0,3}\[[^\]]+\]:[ \t]*)(<[^>\r\n]+>|[^\s<>]+)(.*)$/.exec(line);
     if (defSameLine) {
+      flushProse();
       const [, prefix, target, suffix] = defSameLine;
       out.push(`${prefix}${rewriteRelativeTarget(target, ctx)}${suffix}`);
       continue;
@@ -729,6 +817,7 @@ export function rewriteRelativeLinks(
     if (defNextLineHeader && i + 1 < lines.length) {
       const nextDest = /^([ \t]*)(<[^>\r\n]+>|[^\s<>]+)(.*)$/.exec(lines[i + 1]);
       if (nextDest) {
+        flushProse();
         out.push(line);
         out.push(`${nextDest[1]}${rewriteRelativeTarget(nextDest[2], ctx)}${nextDest[3]}`);
         i += 1;
@@ -736,9 +825,10 @@ export function rewriteRelativeLinks(
       }
     }
 
-    out.push(rewriteInlineLinksInLine(line, ctx));
+    proseBuffer.push(line);
   }
 
+  flushProse();
   return out.join('\n');
 }
 
@@ -900,6 +990,15 @@ function main(argv) {
 
   if (Boolean(options.repo) !== Boolean(options.ref)) {
     console.error('::error::--repo and --ref must be provided together.');
+    process.exit(2);
+  }
+
+  if (
+    options.output &&
+    options['github-output'] &&
+    canonicalPath(options.output) === canonicalPath(options['github-output'])
+  ) {
+    console.error('::error::--output and --github-output must not refer to the same file.');
     process.exit(2);
   }
 
