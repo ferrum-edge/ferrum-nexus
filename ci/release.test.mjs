@@ -3096,3 +3096,93 @@ test('rewriteRelativeLinks pins HTML links/images in <pre> blocks and preserves 
     ),
   );
 });
+
+test('releaseNotesMatchesNexusTag ignores compatibility tables inside <details>, rewriteRelativeLinks strips blockquote markers in multiline HTML attrs, and importing release.mjs survives non-path argv[1]', () => {
+  // 1. Compatibility table inside `<details>` must not shadow the real `## Supported combination` table.
+  const releaseNotesWithArchivedTable = [
+    '# Ferrum Nexus v2.0.0',
+    '',
+    '## Supported combination',
+    '',
+    '<details>',
+    '<summary>Previous release</summary>',
+    '',
+    '| Component | Version |',
+    '| --- | --- |',
+    '| Ferrum Nexus | `v1.0.0` |',
+    '',
+    '</details>',
+    '',
+    '| Component | Version |',
+    '| --- | --- |',
+    '| Ferrum Nexus | `v2.0.0` |',
+  ].join('\n');
+  assert.equal(releaseNotesMatchesNexusTag(releaseNotesWithArchivedTable, 'v2.0.0'), true);
+  assert.equal(releaseNotesMatchesNexusTag(releaseNotesWithArchivedTable, 'v1.0.0'), false);
+
+  // 2. Multiline quoted HTML attributes inside blockquotes strip `>` continuation prefixes before resolving paths.
+  const root = mkdtempSync(join(tmpdir(), 'nexus-release-bq-multiline-attr-'));
+  mkdirSync(join(root, 'docs', 'screenshots'), { recursive: true });
+  writeFileSync(join(root, 'README.md'), '# README\n');
+  writeFileSync(join(root, 'docs', 'screenshots', 'catalog.png'), 'png');
+  writeFileSync(join(root, 'docs', 'screenshots', 'api-docs.png'), 'png');
+
+  const bqFixture = [
+    '> <a href="',
+    '> ../README.md',
+    '> ">Install the release</a>',
+    '',
+    '10. > <a href="',
+    '    > ../README.md',
+    '    > ">Nested list quote</a>',
+    '',
+    '> <a href="',
+    '> https://example.com/docs',
+    '> ">External unchanged</a>',
+    '',
+    '> <img srcset="',
+    '>   screenshots/catalog.png 1x,',
+    '>   screenshots/api-docs.png 2x',
+    '> ">',
+  ].join('\n');
+  const rewritten = rewriteRelativeLinks(bqFixture, {
+    root,
+    baseDir: 'docs',
+    repo: 'ferrum-edge/ferrum-nexus',
+    ref: 'abc123',
+    sourceFile: 'docs/release-notes.md',
+  });
+  assert.ok(
+    rewritten.includes(
+      '> <a href="https://github.com/ferrum-edge/ferrum-nexus/blob/abc123/README.md">Install the release</a>',
+    ),
+  );
+  assert.ok(
+    rewritten.includes(
+      '10. > <a href="https://github.com/ferrum-edge/ferrum-nexus/blob/abc123/README.md">Nested list quote</a>',
+    ),
+  );
+  assert.ok(
+    rewritten.includes('> <a href="\n> https://example.com/docs\n> ">External unchanged</a>'),
+  );
+  assert.ok(
+    rewritten.includes(
+      '> <img srcset="https://github.com/ferrum-edge/ferrum-nexus/raw/abc123/docs/screenshots/catalog.png 1x, https://github.com/ferrum-edge/ferrum-nexus/raw/abc123/docs/screenshots/api-docs.png 2x">',
+    ),
+  );
+
+  // 3. Importing `ci/release.mjs` from `node --input-type=module -e ... -- <tag1> <tag2>` must not throw ENOENT on argv[1].
+  const evalResult = execFileSync(
+    process.execPath,
+    [
+      '--input-type=module',
+      '-e',
+      'import { compareReleaseTags } from "./ci/release.mjs"; const cmp = compareReleaseTags(process.argv[1], process.argv[2]); process.stdout.write(cmp !== null && cmp > 0 ? "true" : "false");',
+      '--',
+      'v2.0.0+hotfix.1',
+      'v1.0.0',
+    ],
+    { encoding: 'utf8' },
+  );
+  assert.equal(evalResult, 'true');
+});

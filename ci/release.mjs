@@ -4016,12 +4016,16 @@ export function releaseNotesMatchesNexusTag(markdown, tag) {
       continue;
     }
     if (gfmTablePhase === 2) {
-      events.push({ type: 'table-row', text: raw });
+      if (prevDetailsDepth === 0 && detailsDepth === 0) {
+        events.push({ type: 'table-row', text: raw });
+      }
       canStartDef = false;
       continue;
     }
 
     if (
+      prevDetailsDepth === 0 &&
+      detailsDepth === 0 &&
       (info.kind === 'prose' ||
         (info.kind === 'comment' &&
           info.isInlineComment &&
@@ -4140,9 +4144,7 @@ function rewriteRelativeTarget(
   const trimmed = rawTarget.trim();
   const isAngleBracketed = !forHtml && trimmed.startsWith('<') && trimmed.endsWith('>');
   const unwrapped = forHtml
-    ? alreadyDecoded
-      ? trimmed
-      : decodeHtmlEntitiesOnly(trimmed)
+    ? (alreadyDecoded ? trimmed : decodeHtmlEntitiesOnly(trimmed)).replace(/[\t\r\n]/g, '')
     : decodeCommonMarkDestination(isAngleBracketed ? trimmed.slice(1, -1) : trimmed);
   if (!unwrapped || unwrapped.startsWith('//') || /^[A-Za-z][A-Za-z0-9+.-]*:/.test(unwrapped)) {
     return rawTarget;
@@ -4297,6 +4299,21 @@ const HTML_URL_ATTRS = {
   a: { href: false },
 };
 
+function stripHtmlBlockquoteContinuations(rawVal, blockquoteDepth) {
+  if (blockquoteDepth <= 0 || !rawVal.includes('\n')) return rawVal;
+  const parts = rawVal.split('\n');
+  for (let p = 1; p < parts.length; p += 1) {
+    let rest = parts[p];
+    for (let d = 0; d < blockquoteDepth; d += 1) {
+      const m = /^[ \t]*>[ \t]?/.exec(rest);
+      if (!m) break;
+      rest = rest.slice(m[0].length);
+    }
+    parts[p] = rest;
+  }
+  return parts.join('\n');
+}
+
 function escapeHtmlAttrValue(value, quote) {
   let out = value.replace(/&/g, '&amp;');
   if (quote === '"') out = out.replace(/"/g, '&quot;');
@@ -4403,12 +4420,22 @@ function rewriteHtmlTagAttributes(tag, ctx, { blockquoteDepth = 0 } = {}) {
       }
       const rawVal = tag.slice(i + 1, closeQuote);
       if (isUrlAttr) {
+        const cleanedVal = stripHtmlBlockquoteContinuations(rawVal, blockquoteDepth);
         if (attrName === 'srcset') {
-          out += quote + rewriteHtmlSrcsetValue(rawVal, quote, ctx).value + quote;
+          const res = rewriteHtmlSrcsetValue(cleanedVal, quote, ctx);
+          const finalVal =
+            res.changed && blockquoteDepth > 0 && rawVal.includes('\n')
+              ? res.value.replace(/[ \t]*\r?\n[ \t]*/g, ' ').trim()
+              : res.changed
+                ? res.value
+                : rawVal;
+          out += quote + finalVal + quote;
         } else {
-          const rewritten = rewriteRelativeTarget(rawVal, { ...ctx, isImage, forHtml: true });
+          const rewritten = rewriteRelativeTarget(cleanedVal, { ...ctx, isImage, forHtml: true });
           out +=
-            quote + (rewritten !== rawVal ? escapeHtmlAttrValue(rewritten, quote) : rawVal) + quote;
+            quote +
+            (rewritten !== cleanedVal ? escapeHtmlAttrValue(rewritten, quote) : rawVal) +
+            quote;
         }
       } else {
         out += tag.slice(i, closeQuote + 1);
@@ -5291,6 +5318,15 @@ function main(argv) {
   console.log(`Resolved release notes for ${options.tag} from ${resolved.source}.`);
 }
 
-if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
+function isMainEntrypoint() {
+  if (!process.argv[1]) return false;
+  try {
+    return realpathSync(process.argv[1]) === fileURLToPath(import.meta.url);
+  } catch {
+    return false;
+  }
+}
+
+if (isMainEntrypoint()) {
   main(process.argv.slice(2));
 }

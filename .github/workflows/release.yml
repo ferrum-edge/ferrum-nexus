@@ -456,9 +456,45 @@ jobs:
               }')
           fi
 
-          # Recheck the CI run's final attempt/status and recheck for any same-tag
-          # draft immediately before POST so neither a CI rerun nor a draft saved
-          # during release-metadata queries can slip through.
+          # Recheck all releases (catching newly saved same-tag drafts, concurrent
+          # same-tag publishes, and newly published higher stable releases), and
+          # then recheck the main CI run's final attempt/status as the very last
+          # check immediately before POST.
+          releases_pre_post="$RUNNER_TEMP/releases-pre-post.json"
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq '.[] | {id, tag_name, draft, prerelease, html_url}' \
+            | jq -s '.' > "$releases_pre_post"
+
+          published_url=$(jq -r --arg tag "$TAG" \
+            '[.[] | select(.draft == false and .tag_name == $tag) | .html_url] | first // empty' \
+            "$releases_pre_post")
+          if [ -n "$published_url" ]; then
+            echo "::notice::GitHub Release for $TAG was published concurrently at $published_url; skipping creation."
+            printf 'GitHub Release for `%s` already published: %s\n' "$TAG" "$published_url" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          final_draft_url=$(jq -r --arg tag "$TAG" \
+            '[.[] | select(.draft == true and .tag_name == $tag) | .html_url] | first // empty' \
+            "$releases_pre_post")
+          if [ -n "$final_draft_url" ]; then
+            echo "::error::A draft GitHub Release for $TAG appeared at $final_draft_url before publish; publish or delete the draft before re-running."
+            exit 1
+          fi
+
+          if [ "$make_latest" = legacy ]; then
+            final_highest=$(jq -r '.[] | select(.draft == false and .prerelease == false) | .tag_name' "$releases_pre_post" \
+              | node ci/release.mjs highest-stable)
+            if [ -n "$final_highest" ]; then
+              final_above=$(node ci/release.mjs is-latest --tag "$TAG" --current-latest "$final_highest")
+              if [ "$final_above" != true ]; then
+                make_latest=false
+                payload=$(jq --arg make_latest "$make_latest" '.make_latest = $make_latest' <<< "$payload")
+              fi
+            fi
+          fi
+          cp "$releases_pre_post" "$releases_before"
+
           final_ci_run=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$ci_run_id")
           final_ci_attempt=$(jq -r '.run_attempt // 1' <<< "$final_ci_run")
           final_ci_status=$(jq -r '.status' <<< "$final_ci_run")
@@ -467,15 +503,6 @@ jobs:
             || [ "$final_ci_status" != completed ] \
             || [ "$final_ci_conclusion" != success ]; then
             echo "::error::Main CI run $ci_run_url changed to attempt=$final_ci_attempt status=$final_ci_status conclusion=$final_ci_conclusion before publish; refusing to publish."
-            exit 1
-          fi
-
-          final_draft_url=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
-            --jq '.[] | select(.draft == true) | {tag_name, html_url}' \
-            | jq -s -r --arg tag "$TAG" \
-              '[.[] | select(.tag_name == $tag) | .html_url] | first // empty')
-          if [ -n "$final_draft_url" ]; then
-            echo "::error::A draft GitHub Release for $TAG appeared at $final_draft_url before publish; publish or delete the draft before re-running."
             exit 1
           fi
 
@@ -537,7 +564,7 @@ jobs:
                       import { compareReleaseTags } from "./ci/release.mjs";
                       const cmp = compareReleaseTags(process.argv[1], process.argv[2]);
                       process.stdout.write(cmp !== null && cmp > 0 ? "true" : "false");
-                    ' "$highest_concurrent" "$TAG" 2>/dev/null || printf 'error')
+                    ' -- "$highest_concurrent" "$TAG" 2>/dev/null || printf 'error')
                     if [ "$still_higher" = true ]; then
                       latest_warning="Concurrent higher stable release \`$highest_concurrent\` with an older Git timestamp appeared while publishing \`$TAG\` with \`make_latest=legacy\`. Latest was not automatically changed to avoid overriding an explicit \`make_latest=false\`; verify the intended Latest release in GitHub Releases."
                       echo "::warning::$latest_warning"
