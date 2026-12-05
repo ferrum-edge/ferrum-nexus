@@ -33,9 +33,9 @@ without the web UI. The matching UI steps are noted as you go.
 ## 1. Prerequisites
 
 - **Node.js `^22.22.2 || ^24.15.0 || >=26.0.0`**. Node 23 and 25 are not supported.
-- **Build tools for `npm install`**: Python 3, plus `make` on Linux and macOS or
-  Build Tools for Visual Studio 2022 on Windows. There is an install without
-  them (see below).
+- **Build tools for `npm install`**, with the npm bundled with Node 22.22.2 or
+  24.15.0: Python 3, plus `make` on Linux and macOS or Build Tools for Visual
+  Studio 2022 on Windows. There is an install without them (see below).
 - **To run from source: Linux, macOS or Windows, on x64 or arm64.** On a glibc
   Linux, SQLite's prebuilt binary also needs glibc 2.34 and the `libstdc++` of
   GCC 11 or later; musl Linux (Alpine) has its own. On older Linux, use the
@@ -53,7 +53,8 @@ Nexus reaches SQLite through `better-sqlite3`, which ships prebuilt binaries for
 glibc Linux, musl Linux (Alpine), macOS and Windows, on x64 and arm64. With a
 prebuild for your system nothing is compiled, but the npm bundled with Node
 22.22.2 and 24.15.0 still runs `node-gyp rebuild` for the package, and node-gyp
-fails without its build tools:
+fails without its build tools. (An npm that blocks unapproved install scripts,
+such as npm 12, skips that step and needs none of them.)
 
 - **Linux and macOS**: Python 3 and `make`. Without Python, `npm install` stops
   with `gyp ERR! … Could not find any Python installation to use`; without
@@ -65,8 +66,10 @@ fails without its build tools:
   reads the package's build file, so Python alone is not enough. The node-gyp
   in the npm bundled with Node 22.22.2 recognises Visual Studio 2017 to 2022
   only; the one bundled with Node 24.15.0 also accepts Visual Studio 2026. With
-  only the 2026 tools on Node 22, use the install without build tools below.
-  See
+  only the 2026 tools on Node 22, use the install without build tools below. On
+  Windows on ARM64, node-gyp builds for ARM64, so the workload also needs its
+  ARM64 C++ build tools component; without it, use the install without build
+  tools. See
   [node-gyp's installation notes](https://github.com/nodejs/node-gyp#on-windows).
 
 To skip the build tools, install the way the Docker image does, with two
@@ -198,8 +201,9 @@ curl -s -o /dev/null http://127.0.0.1:8000/ && echo "proxy listener up"
 ## 3. Set up Ferrum Nexus
 
 Install the dependencies. Before you do, read
-[Installing dependencies](#installing-dependencies): `npm install` needs build
-tools, and on an older Linux it can succeed and still leave SQLite unusable.
+[Installing dependencies](#installing-dependencies): with the npm bundled with
+Node 22.22.2 or 24.15.0, `npm install` needs build tools, and on an older Linux
+it can succeed and still leave SQLite unusable.
 
 ```bash
 npm install

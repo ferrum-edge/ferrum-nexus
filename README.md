@@ -143,10 +143,10 @@ See [`docs/architecture.md`](docs/architecture.md) for the full design.
 
 Read
 [Installing dependencies](docs/getting-started.md#installing-dependencies)
-first: `npm install` needs node-gyp's build tools (Python 3, plus `make` on Linux
-and macOS or Build Tools for Visual Studio 2022 on Windows), and on glibc Linux
-SQLite's prebuilt binary needs glibc 2.34 and GCC 11's `libstdc++` or later at
-run time.
+first: with the npm bundled with Node 22.22.2 or 24.15.0, `npm install` needs
+node-gyp's build tools (Python 3, plus `make` on Linux and macOS or Build Tools
+for Visual Studio 2022 on Windows), and on glibc Linux SQLite's prebuilt binary
+needs glibc 2.34 and GCC 11's `libstdc++` or later at run time.
 
 ```bash
 # Node ^22.22.2 || ^24.15.0 || >=26.0.0 (see .nvmrc)
