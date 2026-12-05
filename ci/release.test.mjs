@@ -2596,3 +2596,39 @@ test('extractChangelogSection and releaseNotesMatchesNexusTag handle multiline i
   assert.equal(compareReleaseTags('v2.0.0+hotfix.1', 'v1.2.3'), 1);
   assert.equal(compareReleaseTags('v1.2.3+hotfix.1', 'v1.2.3'), 0);
 });
+
+test('extractChangelogSection handles multiline <details> and </details> tags and multiline HTML attributes', () => {
+  const md = [
+    '## [1.2.3] - 2026-12-05',
+    '',
+    '<div title="',
+    '<details>',
+    '">Note</div>',
+    '',
+    '<details',
+    '  open>',
+    '<summary>Migration</summary>',
+    '',
+    '## Database migration',
+    '',
+    'Run migrations.',
+    '',
+    '</details',
+    '>',
+    '',
+    '- Follow-up fix.',
+    '',
+    '## [1.2.2] - 2026-11-01',
+    '',
+    '- Previous release notes.',
+  ].join('\n');
+
+  const extracted123 = extractChangelogSection(md, '1.2.3');
+  assert.ok(extracted123);
+  assert.ok(extracted123.includes('## Database migration'));
+  assert.ok(extracted123.includes('- Follow-up fix.'));
+  assert.ok(!extracted123.includes('Previous release notes.'));
+
+  const extracted122 = extractChangelogSection(md, '1.2.2');
+  assert.equal(extracted122, '- Previous release notes.');
+});

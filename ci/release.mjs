@@ -2872,6 +2872,32 @@ function isGfmTableStart(headerLine, delimiterLine) {
   return headerCells > 0 && headerCells === delimCells;
 }
 
+function findMultilineHtmlTagEnd(lines, index, startCol, { isHtmlBlock = false } = {}) {
+  const chunkLines = [lines[index]];
+  for (let j = index + 1; j < lines.length; j += 1) {
+    if (lines[j].trim() === '') break;
+    if (!isHtmlBlock && isParagraphInterruptingLine(lines[j], 0, 0)) break;
+    chunkLines.push(lines[j]);
+  }
+  if (chunkLines.length < 2) return null;
+  const joined = chunkLines.join('\n');
+  const tagEnd = findInlineHtmlTagEnd(joined, startCol);
+  if (tagEnd === -1) return null;
+  let offset = 0;
+  for (let k = 0; k < chunkLines.length; k += 1) {
+    const lineEnd = offset + chunkLines[k].length;
+    if (tagEnd <= lineEnd) {
+      return {
+        inner: joined.slice(startCol + 1, tagEnd),
+        endLineIdx: index + k,
+        endCol: tagEnd - offset + 1,
+      };
+    }
+    offset = lineEnd + 1;
+  }
+  return null;
+}
+
 function updateDetailsDepth(
   line,
   depth,
@@ -2880,7 +2906,7 @@ function updateDetailsDepth(
   let nextDepth = depth;
   let i = 0;
 
-  if (!isHtmlBlock && skipState && lineIndex !== -1 && skipState.untilLine !== -1) {
+  if (skipState && lineIndex !== -1 && skipState.untilLine !== -1) {
     if (lineIndex < skipState.untilLine) {
       return nextDepth;
     }
@@ -2971,9 +2997,22 @@ function updateDetailsDepth(
         i = tagEnd + 1;
         continue;
       }
-      if (isHtmlBlock && /^<details(?:[ \t]|$)/i.test(line.slice(i))) {
-        nextDepth += 1;
-        break;
+      if (lines && lineIndex !== -1 && line === lines[lineIndex]) {
+        const multiTag = findMultilineHtmlTagEnd(lines, lineIndex, i, { isHtmlBlock });
+        if (multiTag) {
+          if (/^details(?:[ \t\r\n/]|$)/i.test(multiTag.inner)) {
+            nextDepth += 1;
+          } else if (/^\/details(?:[ \t\r\n]|$)/i.test(multiTag.inner)) {
+            nextDepth = Math.max(0, nextDepth - 1);
+          }
+          if (skipState && multiTag.endLineIdx > lineIndex) {
+            skipState.untilLine = multiTag.endLineIdx;
+            skipState.untilCol = multiTag.endCol;
+            return nextDepth;
+          }
+          i = multiTag.endCol;
+          continue;
+        }
       }
     }
     i += 1;
@@ -3320,8 +3359,13 @@ export function extractChangelogSection(markdown, version) {
         info.inContainer
       ) {
         if (info.kind === 'html-block' && !info.isRawHtmlBlock && !info.inContainer) {
-          resetDetailsInline();
-          detailsDepth = updateDetailsDepth(line, detailsDepth, { isHtmlBlock: true });
+          detailsSkip.codeSpanTicks = 0;
+          detailsDepth = updateDetailsDepth(line, detailsDepth, {
+            isHtmlBlock: true,
+            lines,
+            lineIndex: i,
+            skipState: detailsSkip,
+          });
         } else if (
           info.startedInsideComment &&
           !info.inContainer &&
@@ -3622,8 +3666,13 @@ export function releaseNotesMatchesNexusTag(markdown, tag) {
       info.inContainer
     ) {
       if (info.kind === 'html-block' && !info.isRawHtmlBlock && !info.inContainer) {
-        resetDetailsInline();
-        detailsDepth = updateDetailsDepth(raw, detailsDepth, { isHtmlBlock: true });
+        detailsSkip.codeSpanTicks = 0;
+        detailsDepth = updateDetailsDepth(raw, detailsDepth, {
+          isHtmlBlock: true,
+          lines,
+          lineIndex: i,
+          skipState: detailsSkip,
+        });
       } else if (info.startedInsideComment && !info.inContainer && info.visibleText.trim() !== '') {
         detailsDepth = updateDetailsDepth(info.visibleText, detailsDepth, {
           isHtmlBlock: false,
