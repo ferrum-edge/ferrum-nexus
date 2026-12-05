@@ -1024,17 +1024,19 @@ address literals are accepted. Limits:
   octets.
 - A quoted local part may not contain angle brackets or whitespace other than a
   space.
-- A UTF-8 local part, quoted or not, needs a relay that offers SMTPUTF8; Nexus
-  refuses to send it through one that does not. A relay may also refuse other
+- A UTF-8 local part, quoted or not, needs a relay that lists `SMTPUTF8` among
+  its EHLO extensions; Nexus refuses to send it through one that does not. A relay may also refuse other
   valid but unusual senders, such as an empty quoted local part
   (`""@example.com`). **Send test email** shows whether yours accepts the
   sender.
 - An IPv4 literal may write its octets with leading zeros (`[192.000.002.001]`);
   it is sent as `[192.0.2.1]`.
-- The whole value, display name and comments included, is at most 998
-  characters in `NEXUS_EMAIL_FROM` and 320 in the settings field, and the
-  `From:` line Nexus writes from it (an ASCII display name quoted, with `"` and
-  `\` escaped) must fit one 998-octet header line.
+- The value is one line: a folded value (one with a line break) is refused.
+  The whole value, display name and comments included, is at most 998
+  characters in `NEXUS_EMAIL_FROM` and 320 in the settings field. Each line of
+  the `From:` header Nexus writes from it must fit 998 octets. Long names fold
+  at spaces and non-ASCII names are MIME-encoded, so only a long run without a
+  space, such as many `"` in a row, can exceed it.
 
 Startup and `npm run migrate` refuse any other non-blank `NEXUS_EMAIL_FROM`,
 and the settings API refuses any other From address with
@@ -1043,9 +1045,9 @@ with no `From:` header.
 
 **Before upgrading from 1.0.0**, check both sources: `NEXUS_EMAIL_FROM` in the
 deployment's environment, and the From address under Administration → Settings
-→ Email. Correct an invalid `NEXUS_EMAIL_FROM` (for example, shorten or quote
-the display name, or choose another sender address) before you run the
-migration. A stored From address that is not valid does not stop the server,
+→ Email. Correct an invalid `NEXUS_EMAIL_FROM` (for example, put a folded value
+on one line, shorten or quote the display name, or choose another sender
+address) before you run the migration. A stored From address that is not valid does not stop the server,
 but **Send test email** reports `Invalid SMTP sender`, the server logs the
 problem once, and the outbox holds every message as `pending` without spending
 its retries. Save a valid address in Settings → Email, or clear the field to

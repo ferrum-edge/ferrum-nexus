@@ -21,6 +21,7 @@ import { isIPv6 } from 'node:net';
 import { domainToASCII } from 'node:url';
 
 import addressparser from 'nodemailer/lib/addressparser';
+import MimeNode from 'nodemailer/lib/mime-node';
 
 /**
  * One unquoted local-part atom: RFC 5322 `atext`, plus the UTF-8 RFC 6532
@@ -361,9 +362,28 @@ export function sameEnvelopeSender(rendered: string, expected: SenderAddress): b
 }
 
 /**
+ * The physical `From:` header lines, without CRLF, that Nodemailer writes for
+ * this mailbox: the transport renders `from: { name, address }` through the
+ * same MIME node, which MIME-encodes a non-ASCII name and folds where it can.
+ */
+function renderedFromLines(name: string, address: string): string[] {
+  const node = new MimeNode('text/plain');
+  // The pinned MIME node formats an address object itself; the published
+  // types only list string values.
+  node.setHeader('From', { name, address } as unknown as string);
+  const lines = node.buildHeaders().split('\r\n');
+  const start = lines.findIndex((line) => /^From:/iu.test(line));
+  if (start === -1) return [];
+  let end = start + 1;
+  while (end < lines.length && /^[ \t]/u.test(lines[end] ?? '')) end += 1;
+  return lines.slice(start, end);
+}
+
+/**
  * Parse `raw` as exactly one RFC 5322 mailbox, `addr-spec` or
- * `[display-name] <addr-spec>`, with comments and folding whitespace allowed
- * where RFC 5322 allows them: `name@example.com`,
+ * `[display-name] <addr-spec>`, on one line, with comments and whitespace
+ * allowed where RFC 5322 allows them (a folded value, holding CR or LF, is
+ * refused like any other control character): `name@example.com`,
  * `Display Name <name@example.com>`, `"Acme, Inc." <name@example.com>`,
  * `Acme "Production" <name@example.com>`, `name@example.com (Acme)`,
  * `"smtp sender"@example.com`, `name@[192.0.2.1]`. Returns `null` for anything
@@ -375,8 +395,9 @@ export function sameEnvelopeSender(rendered: string, expected: SenderAddress): b
  * SMTPUTF8); a quoted local part may not hold angle brackets or whitespace
  * other than space, and is sent with only `"` and `\` escaped; the domain may
  * be internationalised. Every SMTP limit is checked on
- * {@link SenderAddress.envelope}, the reverse path the transport sends, and the
- * `From:` line the transport writes must fit one 998-octet header line.
+ * {@link SenderAddress.envelope}, the reverse path the transport sends, and
+ * each physical `From:` line the transport writes, encoded and folded, must
+ * fit 998 octets.
  */
 export function parseSenderAddress(raw: string): SenderAddress | null {
   const value = raw.trim();
@@ -444,12 +465,12 @@ export function parseSenderAddress(raw: string): SenderAddress | null {
   // The name v1.0.0 rendered: Nodemailer's reading of the phrase, or of a
   // trailing comment when there is no phrase.
   const name = only.name ?? '';
-  // Nodemailer writes an ASCII display name as one quoted string, with `"` and
-  // `\` escaped, that it cannot fold: the `From:` line must still fit RFC
-  // 5322's 998-octet limit, or every message would exceed it.
-  const quotedName = name === '' ? '' : `"${name.replace(/["\\]/gu, '\\$&')}" `;
-  if (Buffer.byteLength(`From: ${quotedName}<${local}@${domain}>`) > MAX_HEADER_LINE_OCTETS) {
-    return null;
-  }
-  return { name, address: `${local}@${domain}`, envelope };
+  const address = `${local}@${domain}`;
+  // Every physical `From:` line the transport writes must fit RFC 5322's
+  // 998-octet limit, or every message would exceed it. Nodemailer encodes and
+  // folds the name, so only its own rendering says how long the lines are.
+  const lines = renderedFromLines(name, address);
+  if (lines.length === 0) return null;
+  if (lines.some((line) => Buffer.byteLength(line) > MAX_HEADER_LINE_OCTETS)) return null;
+  return { name, address, envelope };
 }

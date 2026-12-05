@@ -129,20 +129,35 @@ describe('parseSenderAddress', () => {
     }
   });
 
-  it('keeps the From: line Nodemailer writes within one 998-octet header line', async () => {
+  it('keeps every physical From: line Nodemailer writes within 998 octets', async () => {
     const renderer = nodemailer.createTransport({ streamTransport: true, buffer: true });
-    // A comment becomes the display name, and each `"` in it is escaped once quoted.
+    // A comment becomes the display name, and each `"` in it is escaped once
+    // quoted. A run of quotes has no fold point, so its line cannot be folded.
     assert.equal(parseSenderAddress(`portal@example.test (${'"'.repeat(520)})`), null);
-    const fits = parseSenderAddress(`portal@example.test (${'"'.repeat(480)})`);
-    assert.ok(fits);
-    const info = await renderer.sendMail({
-      from: { name: fits.name, address: fits.address },
-      to: 'reader@example.test',
-      text: 'x',
-    });
-    const head = (info.message as Buffer).toString().split(/\r\n\r\n/u)[0] ?? '';
-    for (const line of head.split('\r\n'))
-      assert.ok(Buffer.byteLength(line) <= 998, line.slice(0, 40));
+    // Names Nodemailer folds (at spaces) or MIME-encodes into short lines are
+    // accepted however long the unfolded header would be.
+    const accepted = [
+      `portal@example.test (${'"'.repeat(480)})`,
+      `portal@example.test (${'"" '.repeat(220)})`,
+      `"${'\u754c'.repeat(340)}" <portal@example.test>`,
+    ];
+    for (const value of accepted) {
+      const sender = parseSenderAddress(value);
+      assert.ok(sender, value.slice(0, 40));
+      const info = await renderer.sendMail({
+        from: { name: sender.name, address: sender.address },
+        to: 'reader@example.test',
+        text: 'x',
+      });
+      const head = (info.message as Buffer).toString().split(/\r\n\r\n/u)[0] ?? '';
+      for (const line of head.split(/\r?\n/u))
+        assert.ok(Buffer.byteLength(line) <= 998, line.slice(0, 40));
+    }
+  });
+
+  it('refuses a folded value (CR or LF) as a control character', () => {
+    assert.equal(parseSenderAddress('Acme\r\n Portal <portal@example.test>'), null);
+    assert.equal(parseSenderAddress('Acme Portal <portal@example.test>')?.name, 'Acme Portal');
   });
 
   it('refuses an unpaired UTF-16 surrogate, which UTF-8 would turn into U+FFFD', () => {

@@ -42,7 +42,12 @@ async function startRelay() {
   const commands: string[] = [];
   const messages: string[] = [];
   const credentials: string[] = [];
-  const state = { rejectRecipient: false, smtputf8: true };
+  // `mentioned`: the reply names SMTPUTF8 in its greeting and inside another
+  // keyword, but does not offer the extension.
+  const state: { rejectRecipient: boolean; smtputf8: boolean | 'mentioned' } = {
+    rejectRecipient: false,
+    smtputf8: true,
+  };
   const server = createServer((socket) => {
     sockets.add(socket);
     socket.on('close', () => sockets.delete(socket));
@@ -71,9 +76,11 @@ async function startRelay() {
         commands.push(line);
         if (line.startsWith('EHLO ') || line.startsWith('HELO ')) {
           socket.write(
-            state.smtputf8
-              ? '250-nexus-fixture\r\n250-SMTPUTF8\r\n250 AUTH PLAIN\r\n'
-              : '250-nexus-fixture\r\n250 AUTH PLAIN\r\n',
+            state.smtputf8 === 'mentioned'
+              ? '250-nexus-fixture SMTPUTF8 disabled\r\n250-X-SMTPUTF8\r\n250-8BITMIME\r\n250 AUTH PLAIN\r\n'
+              : state.smtputf8
+                ? '250-nexus-fixture\r\n250-SMTPUTF8\r\n250 AUTH PLAIN\r\n'
+                : '250-nexus-fixture\r\n250 AUTH PLAIN\r\n',
           );
         } else if (line.startsWith('AUTH PLAIN ')) {
           const credential = Buffer.from(line.slice('AUTH PLAIN '.length), 'base64').toString();
@@ -471,35 +478,40 @@ describe('real SMTP transport compatibility', { timeout: 30_000 }, () => {
     }
   });
 
-  it('refuses a UTF-8 sender before MAIL FROM when the relay does not offer SMTPUTF8', async () => {
-    relay.state.smtputf8 = false;
-    try {
-      const saved = await harness.authed(admin, {
-        method: 'PUT',
-        url: '/api/admin/settings',
-        payload: { smtp: { from_address: 'p\u00f6rtal@example.test' } },
-      });
-      assert.equal(saved.statusCode, 200, saved.body);
-      relay.commands.length = 0;
-      const probe = await harness.authed(admin, {
-        method: 'POST',
-        url: '/api/admin/settings/smtp-test',
-        payload: { to_email: 'reader@example.test' },
-      });
-      const result = probe.json<SmtpTestResponse>();
-      assert.equal(result.ok, false);
-      assert.match(result.error ?? '', /does not offer SMTPUTF8/);
-      assert.equal(
-        relay.commands.some((line) => line.startsWith('MAIL FROM:')),
-        false,
-        relay.commands.join('\n'),
-      );
-      assert.deepEqual(relay.messages, []);
-    } finally {
-      relay.state.smtputf8 = true;
-      await harness.store.settings.delete('smtp');
-    }
-  });
+  for (const [label, offer] of [
+    ['does not mention it', false],
+    ['only mentions it in its greeting and in another keyword', 'mentioned'],
+  ] as const) {
+    it(`refuses a UTF-8 sender before MAIL FROM when the relay's EHLO ${label}`, async () => {
+      relay.state.smtputf8 = offer;
+      try {
+        const saved = await harness.authed(admin, {
+          method: 'PUT',
+          url: '/api/admin/settings',
+          payload: { smtp: { from_address: 'p\u00f6rtal@example.test' } },
+        });
+        assert.equal(saved.statusCode, 200, saved.body);
+        relay.commands.length = 0;
+        const probe = await harness.authed(admin, {
+          method: 'POST',
+          url: '/api/admin/settings/smtp-test',
+          payload: { to_email: 'reader@example.test' },
+        });
+        const result = probe.json<SmtpTestResponse>();
+        assert.equal(result.ok, false);
+        assert.match(result.error ?? '', /does not offer SMTPUTF8/);
+        assert.equal(
+          relay.commands.some((line) => line.startsWith('MAIL FROM:')),
+          false,
+          relay.commands.join('\n'),
+        );
+        assert.deepEqual(relay.messages, []);
+      } finally {
+        relay.state.smtputf8 = true;
+        await harness.store.settings.delete('smtp');
+      }
+    });
+  }
 
   it('clears a stored From address back to NEXUS_EMAIL_FROM with null or blank', async () => {
     try {

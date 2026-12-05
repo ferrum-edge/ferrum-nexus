@@ -406,8 +406,8 @@ export function createSmtpTransport(
       // of the pinned client's internal stream is covered by real relay tests.
       const smtp = connection as SMTPConnection & {
         _currentDataStream?: Readable | false;
-        /** The relay's EHLO extensions, as the pinned client recorded them. */
-        _supportedExtensions?: string[];
+        /** The relay's EHLO extension lines, greeting and reply codes removed. */
+        _ehloLines?: string[];
       };
       await new Promise<void>((resolve, reject) => {
         rejectSmtp = reject;
@@ -442,11 +442,15 @@ export function createSmtpTransport(
               });
             });
             // RFC 6531: a UTF-8 address needs a relay that offers SMTPUTF8. The
-            // pinned client adds the parameter only when it is offered, and
-            // would otherwise send the address without it.
+            // pinned client would otherwise send the address without the
+            // parameter, and it detects the extension by searching the whole
+            // EHLO reply, so a greeting or another keyword that merely mentions
+            // it counts. Require the keyword itself on an extension line.
             if (
               [sender.envelope, ...envelopeTo].some((address) => NON_ASCII.test(address)) &&
-              !(smtp._supportedExtensions ?? []).includes('SMTPUTF8')
+              !(smtp._ehloLines ?? []).some(
+                (line) => line.split(/\s+/u, 1)[0]?.toUpperCase() === 'SMTPUTF8',
+              )
             ) {
               throw Object.assign(
                 new Error(
