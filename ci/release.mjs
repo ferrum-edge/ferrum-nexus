@@ -3,15 +3,17 @@
 // .github/workflows/release.yml.
 //
 // Subcommands:
-//   verify-tag --tag <vX.Y.Z> [--root <dir>] [--github-output <path>]
-//   notes      --tag <vX.Y.Z> [--root <dir>] [--output <path>] [--github-output <path>]
-//              [--repo <owner/name> --ref <commit-or-tag>] [--server-url <url>]
-//   is-latest  --tag <vX.Y.Z> [--current-latest <vA.B.C>]
+//   verify-tag     --tag <vX.Y.Z> [--root <dir>] [--github-output <path>]
+//   notes          --tag <vX.Y.Z> [--root <dir>] [--output <path>] [--github-output <path>]
+//                  [--repo <owner/name> --ref <commit-or-tag>] [--server-url <url>]
+//   is-latest      --tag <vX.Y.Z> [--current-latest <vA.B.C>]
+//   highest-stable (reads newline-delimited tags on stdin)
 import { execFileSync } from 'node:child_process';
 import {
   appendFileSync,
   existsSync,
   lstatSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   readlinkSync,
@@ -217,6 +219,23 @@ export function shouldMarkLatest(tag, currentLatestTag = null) {
 }
 
 /**
+ * Return the highest stable (non-prerelease) SemVer `v*` tag from an iterable
+ * of tag names, or `null` if none are valid stable SemVer tags.
+ */
+export function highestStableTag(tags) {
+  let highest = null;
+  for (const raw of tags) {
+    const tag = typeof raw === 'string' ? raw.trim() : '';
+    if (!tag) continue;
+    if (!/^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:\+.*)?$/.test(tag)) continue;
+    if (highest === null || compareReleaseTags(tag, highest) > 0) {
+      highest = tag;
+    }
+  }
+  return highest;
+}
+
+/**
  * Parse `NEXUS_RELEASE_TAG` assignments from a Bash-sourced flat `.env` file.
  * Uses ASCII-only whitespace handling (matching Bash, which preserves Unicode
  * whitespace like U+00A0), rejects CRLF, rejects non-assignment shell syntax
@@ -267,95 +286,31 @@ function parseCompatibilityTag(source) {
   return { matches, syntaxErrors };
 }
 
-function globMatchesPath(targetPath, globPattern) {
-  let regexStr = '^';
-  let i = 0;
-  while (i < globPattern.length) {
-    const ch = globPattern[i];
-    if (ch === '*' && globPattern[i + 1] === '*') {
-      regexStr += '.*';
-      i += 2;
-      if (globPattern[i] === '/') i += 1;
-      continue;
-    }
-    if (ch === '*') {
-      regexStr += '[^/]*';
-      i += 1;
-      continue;
-    }
-    if (ch === '?') {
-      regexStr += '[^/]';
-      i += 1;
-      continue;
-    }
-    if (ch === '[') {
-      const end = globPattern.indexOf(']', i + 1);
-      if (end !== -1) {
-        let body = globPattern.slice(i + 1, end);
-        if (body.startsWith('!')) body = `^${body.slice(1)}`;
-        regexStr += `[${body}]`;
-        i = end + 1;
-        continue;
-      }
-    }
-    if (ch === '{') {
-      const end = globPattern.indexOf('}', i + 1);
-      if (end !== -1) {
-        const alts = globPattern
-          .slice(i + 1, end)
-          .split(',')
-          .map(escapeRegExp);
-        regexStr += `(?:${alts.join('|')})`;
-        i = end + 1;
-        continue;
-      }
-    }
-    if (ch === '@' && globPattern[i + 1] === '(') {
-      const end = globPattern.indexOf(')', i + 2);
-      if (end !== -1) {
-        const alts = globPattern
-          .slice(i + 2, end)
-          .split('|')
-          .map(escapeRegExp);
-        regexStr += `(?:${alts.join('|')})`;
-        i = end + 1;
-        continue;
-      }
-    }
-    regexStr += escapeRegExp(ch);
-    i += 1;
-  }
-  regexStr += '$';
-  return new RegExp(regexStr).test(targetPath);
-}
-
 /**
- * Return explicitly named (non-glob, non-negated) workspace directories declared
- * in `workspaces` that are not subsequently excluded by a negation pattern (literal
- * or glob), so missing manifests on active literal entries are caught cleanly.
+ * Return deduplicated positive (non-negated), non-glob workspace directory
+ * literals declared in `patterns`.
  */
-function collectRequiredLiteralWorkspaces(patterns) {
+function collectLiteralWorkspaceCandidates(patterns) {
   const literals = new Set();
   for (const rawPattern of patterns) {
     if (typeof rawPattern !== 'string' || rawPattern.trim() === '') continue;
     let bangs = 0;
     while (rawPattern[bangs] === '!') bangs += 1;
-    const negated = bangs % 2 === 1;
-    const normalized = normalizeWorkspaceLiteral(rawPattern.slice(bangs));
-    if (!normalized) continue;
-    const isGlob = /[*?[\]{}]|[@+*?!]\(/.test(normalized);
-    if (isGlob) {
-      if (negated) {
-        for (const lit of [...literals]) {
-          if (globMatchesPath(lit, normalized)) {
-            literals.delete(lit);
-          }
-        }
-      }
+    if (bangs % 2 === 1) continue;
+    const normalized = posix.normalize(normalizeWorkspaceLiteral(rawPattern.slice(bangs)));
+    if (
+      !normalized ||
+      normalized === '.' ||
+      normalized === '..' ||
+      normalized.startsWith('../') ||
+      normalized.startsWith('/')
+    ) {
       continue;
     }
-    if (negated) literals.delete(normalized);
-    else literals.add(normalized);
+    const isGlob = /[*?[\]{}]|[@+*?!]\(/.test(normalized);
+    if (!isGlob) {
+      literals.add(normalized);
+    }
   }
   return [...literals].sort();
 }
@@ -364,8 +319,8 @@ function collectRequiredLiteralWorkspaces(patterns) {
  * Query workspace versions using npm's public CLI (`npm pkg get version --workspaces --json`)
  * with workspace-filter env vars and external npm configs scrubbed, refusing any
  * project `.npmrc` that configures a singular `workspace` filter (while allowing
- * `workspaces=true`), and verifying that every active literal workspace has a
- * `package.json`.
+ * `workspaces=true`), and verifying via npm itself that every non-excluded
+ * literal workspace has a `package.json`.
  */
 function readWorkspaceVersions(repoRoot, rootManifest) {
   const workspacesField = rootManifest.workspaces;
@@ -389,9 +344,12 @@ function readWorkspaceVersions(repoRoot, rootManifest) {
   }
 
   const errors = [];
-  for (const literalDir of collectRequiredLiteralWorkspaces(patterns)) {
-    const manifestPath = join(repoRoot, literalDir, 'package.json');
-    if (!existsSync(manifestPath)) {
+  const missingLiterals = collectLiteralWorkspaceCandidates(patterns).filter(
+    (literalDir) => !existsSync(join(repoRoot, literalDir, 'package.json')),
+  );
+  const hasNegation = patterns.some((p) => typeof p === 'string' && /^!(?:!!)*[^!]/.test(p));
+  if (missingLiterals.length > 0 && !hasNegation) {
+    for (const literalDir of missingLiterals) {
       errors.push(`Declared workspace ${literalDir} is missing ${literalDir}/package.json.`);
     }
   }
@@ -410,6 +368,69 @@ function readWorkspaceVersions(repoRoot, rootManifest) {
   cleanEnv.npm_config_globalconfig = join(emptyCfgDir, 'global.npmrc');
 
   try {
+    if (missingLiterals.length > 0 && hasNegation) {
+      // Delegate exclusion evaluation to npm itself in an ephemeral probe dir
+      // so every globstar, extglob, and re-inclusion rule matches npm exactly.
+      const probeDir = mkdtempSync(join(tmpdir(), 'nexus-ws-probe-'));
+      try {
+        const probeRoot = resolve(probeDir);
+        writeFileSync(
+          join(probeDir, 'package.json'),
+          JSON.stringify({
+            name: 'nexus-ws-probe-root',
+            private: true,
+            workspaces: rootManifest.workspaces,
+          }),
+        );
+        const nameToDir = new Map();
+        for (const [idx, literalDir] of missingLiterals.entries()) {
+          const targetDir = resolve(probeDir, literalDir);
+          if (!targetDir.startsWith(`${probeRoot}${sep}`)) continue;
+          const probeName = `@nexus-ws-probe/ws-${idx}`;
+          nameToDir.set(probeName, literalDir);
+          mkdirSync(targetDir, { recursive: true });
+          writeFileSync(
+            join(targetDir, 'package.json'),
+            JSON.stringify({ name: probeName, version: '0.0.0' }),
+          );
+        }
+        if (nameToDir.size > 0) {
+          try {
+            const probeRaw = execFileSync(
+              'npm',
+              ['pkg', 'get', 'version', '--workspaces', '--include-workspace-root=false', '--json'],
+              {
+                cwd: probeDir,
+                encoding: 'utf8',
+                stdio: ['ignore', 'pipe', 'pipe'],
+                env: cleanEnv,
+              },
+            );
+            const probeParsed = JSON.parse(probeRaw);
+            if (probeParsed && typeof probeParsed === 'object' && !Array.isArray(probeParsed)) {
+              for (const [probeName, literalDir] of nameToDir.entries()) {
+                if (Object.hasOwn(probeParsed, probeName)) {
+                  errors.push(
+                    `Declared workspace ${literalDir} is missing ${literalDir}/package.json.`,
+                  );
+                }
+              }
+            }
+          } catch (probeError) {
+            const probeStderr = probeError.stderr?.toString() ?? '';
+            if (
+              !probeStderr.includes('No workspaces found') &&
+              !probeStderr.includes('ENOWORKSPACES')
+            ) {
+              const detail = probeStderr.trim() || probeError.message;
+              errors.push(`Unable to validate missing literal workspaces via npm: ${detail}`);
+            }
+          }
+        }
+      } finally {
+        rmSync(probeDir, { recursive: true, force: true });
+      }
+    }
     if (existsSync(join(repoRoot, '.npmrc'))) {
       try {
         // `--workspaces=false` overrides `workspaces=true` cleanly, while npm
@@ -777,6 +798,12 @@ function findMatchingBracket(text, startIdx, { allowNested = false } = {}) {
       i += ticks;
       continue;
     }
+    if (text.startsWith('<!--', i)) {
+      const closeIdx = text.indexOf('-->', i + 4);
+      if (closeIdx === -1) return -1;
+      i = closeIdx + 3;
+      continue;
+    }
     if (ch === '[') {
       if (!allowNested) return -1;
       depth += 1;
@@ -843,15 +870,29 @@ function collectReferencedLabels(lines) {
   const state = createMarkdownState();
 
   for (const line of lines) {
-    const { kind, visibleText } = classifyMarkdownLine(line, state);
-    if (kind !== 'prose') {
+    const info = classifyMarkdownLine(line, state);
+    if (info.kind === 'fence' || info.kind === 'indented-code') {
       if (current.length > 0) {
         chunks.push(current.join('\n'));
         current = [];
       }
       continue;
     }
-    current.push(visibleText);
+    if (info.kind === 'comment') {
+      if (info.startedInsideComment && current.length > 0) {
+        chunks.push(current.join('\n'));
+        current = [];
+      }
+      if (info.visibleText.trim() !== '') {
+        current.push(info.visibleText);
+      }
+      if (state.comment.inComment && current.length > 0) {
+        chunks.push(current.join('\n'));
+        current = [];
+      }
+      continue;
+    }
+    current.push(info.visibleText);
   }
   if (current.length > 0) {
     chunks.push(current.join('\n'));
@@ -862,6 +903,43 @@ function collectReferencedLabels(lines) {
     collectReferencedLabelsInChunk(chunk, referenced);
   }
   return referenced;
+}
+
+function measureLeadingIndent(line) {
+  let col = 0;
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i];
+    if (ch === ' ') col += 1;
+    else if (ch === '\t') col += 4 - (col % 4);
+    else break;
+  }
+  return col;
+}
+
+function matchListItemContentIndent(line, leadingIndent) {
+  const trimmed = line.replace(/^[ \t]+/, '');
+  if (/^(?:[-*_][ \t]*){3,}$/.test(trimmed)) return null;
+  const match = /^((?:[-+*]|\d{1,9}[.)]))(?:([ \t]+)(.*)|$)/.exec(trimmed);
+  if (!match) return null;
+  const markerLen = match[1].length;
+  const afterWs = match[2] ?? '';
+  const rest = match[3] ?? '';
+  let wsWidth = 0;
+  let col = leadingIndent + markerLen;
+  for (let i = 0; i < afterWs.length; i += 1) {
+    if (afterWs[i] === '\t') {
+      const step = 4 - (col % 4);
+      wsWidth += step;
+      col += step;
+    } else {
+      wsWidth += 1;
+      col += 1;
+    }
+  }
+  if (!rest || rest.trim() === '' || wsWidth > 4) {
+    return leadingIndent + markerLen + 1;
+  }
+  return leadingIndent + markerLen + wsWidth;
 }
 
 /**
@@ -908,27 +986,57 @@ export function extractChangelogSection(markdown, version) {
 
   // Pass 2: capture the matching level-2 section.
   let capturing = false;
+  let skippingHeadingComment = false;
   const captured = [];
   {
     const state = createMarkdownState();
-    let listIndent = 0;
+    const listStack = [];
     for (let i = 0; i < lines.length; i += 1) {
       const line = lines[i];
+      const wasInFence = state.fence.inFence;
       const info = classifyMarkdownLine(line, state);
-      if (info.kind === 'fence' || info.kind === 'indented-code' || info.startedInsideComment) {
+
+      if (skippingHeadingComment) {
+        const closeIdx = line.indexOf('-->');
+        if (closeIdx === -1) continue;
+        skippingHeadingComment = false;
+        const remainder = line.slice(closeIdx + 3).replace(/^[ \t]+/, '');
+        if (remainder.trim() !== '') {
+          captured.push({ index: i, line: remainder });
+        }
+        continue;
+      }
+
+      if (info.kind === 'fence') {
+        if (!wasInFence) {
+          const fenceIndent = measureLeadingIndent(line);
+          while (listStack.length > 0 && fenceIndent < listStack[listStack.length - 1]) {
+            listStack.pop();
+          }
+        }
+        if (capturing) captured.push({ index: i, line });
+        continue;
+      }
+
+      if (info.kind === 'indented-code' || info.startedInsideComment) {
         if (capturing) captured.push({ index: i, line });
         continue;
       }
 
       if (info.visibleText.trim() !== '') {
-        const leadingSpaces = /^ */.exec(info.visibleText)[0].length;
-        if (listIndent > 0 && leadingSpaces < listIndent) {
-          listIndent = 0;
+        const leadingIndent = measureLeadingIndent(info.visibleText);
+        while (listStack.length > 0 && leadingIndent < listStack[listStack.length - 1]) {
+          listStack.pop();
         }
-        const listMarker = /^( {0,3})(?:[-+*]|\d{1,9}[.)])[ \t]+/.exec(info.visibleText);
-        if (listMarker) {
-          listIndent = listMarker[0].length;
-        } else if (listIndent === 0) {
+        const baseIndent = listStack.length > 0 ? listStack[listStack.length - 1] : 0;
+        const relIndent = leadingIndent - baseIndent;
+        const contentIndent =
+          relIndent >= 0 && relIndent <= 3
+            ? matchListItemContentIndent(info.visibleText, leadingIndent)
+            : null;
+        if (contentIndent !== null) {
+          listStack.push(contentIndent);
+        } else if (listStack.length === 0) {
           const headingMatch = /^ {0,3}(#{1,2})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$/.exec(
             info.visibleText,
           );
@@ -941,6 +1049,7 @@ export function extractChangelogSection(markdown, version) {
               const headingVersion = match ? (match[1] ?? match[2]) : null;
               if (headingVersion === version) {
                 capturing = true;
+                skippingHeadingComment = state.comment.inComment;
                 continue;
               }
             }
@@ -1217,6 +1326,8 @@ function rewriteInlineLinksInText(text, ctx) {
         i = closeIdx + 3;
         continue;
       }
+      out += text.slice(i);
+      break;
     }
 
     if (text[i] === '[') {
@@ -1246,11 +1357,37 @@ function rewriteInlineLinksInText(text, ctx) {
 }
 
 /**
+ * Return the index of an unclosed `<!--` in `text` (skipping inline code spans
+ * and closed `<!-- ... -->` comments), or -1 if none exists.
+ */
+function findUnclosedCommentStart(text) {
+  let i = 0;
+  while (i < text.length) {
+    if (text[i] === '`') {
+      let ticks = 1;
+      while (i + ticks < text.length && text[i + ticks] === '`') ticks += 1;
+      const closeIdx = findClosingCodeSpan(text, i + ticks, ticks);
+      i = closeIdx !== -1 ? closeIdx + ticks : i + ticks;
+      continue;
+    }
+    if (text.startsWith('<!--', i)) {
+      const closeIdx = text.indexOf('-->', i + 4);
+      if (closeIdx === -1) return i;
+      i = closeIdx + 3;
+      continue;
+    }
+    i += 1;
+  }
+  return -1;
+}
+
+/**
  * Rewrite repository-relative Markdown links (inline, including linked images,
  * multiline destinations, and quoted titles, and CommonMark reference
  * definitions) to absolute GitHub blob/tree URLs pinned to `ref` so links work
  * on GitHub Releases pages. Skips fenced code blocks, 4-space indented code
- * blocks, inline code spans, escaped brackets, and HTML comments.
+ * blocks, inline code spans, escaped brackets, and HTML comments (while still
+ * rewriting visible links before an unclosed `<!--` or after a closing `-->`).
  */
 export function rewriteRelativeLinks(
   markdown,
@@ -1273,9 +1410,54 @@ export function rewriteRelativeLinks(
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i];
     const info = classifyMarkdownLine(line, state);
-    if (info.kind !== 'prose') {
+    if (info.kind === 'fence' || info.kind === 'indented-code') {
       flushProse();
       out.push(line);
+      canStartDef = true;
+      continue;
+    }
+
+    if (info.kind === 'comment') {
+      if (info.visibleText.trim() === '') {
+        flushProse();
+        out.push(line);
+        canStartDef = true;
+        continue;
+      }
+
+      if (!info.startedInsideComment) {
+        const unclosedIdx = findUnclosedCommentStart(line);
+        if (unclosedIdx !== -1) {
+          proseBuffer.push(line.slice(0, unclosedIdx));
+          flushProse();
+          out[out.length - 1] += line.slice(unclosedIdx);
+        } else {
+          proseBuffer.push(line);
+          flushProse();
+        }
+        canStartDef = true;
+        continue;
+      }
+
+      flushProse();
+      const closeIdx = line.indexOf('-->');
+      if (closeIdx === -1) {
+        out.push(line);
+        canStartDef = true;
+        continue;
+      }
+      const commentHead = line.slice(0, closeIdx + 3);
+      const rest = line.slice(closeIdx + 3);
+      const unclosedIdx = findUnclosedCommentStart(rest);
+      if (unclosedIdx !== -1) {
+        out.push(
+          commentHead +
+            rewriteInlineLinksInText(rest.slice(0, unclosedIdx), ctx) +
+            rest.slice(unclosedIdx),
+        );
+      } else {
+        out.push(commentHead + rewriteInlineLinksInText(rest, ctx));
+      }
       canStartDef = true;
       continue;
     }
@@ -1374,6 +1556,7 @@ const COMMAND_OPTIONS = {
   'verify-tag': new Set(['tag', 'root', 'github-output']),
   notes: new Set(['tag', 'root', 'output', 'github-output', 'repo', 'ref', 'server-url']),
   'is-latest': new Set(['tag', 'current-latest']),
+  'highest-stable': new Set([]),
 };
 
 export function parseCliArgs(argv, allowedOptions) {
@@ -1429,7 +1612,9 @@ function writeGithubOutput(filePath, entries) {
 function main(argv) {
   const [command, ...rest] = argv;
   if (!Object.hasOwn(COMMAND_OPTIONS, command)) {
-    console.error('usage: release.mjs <verify-tag|notes|is-latest> --tag <vX.Y.Z> [options]');
+    console.error(
+      'usage: release.mjs <verify-tag|notes|is-latest|highest-stable> [--tag <vX.Y.Z>] [options]',
+    );
     process.exit(2);
   }
 
@@ -1439,6 +1624,13 @@ function main(argv) {
   } catch (error) {
     console.error(`::error::${error.message}`);
     process.exit(2);
+  }
+
+  if (command === 'highest-stable') {
+    const input = readFileSync(0, 'utf8');
+    const highest = highestStableTag(input.split(/\r?\n/));
+    if (highest) console.log(highest);
+    return;
   }
 
   if (!options.tag) {

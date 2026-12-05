@@ -212,9 +212,6 @@ jobs:
   publish:
     name: Publish GitHub Release
     needs: [verify, quickstart]
-    concurrency:
-      group: release-publish
-      cancel-in-progress: false
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
@@ -350,7 +347,35 @@ jobs:
             create_args+=(--generate-notes)
           fi
 
+          reconcile_latest_release() {
+            if [ "$PRERELEASE" = true ]; then
+              return 0
+            fi
+            local stable_tags highest_tag current_latest reconcile_err
+            reconcile_err="$RUNNER_TEMP/release-reconcile-latest.err"
+            stable_tags=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+              --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name')
+            highest_tag=$(printf '%s\n%s\n' "$stable_tags" "$TAG" | node ci/release.mjs highest-stable)
+            if [ -z "$highest_tag" ]; then
+              return 0
+            fi
+            if current_latest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq '.tag_name' 2>"$reconcile_err"); then
+              if [ "$current_latest" = "$highest_tag" ]; then
+                return 0
+              fi
+              if [ "$(node ci/release.mjs is-latest --tag "$highest_tag" --current-latest "$current_latest")" != true ]; then
+                return 0
+              fi
+            elif ! grep -q 'HTTP 404' "$reconcile_err"; then
+              cat "$reconcile_err" >&2
+              return 1
+            fi
+            echo "Reconciling GitHub Latest release to highest stable tag $highest_tag."
+            gh release edit "$highest_tag" --repo "$GITHUB_REPOSITORY" --latest >/dev/null
+          }
+
           if release_url=$(gh release create "$TAG" "${create_args[@]}" 2>"$create_err"); then
+            reconcile_latest_release
             echo "Created GitHub Release: $release_url"
             printf 'Published GitHub Release for `%s` (notes: `%s`): %s\n' \
               "$TAG" "$NOTES_SOURCE" "$release_url" >> "$GITHUB_STEP_SUMMARY"
@@ -359,6 +384,7 @@ jobs:
 
           # Handle a concurrent publisher creating the same published release cleanly.
           if published_url=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --jq '.html_url' 2>/dev/null); then
+            reconcile_latest_release
             echo "::notice::GitHub Release for $TAG was published concurrently at $published_url; skipping creation."
             printf 'GitHub Release for `%s` already published: %s\n' "$TAG" "$published_url" >> "$GITHUB_STEP_SUMMARY"
             exit 0

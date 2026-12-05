@@ -19,6 +19,7 @@ import {
   compareReleaseTags,
   extractChangelogSection,
   extractWorkspaceVersion,
+  highestStableTag,
   parseCliArgs,
   parseReleaseTag,
   releaseNotesMatchesNexusTag,
@@ -106,6 +107,19 @@ test('shouldMarkLatest prevents older stable releases or prereleases from demoti
     ).trim(),
     'true',
   );
+
+  assert.equal(
+    highestStableTag(['v1.2.0', 'v1.10.0', 'v2.0.0-rc.1', 'legacy-tag', 'v1.3.0']),
+    'v1.10.0',
+  );
+  assert.equal(highestStableTag(['v2.0.0-rc.1', 'not-a-tag']), null);
+  assert.equal(
+    execFileSync(process.execPath, [CLI_PATH, 'highest-stable'], {
+      input: 'v1.0.0\nv1.10.0\nv1.2.0\nv2.0.0-rc.1\n',
+      encoding: 'utf8',
+    }).trim(),
+    'v1.10.0',
+  );
 });
 
 test('parseReleaseTag parses stable and valid lowercase SemVer §9 prerelease tags', () => {
@@ -190,13 +204,35 @@ test('verifyReleaseTag ignores custom npm_config_prefix and npm_config_workspace
   writeFileSync(join(root, '.npmrc'), 'workspace=shared\n');
   assert.match(verifyReleaseTag({ root, tag: 'v1.2.3' }).errors[0], /Project \.npmrc/);
 
-  // Literal workspace excluded by a later glob negation (`!ob*` or `!obs[o]lete`) is allowed to be absent.
+  // Literal workspace excluded by a later glob/extglob negation is allowed to be absent,
+  // while non-matching negations (like `!packages/**/api` vs `packages/legacy-api`) or
+  // re-included literals still fail when missing package.json.
   const excludedLitRoot = makeFixture(t, {
     version: '1.2.3',
-    workspaces: ['shared', 'obsolete', '!obs[o]lete'],
+    workspaces: ['shared', 'obsolete', '!obs[o]lete', 'packages/foo', '!packages/+(foo|bar)'],
     workspaceDirs: ['shared'],
   });
   assert.equal(verifyReleaseTag({ root: excludedLitRoot, tag: 'v1.2.3' }).ok, true);
+
+  const nonMatchingGlobstarRoot = makeFixture(t, {
+    version: '1.2.3',
+    workspaces: ['shared', 'packages/legacy-api', '!packages/**/api'],
+    workspaceDirs: ['shared'],
+  });
+  assert.match(
+    verifyReleaseTag({ root: nonMatchingGlobstarRoot, tag: 'v1.2.3' }).errors[0],
+    /missing packages\/legacy-api\/package\.json/,
+  );
+
+  const reincludedLitRoot = makeFixture(t, {
+    version: '1.2.3',
+    workspaces: ['shared', 'packages/foo', '!packages/+(foo|bar)', 'packages/foo'],
+    workspaceDirs: ['shared'],
+  });
+  assert.match(
+    verifyReleaseTag({ root: reincludedLitRoot, tag: 'v1.2.3' }).errors[0],
+    /missing packages\/foo\/package\.json/,
+  );
 
   // Explicitly listed literal workspace missing its package.json must fail.
   const missingWsRoot = makeFixture(t, {
@@ -340,10 +376,13 @@ test('extractChangelogSection preserves inline-code labels, paragraph continuati
     '### Added',
     '',
     '- Automated releases.',
+    '  - Nested bullet inside outer list item.',
     '',
-    '  ## Setup inside list item must not truncate section',
+    '  ## Setup inside outer list item after nested bullet must not truncate section',
     '',
-    '- Follow-up change after nested list heading.',
+    '- Follow-up change after nested list heading with [RefLink][comment-ref] <!-- start',
+    'still hidden',
+    '-->.',
     '',
     '    <!-- comment opener inside 4-space indented code block must not hide next heading',
     '',
@@ -363,6 +402,7 @@ test('extractChangelogSection preserves inline-code labels, paragraph continuati
     '[tight]:https://example.com/tight',
     '[multi]:',
     '  https://example.com/multi',
+    '[comment-ref]: https://example.com/comment-ref',
     '[unreleased]: https://github.com/ferrum-edge/ferrum-nexus/compare/v1.2.3...HEAD',
     '[1.2.3]: https://github.com/ferrum-edge/ferrum-nexus/releases/tag/v1.2.3',
     '',
@@ -376,8 +416,13 @@ test('extractChangelogSection preserves inline-code labels, paragraph continuati
   assert.match(extracted, /fake heading inside code block/);
   assert.match(extracted, /# Fake H1 inside code block/);
   assert.match(extracted, /- Automated releases\./);
-  assert.match(extracted, /## Setup inside list item must not truncate section/);
-  assert.match(extracted, /- Follow-up change after nested list heading\./);
+  assert.match(extracted, /- Nested bullet inside outer list item\./);
+  assert.match(
+    extracted,
+    /## Setup inside outer list item after nested bullet must not truncate section/,
+  );
+  assert.match(extracted, /- Follow-up change after nested list heading/);
+  assert.match(extracted, /\[comment-ref\]: https:\/\/example\.com\/comment-ref/);
   assert.doesNotMatch(extracted, /1\.2\.2/);
   assert.doesNotMatch(extracted, /# Appendix/);
   assert.doesNotMatch(extracted, /Should not appear/);
@@ -410,6 +455,28 @@ test('extractChangelogSection supports unbracketed/v-prefixed headings and treat
   assert.equal(
     extractChangelogSection(
       '## [1.0.1] - 2026-12-06\n\n<!-- placeholder only -->\n\n## [1.0.0] - 2026-12-04\n\nOld.\n',
+      '1.0.1',
+    ),
+    null,
+  );
+  // Multiline HTML comment starting on the matched version heading must not leak its closing lines.
+  assert.equal(
+    extractChangelogSection(
+      '## [1.0.1] <!-- internal note\nstill hidden -->\n\n- Visible change\n\n## [1.0.0]\n\nOld.\n',
+      '1.0.1',
+    ),
+    '- Visible change',
+  );
+  assert.equal(
+    extractChangelogSection(
+      '## [1.0.1] <!-- internal note\nstill hidden --> Visible tail\n\n## [1.0.0]\n\nOld.\n',
+      '1.0.1',
+    ),
+    'Visible tail',
+  );
+  assert.equal(
+    extractChangelogSection(
+      '## [1.0.1] <!-- internal note\nstill hidden -->\n## [1.0.0]\n\nOld.\n',
       '1.0.1',
     ),
     null,
@@ -517,6 +584,11 @@ test('rewriteRelativeLinks skips indented code and escaped brackets, handles tit
     '  docs/operations.md#multiline',
     ') link.',
     '',
+    'Before [doc](README.md) <!-- start',
+    '[hidden](README.md)',
+    'end --> and [ops](docs/operations.md) <!-- next',
+    '[still-hidden](README.md) --> and [after](SECURITY.md)',
+    '',
     '```md',
     '[fenced](docs/operations.md)',
     '```',
@@ -583,6 +655,19 @@ test('rewriteRelativeLinks skips indented code and escaped brackets, handles tit
   assert.match(
     rewritten,
     /\[guide\]\(\n  https:\/\/github\.com\/ferrum-edge\/ferrum-nexus\/blob\/abc123\/docs\/operations\.md#multiline\n\)/,
+  );
+  assert.match(
+    rewritten,
+    /Before \[doc\]\(https:\/\/github\.com\/ferrum-edge\/ferrum-nexus\/blob\/abc123\/README\.md\) <!-- start/,
+  );
+  assert.match(rewritten, /\n\[hidden\]\(README\.md\)\n/);
+  assert.match(
+    rewritten,
+    /end --> and \[ops\]\(https:\/\/github\.com\/ferrum-edge\/ferrum-nexus\/blob\/abc123\/docs\/operations\.md\) <!-- next/,
+  );
+  assert.match(
+    rewritten,
+    /\[still-hidden\]\(README\.md\) --> and \[after\]\(https:\/\/github\.com\/ferrum-edge\/ferrum-nexus\/blob\/abc123\/SECURITY\.md\)/,
   );
   assert.match(rewritten, /\[External\]\(https:\/\/example\.com\/a\)/);
   assert.match(rewritten, /\[Anchor\]\(#top\)/);
