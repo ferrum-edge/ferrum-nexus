@@ -324,58 +324,65 @@ jobs:
             exit 1
           fi
 
-          mark_latest=false
-          create_args=(
-            --repo "$GITHUB_REPOSITORY"
-            --verify-tag
-            --target "$COMMIT_SHA"
-            --title "$title"
-          )
           if [ "$PRERELEASE" = true ]; then
-            create_args+=(--prerelease --latest=false)
+            make_latest=false
           else
             latest_err="$RUNNER_TEMP/release-latest.err"
             if current_latest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq '.tag_name' 2>"$latest_err"); then
               is_latest_flag=$(node ci/release.mjs is-latest --tag "$TAG" --current-latest "$current_latest")
               if [ "$is_latest_flag" = true ]; then
-                mark_latest=true
-                create_args+=(--latest)
+                # Use GitHub's atomic server-side SemVer/date evaluator (`legacy`)
+                # so a concurrent out-of-band newer release cannot be demoted and
+                # no post-create API call is needed after publishing.
+                make_latest=legacy
               else
-                create_args+=(--latest=false)
+                make_latest=false
               fi
             elif grep -q 'HTTP 404' "$latest_err"; then
-              mark_latest=true
-              create_args+=(--latest)
+              make_latest=legacy
             else
               cat "$latest_err" >&2
               exit 1
             fi
           fi
+
           if [ "$HAS_NOTES" = true ]; then
-            create_args+=(--notes-file "$notes_file")
+            payload=$(jq -n \
+              --arg tag_name "$TAG" \
+              --arg target_commitish "$COMMIT_SHA" \
+              --arg name "$title" \
+              --arg make_latest "$make_latest" \
+              --argjson prerelease "$PRERELEASE" \
+              --rawfile body "$notes_file" \
+              '{
+                tag_name: $tag_name,
+                target_commitish: $target_commitish,
+                name: $name,
+                body: $body,
+                draft: false,
+                prerelease: $prerelease,
+                make_latest: $make_latest,
+                generate_release_notes: false
+              }')
           else
-            create_args+=(--generate-notes)
+            payload=$(jq -n \
+              --arg tag_name "$TAG" \
+              --arg target_commitish "$COMMIT_SHA" \
+              --arg name "$title" \
+              --arg make_latest "$make_latest" \
+              --argjson prerelease "$PRERELEASE" \
+              '{
+                tag_name: $tag_name,
+                target_commitish: $target_commitish,
+                name: $name,
+                draft: false,
+                prerelease: $prerelease,
+                make_latest: $make_latest,
+                generate_release_notes: true
+              }')
           fi
 
-          if release_url=$(gh release create "$TAG" "${create_args[@]}" 2>"$create_err"); then
-            # If an out-of-band publisher created a newer stable release between
-            # our pre-check and `gh release create --latest`, restore Latest to it.
-            if [ "$mark_latest" = true ]; then
-              for attempt in 1 2 3; do
-                stable_tags=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
-                  --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name')
-                highest_tag=$(printf '%s\n' "$stable_tags" | node ci/release.mjs highest-stable)
-                latest_after=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq '.tag_name')
-                if [ -z "$highest_tag" ] || [ "$latest_after" != "$TAG" ] || [ "$highest_tag" = "$TAG" ]; then
-                  break
-                fi
-                if [ "$(node ci/release.mjs is-latest --tag "$TAG" --current-latest "$highest_tag")" = true ]; then
-                  break
-                fi
-                echo "Restoring GitHub Latest release to concurrent newer stable tag $highest_tag (attempt $attempt)."
-                gh release edit "$highest_tag" --repo "$GITHUB_REPOSITORY" --latest >/dev/null
-              done
-            fi
+          if release_url=$(gh api --method POST "repos/$GITHUB_REPOSITORY/releases" --input - --jq '.html_url' <<< "$payload" 2>"$create_err"); then
             echo "Created GitHub Release: $release_url"
             printf 'Published GitHub Release for `%s` (notes: `%s`): %s\n' \
               "$TAG" "$NOTES_SOURCE" "$release_url" >> "$GITHUB_STEP_SUMMARY"

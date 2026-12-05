@@ -1710,12 +1710,21 @@ export function extractChangelogSection(markdown, version) {
     }
   }
 
-  // Pass 2: capture the matching level-2 section.
+  // Pass 2: capture the matching level-2 section (supporting both ATX headings
+  // and CommonMark §4.3 Setext headings with `===`/`---` underlines).
   let capturing = false;
   let skippingHeadingComment = false;
   const captured = [];
   {
     const state = createMarkdownState();
+    let pendingSetextStartIdx = -1;
+    const pendingSetextTexts = [];
+
+    function resetPendingSetext() {
+      pendingSetextStartIdx = -1;
+      pendingSetextTexts.length = 0;
+    }
+
     for (let i = 0; i < lines.length; i += 1) {
       const line = lines[i];
       const info = classifyMarkdownLine(lines, i, state);
@@ -1738,15 +1747,49 @@ export function extractChangelogSection(markdown, version) {
         info.startedInsideComment ||
         info.inContainer
       ) {
+        resetPendingSetext();
         if (capturing) captured.push({ index: i, line });
         continue;
       }
 
-      if (info.visibleText.trim() !== '') {
+      if (info.isBlank || info.visibleText.trim() === '') {
+        resetPendingSetext();
+        if (capturing) captured.push({ index: i, line });
+        continue;
+      }
+
+      // Setext heading underline (`===` level 1, `---` level 2) immediately
+      // following an uninterrupted top-level paragraph line.
+      const setextMatch = pendingSetextTexts.length > 0 ? /^ {0,3}(=+|-+)[ \t]*$/.exec(line) : null;
+      if (setextMatch) {
+        const level = setextMatch[1][0] === '=' ? 1 : 2;
+        if (capturing) {
+          if (pendingSetextStartIdx !== -1) {
+            captured.length = pendingSetextStartIdx;
+          }
+          break;
+        }
+        const heading = pendingSetextTexts.join(' ').trim();
+        resetPendingSetext();
+        if (level === 2) {
+          const match = /^(?:\[v?([^\s\]]+)\]|v?([^\s(]+))(?:\s|$|\()/.exec(heading);
+          const headingVersion = match ? (match[1] ?? match[2]) : null;
+          if (headingVersion === version) {
+            capturing = true;
+            continue;
+          }
+        }
+        continue;
+      }
+
+      // ATX headings must begin with `#` on the raw line (a leading inline HTML
+      // comment such as `<!-- note --> ## [1.2.2]` is not an ATX heading).
+      if (/^ {0,3}#{1,2}(?:[ \t]|$)/.test(line)) {
         const headingMatch = /^ {0,3}(#{1,2})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$/.exec(
           info.visibleText,
         );
         if (headingMatch) {
+          resetPendingSetext();
           const level = headingMatch[1].length;
           if (capturing) break;
           if (level === 2) {
@@ -1760,6 +1803,15 @@ export function extractChangelogSection(markdown, version) {
             }
           }
         }
+      }
+
+      if (info.kind === 'prose' && !info.isBlockBoundary && !defLineIndices.has(i)) {
+        if (pendingSetextTexts.length === 0) {
+          pendingSetextStartIdx = captured.length;
+        }
+        pendingSetextTexts.push(info.visibleText.trim());
+      } else {
+        resetPendingSetext();
       }
 
       if (capturing) {
@@ -1841,13 +1893,15 @@ export function releaseNotesMatchesNexusTag(markdown, tag) {
       !info.inContainer &&
       info.visibleText.trim() !== ''
     ) {
-      proseLines.push(info.visibleText);
+      proseLines.push({ raw: lines[i], visible: info.visibleText });
     }
   }
 
   let inSupportedCombination = false;
-  for (const line of proseLines) {
-    const headingMatch = /^ {0,3}(#{1,2})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$/.exec(line);
+  for (const { raw, visible } of proseLines) {
+    const headingMatch = /^ {0,3}#{1,2}(?:[ \t]|$)/.test(raw)
+      ? /^ {0,3}(#{1,2})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$/.exec(visible)
+      : null;
     if (headingMatch) {
       const level = headingMatch[1].length;
       const text = (headingMatch[2] ?? '').trim();
@@ -1855,7 +1909,7 @@ export function releaseNotesMatchesNexusTag(markdown, tag) {
       continue;
     }
     if (!inSupportedCombination) continue;
-    const rowMatch = nexusRowPattern.exec(line);
+    const rowMatch = nexusRowPattern.exec(visible);
     if (!rowMatch) continue;
     const versionCell = rowMatch[1]
       .trim()
@@ -1864,8 +1918,9 @@ export function releaseNotesMatchesNexusTag(markdown, tag) {
     return versionCell === tag;
   }
 
-  for (const line of proseLines) {
-    const h1Match = /^ {0,3}#[ \t]+(.+)$/.exec(line);
+  for (const { raw, visible } of proseLines) {
+    if (!/^ {0,3}#[ \t]+/.test(raw)) continue;
+    const h1Match = /^ {0,3}#[ \t]+(.+)$/.exec(visible);
     if (!h1Match) continue;
     return nexusTitleTagPattern.test(h1Match[1].trim());
   }
@@ -1896,22 +1951,196 @@ function encodeInlineUnsafeQueryOrHash(value) {
   });
 }
 
+function stripInlineHtmlTags(text) {
+  let out = '';
+  let i = 0;
+  while (i < text.length) {
+    if (text[i] === '<') {
+      let j = i + 1;
+      let quote = '';
+      while (j < text.length) {
+        const ch = text[j];
+        if (quote) {
+          if (ch === quote) quote = '';
+        } else if (ch === '"' || ch === "'") {
+          quote = ch;
+        } else if (ch === '>') {
+          break;
+        }
+        j += 1;
+      }
+      if (j < text.length && text[j] === '>') {
+        i = j + 1;
+        continue;
+      }
+    }
+    out += text[i];
+    i += 1;
+  }
+  return out;
+}
+
+function headingTextToGitHubSlug(rawHeading) {
+  // Collapse inline links `[label](url)` / `[label][ref]` to `label` and strip
+  // backticks/HTML tags without regex HTML sanitization.
+  const withoutTags = stripInlineHtmlTags(rawHeading);
+  let plain = '';
+  let i = 0;
+  while (i < withoutTags.length) {
+    if (withoutTags[i] === '\\' && i + 1 < withoutTags.length) {
+      plain += withoutTags[i + 1];
+      i += 2;
+      continue;
+    }
+    if (withoutTags[i] === '`') {
+      let ticks = 1;
+      while (i + ticks < withoutTags.length && withoutTags[i + ticks] === '`') ticks += 1;
+      const closeIdx = findClosingCodeSpan(withoutTags, i + ticks, ticks);
+      if (closeIdx !== -1) {
+        plain += withoutTags.slice(i + ticks, closeIdx);
+        i = closeIdx + ticks;
+        continue;
+      }
+      plain += '`'.repeat(ticks);
+      i += ticks;
+      continue;
+    }
+    if (withoutTags[i] === '[') {
+      const close = findMatchingBracket(withoutTags, i, { allowNested: true });
+      if (close !== -1) {
+        const next = withoutTags[close + 1];
+        if (next === '(') {
+          const tail = parseInlineLinkTail(withoutTags, close + 1);
+          if (tail) {
+            plain += withoutTags.slice(i + 1, close);
+            i = tail.closeIdx + 1;
+            continue;
+          }
+        } else if (next === '[') {
+          const secondClose = findMatchingBracket(withoutTags, close + 1);
+          if (secondClose !== -1) {
+            plain += withoutTags.slice(i + 1, close);
+            i = secondClose + 1;
+            continue;
+          }
+        }
+      }
+    }
+    plain += withoutTags[i];
+    i += 1;
+  }
+  return plain
+    .trim()
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\s_-]/gu, '')
+    .replace(/ /g, '-');
+}
+
+/**
+ * Collect GitHub heading anchor slugs and explicit HTML `id=`/`name=` anchors
+ * present inside `lines`, so fragment-only links (`#section`) can be kept local
+ * when their target exists in the extracted notes and rewritten to `sourceFile`
+ * when their target lives in an omitted section of the source document.
+ */
+function collectLocalMarkdownAnchors(lines) {
+  const anchors = new Set();
+  const slugCounts = new Map();
+  const state = createMarkdownState();
+  const pendingSetext = [];
+
+  function addSlug(text) {
+    const base = headingTextToGitHubSlug(text);
+    if (!base) return;
+    const count = slugCounts.get(base) ?? 0;
+    slugCounts.set(base, count + 1);
+    anchors.add(count === 0 ? base : `${base}-${count}`);
+  }
+
+  function extractExplicitIds(line) {
+    const idRe = /\b(?:id|name)=["']([^"']+)["']/gi;
+    let m;
+    while ((m = idRe.exec(line)) !== null) {
+      anchors.add(m[1].toLowerCase());
+    }
+  }
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+    const info = classifyMarkdownLine(lines, i, state);
+    if (info.kind === 'fence' || info.kind === 'indented-code') {
+      pendingSetext.length = 0;
+      continue;
+    }
+    if (info.kind === 'html-block') {
+      pendingSetext.length = 0;
+      extractExplicitIds(line);
+      continue;
+    }
+    if (info.startedInsideComment) {
+      pendingSetext.length = 0;
+      continue;
+    }
+    if (info.isBlank || info.visibleText.trim() === '') {
+      pendingSetext.length = 0;
+      continue;
+    }
+    extractExplicitIds(info.visibleText);
+
+    if (!info.inContainer && pendingSetext.length > 0 && /^ {0,3}(=+|-+)[ \t]*$/.test(line)) {
+      addSlug(pendingSetext.join(' '));
+      pendingSetext.length = 0;
+      continue;
+    }
+
+    if (/^ {0,3}#{1,6}(?:[ \t]|$)/.test(line)) {
+      const headingMatch = /^ {0,3}#{1,6}(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$/.exec(
+        info.visibleText,
+      );
+      if (headingMatch) {
+        addSlug(headingMatch[1] ?? '');
+        pendingSetext.length = 0;
+        continue;
+      }
+    }
+
+    if (!info.inContainer && info.kind === 'prose' && !info.isBlockBoundary) {
+      pendingSetext.push(info.visibleText.trim());
+    } else {
+      pendingSetext.length = 0;
+    }
+  }
+
+  return anchors;
+}
+
 function rewriteRelativeTarget(
   rawTarget,
-  { root, baseDir, serverUrl, repo, ref, isImage = false },
+  { root, baseDir, serverUrl, repo, ref, isImage = false, sourceFile = null, localAnchors = null },
 ) {
   const trimmed = rawTarget.trim();
   const isAngleBracketed = trimmed.startsWith('<') && trimmed.endsWith('>');
   const unwrapped = unescapeCommonMarkPunctuation(
     isAngleBracketed ? trimmed.slice(1, -1) : trimmed,
   );
-  if (
-    !unwrapped ||
-    unwrapped.startsWith('#') ||
-    unwrapped.startsWith('//') ||
-    /^[A-Za-z][A-Za-z0-9+.-]*:/.test(unwrapped)
-  ) {
+  if (!unwrapped || unwrapped.startsWith('//') || /^[A-Za-z][A-Za-z0-9+.-]*:/.test(unwrapped)) {
     return rawTarget;
+  }
+
+  const baseUrl = serverUrl.replace(/\/+$/, '');
+  if (unwrapped.startsWith('#')) {
+    if (!sourceFile || !localAnchors) return rawTarget;
+    let decodedFrag = unwrapped.slice(1).toLowerCase();
+    try {
+      decodedFrag = decodeURIComponent(decodedFrag).toLowerCase();
+    } catch {
+      // Keep raw fragment when percent sequences are malformed.
+    }
+    if (!decodedFrag || localAnchors.has(decodedFrag)) {
+      return rawTarget;
+    }
+    const encodedSource = sourceFile.split('/').map(encodePathSegmentPreservingPercent).join('/');
+    const rewritten = `${baseUrl}/${repo}/blob/${encodeURIComponent(ref)}/${encodedSource}${encodeInlineUnsafeQueryOrHash(unwrapped)}`;
+    return isAngleBracketed ? `<${rewritten}>` : rewritten;
   }
 
   const hashIdx = unwrapped.indexOf('#');
@@ -1931,7 +2160,6 @@ function rewriteRelativeTarget(
     return rawTarget;
   }
 
-  const baseUrl = serverUrl.replace(/\/+$/, '');
   if (normalized === '.') {
     const rootTree = `${baseUrl}/${repo}/tree/${encodeURIComponent(ref)}${query}${hash}`;
     return isAngleBracketed ? `<${rootTree}>` : rootTree;
@@ -2117,11 +2345,27 @@ function rewriteInlineLinksInText(text, ctx, { allowBlockquoteContinuation = fal
  */
 export function rewriteRelativeLinks(
   markdown,
-  { root = process.cwd(), baseDir = '', serverUrl = 'https://github.com', repo, ref },
+  {
+    root = process.cwd(),
+    baseDir = '',
+    serverUrl = 'https://github.com',
+    repo,
+    ref,
+    sourceFile = null,
+  },
 ) {
   if (!repo || !ref) return markdown;
-  const ctx = { root: resolve(root), baseDir, serverUrl, repo, ref };
   const lines = markdown.split('\n');
+  const localAnchors = sourceFile ? collectLocalMarkdownAnchors(lines) : null;
+  const ctx = {
+    root: resolve(root),
+    baseDir,
+    serverUrl,
+    repo,
+    ref,
+    sourceFile,
+    localAnchors,
+  };
   const refUsage = collectReferenceUsage(lines);
   const out = [];
   const proseBuffer = [];
@@ -2309,6 +2553,7 @@ export function resolveReleaseNotes({
           serverUrl,
           repo,
           ref,
+          sourceFile: 'CHANGELOG.md',
         }),
       };
     }

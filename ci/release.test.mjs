@@ -421,6 +421,10 @@ test('extractChangelogSection preserves inline-code labels, paragraph continuati
     'still hidden',
     '-->.',
     '',
+    '<!-- note --> ## [1.2.2] - leading inline comment is not an ATX heading',
+    '',
+    '---',
+    '',
     'Top-level closing note.',
     '',
     '    <!-- comment opener inside 4-space indented code block must not hide next heading',
@@ -478,7 +482,12 @@ test('extractChangelogSection preserves inline-code labels, paragraph continuati
       extracted.indexOf('[shadowed-upgrade]: docs/real-upgrade.md') <
         extracted.indexOf('- [shadowed-upgrade]: docs/wrong-upgrade.md'),
   );
-  assert.doesNotMatch(extracted, /1\.2\.2/);
+  assert.match(
+    extracted,
+    /<!-- note --> ## \[1\.2\.2\] - leading inline comment is not an ATX heading/,
+  );
+  assert.match(extracted, /Top-level closing note\./);
+  assert.doesNotMatch(extracted, /Old 1\.2\.2 body/);
   assert.match(
     extractChangelogSection(changelog, '1.2.2'),
     /Old 1\.2\.2 body must not bleed into 1\.2\.3\./,
@@ -544,6 +553,22 @@ test('extractChangelogSection supports unbracketed/v-prefixed headings and treat
     ),
     null,
   );
+  // Setext level-2 headings (`---` underline) start and terminate sections cleanly.
+  const setextChangelog = [
+    '# Changelog',
+    '',
+    '[1.0.1] - 2026-12-06',
+    '--------------------',
+    '',
+    '- Setext release notes.',
+    '',
+    '[1.0.0] - 2026-12-04',
+    '--------------------',
+    '',
+    '- Older release notes.',
+  ].join('\n');
+  assert.equal(extractChangelogSection(setextChangelog, '1.0.1'), '- Setext release notes.');
+  assert.equal(extractChangelogSection(setextChangelog, '1.0.0'), '- Older release notes.');
 });
 
 test('releaseNotesMatchesNexusTag checks Nexus table row or anchored first H1 title only', () => {
@@ -924,7 +949,7 @@ test('resolveReleaseNotes falls back from CHANGELOG.md to matching docs/release-
 
   writeFileSync(
     join(root, 'CHANGELOG.md'),
-    '# Changelog\n\n## [1.2.3] - 2026-12-05\n\n### Added\n\n- See [SECURITY.md](SECURITY.md).\n',
+    '# Changelog\n\n## [1.2.3] - 2026-12-05\n\n### Added\n\n- See [SECURITY.md](SECURITY.md), [Added](#added), and [migration instructions](#migration).\n\n## [1.2.2] - 2026-12-01\n\n### Migration\n\n- Legacy upgrade steps.\n',
   );
   assert.deepEqual(
     resolveReleaseNotes({
@@ -935,7 +960,7 @@ test('resolveReleaseNotes falls back from CHANGELOG.md to matching docs/release-
     }),
     {
       source: 'CHANGELOG.md',
-      body: '### Added\n\n- See [SECURITY.md](https://github.com/ferrum-edge/ferrum-nexus/blob/deadbeef/SECURITY.md).',
+      body: '### Added\n\n- See [SECURITY.md](https://github.com/ferrum-edge/ferrum-nexus/blob/deadbeef/SECURITY.md), [Added](#added), and [migration instructions](https://github.com/ferrum-edge/ferrum-nexus/blob/deadbeef/CHANGELOG.md#migration).',
     },
   );
 });
