@@ -204,16 +204,17 @@ export function compareReleaseTags(tagA, tagB) {
 }
 
 /**
- * Return true if publishing `tag` should mark it as GitHub's "Latest" release
- * given optional `currentLatestTag`. Prereleases are never marked latest, and
- * older stable releases never demote a newer published stable release.
+ * Return true if publishing `tag` is strictly higher SemVer precedence than
+ * `currentLatestTag` (or `currentLatestTag` is absent). Prereleases, older
+ * stable releases, and SemVer precedence ties (including build-metadata ties
+ * such as `v1.2.3` vs `v1.2.3+build.1`) return false.
  */
 export function shouldMarkLatest(tag, currentLatestTag = null) {
   const parsed = parseReleaseTag(tag);
   if (parsed.prerelease) return false;
   if (!currentLatestTag) return true;
   try {
-    return compareReleaseTags(tag, currentLatestTag) >= 0;
+    return compareReleaseTags(tag, currentLatestTag) > 0;
   } catch {
     return true;
   }
@@ -1047,6 +1048,7 @@ function createMarkdownState() {
     canStartBlock: true,
     listStack: [],
     blockquoteDepth: 0,
+    nestedBqDepth: 0,
   };
 }
 
@@ -1258,6 +1260,8 @@ function classifyMarkdownLine(lines, index, state) {
   let rest = line;
   let nestedBqInsideList = false;
   let nestedBqPreIndent = 0;
+  let enteredBlockquote = false;
+  const prevNestedBqDepth = state.nestedBqDepth;
   const rawLeadingIndent = measureLeadingIndent(line);
   if (
     state.blockquoteDepth === 0 &&
@@ -1279,16 +1283,25 @@ function classifyMarkdownLine(lines, index, state) {
       nestedBqPreIndent = listBase;
       bqDepth = innerBq.depth;
       rest = innerBq.rest;
+      if (bqDepth > prevNestedBqDepth) {
+        enteredBlockquote = true;
+        state.canStartBlock = true;
+      }
+      state.nestedBqDepth = bqDepth;
     }
   }
 
   if (!nestedBqInsideList) {
+    state.nestedBqDepth = 0;
     const strippedTop = stripBlockquoteMarkers(line);
     bqDepth = strippedTop.depth;
     rest = strippedTop.rest;
 
     if (bqDepth !== state.blockquoteDepth) {
-      if (bqDepth > state.blockquoteDepth || rest.trim() === '') {
+      if (bqDepth > state.blockquoteDepth) {
+        enteredBlockquote = true;
+        state.comment.codeSpanTicks = 0;
+      } else if (rest.trim() === '') {
         state.comment.codeSpanTicks = 0;
       }
       state.blockquoteDepth = bqDepth;
@@ -1390,6 +1403,8 @@ function classifyMarkdownLine(lines, index, state) {
         nestedBqPreIndent = state.listStack[state.listStack.length - 1];
         bqDepth = innerBq.depth;
         content = innerBq.rest;
+        enteredBlockquote = true;
+        state.nestedBqDepth = bqDepth;
       }
     }
   }
@@ -1496,6 +1511,8 @@ function classifyMarkdownLine(lines, index, state) {
     blockquoteDepth: effectiveBqDepth,
     containerBaseIndent: nestedBqInsideList ? nestedBqPreIndent : baseIndent,
     matchedListMarker,
+    enteredBlockquote,
+    nestedBqPreIndent: nestedBqInsideList ? nestedBqPreIndent : 0,
     isFootnoteDefStart,
     isBlockBoundary: blockBoundary,
     listContentIndent: containerIndent,
@@ -1572,6 +1589,8 @@ function parseReferenceDefinition(
     blockquoteDepth = 0,
     containerBaseIndent = 0,
     matchedListMarker = false,
+    enteredBlockquote = false,
+    nestedBqPreIndent = 0,
     listContentIndent = 0,
     lineContent = null,
     lineContentPrefix = null,
@@ -1584,8 +1603,18 @@ function parseReferenceDefinition(
     firstSplit = { prefix: lineContentPrefix, content: lineContent };
     continuationIndent = listContentIndent;
   } else {
-    if (!canStartDef) return null;
-    firstSplit = splitContainerPrefix(lines[index], blockquoteDepth, containerBaseIndent);
+    if (!canStartDef && !enteredBlockquote) return null;
+    if (nestedBqPreIndent > 0 && blockquoteDepth > 0) {
+      const preSplit = splitContainerPrefix(lines[index], 0, nestedBqPreIndent);
+      const bqSplit = preSplit ? splitContainerPrefix(preSplit.content, blockquoteDepth, 0) : null;
+      firstSplit =
+        preSplit && bqSplit
+          ? { prefix: preSplit.prefix + bqSplit.prefix, content: bqSplit.content }
+          : null;
+      continuationIndent = 0;
+    } else {
+      firstSplit = splitContainerPrefix(lines[index], blockquoteDepth, containerBaseIndent);
+    }
   }
   if (!firstSplit) return null;
 

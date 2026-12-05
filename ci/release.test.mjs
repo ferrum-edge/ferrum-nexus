@@ -90,6 +90,8 @@ test('shouldMarkLatest prevents older stable releases or prereleases from demoti
   assert.equal(shouldMarkLatest('v1.0.1', 'v1.0.0'), true);
   assert.equal(shouldMarkLatest('v1.0.0', 'v1.0.1'), false);
   assert.equal(shouldMarkLatest('v1.2.0', 'v1.3.0+build.1'), false);
+  assert.equal(shouldMarkLatest('v1.2.3', 'v1.2.3+build.1'), false);
+  assert.equal(shouldMarkLatest('v1.2.3', 'v1.2.3'), false);
   assert.equal(shouldMarkLatest('v1.4.0', 'v1.3.0+build.1'), true);
   assert.equal(shouldMarkLatest('v1.1.0-rc.1', 'v1.0.0'), false);
   assert.equal(shouldMarkLatest('v1.0.0', null), true);
@@ -1792,4 +1794,24 @@ test('verifyReleaseTag catches missing .// relative literal workspaces and extra
     rewritten,
     /\| \[filter\]\(https:\/\/github\.com\/ferrum-edge\/ferrum-nexus\/blob\/abc123\/docs\/api\.md\?options=a%7Cb\) \| Second cell \|/,
   );
+});
+
+test('extractChangelogSection recognizes reference definitions inside a newly opened blockquote immediately following a paragraph', () => {
+  const changelog = [
+    '## [1.2.3] - 2026-12-05',
+    '',
+    '- Follow the [install] instructions.',
+    '',
+    '## [1.2.2] - 2026-11-01',
+    '',
+    'Previous paragraph without a blank line before the quote.',
+    '> [install]: docs/getting-started.md',
+    '',
+    '[install]: docs/wrong-destination.md',
+  ].join('\n');
+
+  const extracted = extractChangelogSection(changelog, '1.2.3');
+  assert.ok(extracted);
+  assert.match(extracted, /\[install\]: docs\/getting-started\.md/);
+  assert.doesNotMatch(extracted, /wrong-destination/);
 });
