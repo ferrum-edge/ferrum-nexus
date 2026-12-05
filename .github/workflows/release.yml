@@ -136,6 +136,7 @@ jobs:
       - name: Verify release automation tests, pins and quickstart config
         env:
           TAG: ${{ steps.tag.outputs.tag }}
+          COMMIT_SHA: ${{ steps.git.outputs.commit }}
           PYTHONDONTWRITEBYTECODE: '1'
         run: |
           set -euo pipefail
@@ -144,7 +145,12 @@ jobs:
           bash ci/check-image-pins.sh
           env -i PATH="$PATH" HOME="$HOME" bash ci/check-compose-quickstart.sh
           rm -f docker-compose.yml
-          node ci/release.mjs notes --tag "$TAG" --output "$RUNNER_TEMP/release-notes.md"
+          node ci/release.mjs notes \
+            --tag "$TAG" \
+            --repo "$GITHUB_REPOSITORY" \
+            --ref "$COMMIT_SHA" \
+            --server-url "$GITHUB_SERVER_URL" \
+            --output "$RUNNER_TEMP/release-notes.md"
 
   quickstart:
     name: Verbatim quickstart gate
@@ -187,6 +193,9 @@ jobs:
           fi
           node ci/release.mjs notes \
             --tag "$TAG" \
+            --repo "$GITHUB_REPOSITORY" \
+            --ref "$EXPECTED_SHA" \
+            --server-url "$GITHUB_SERVER_URL" \
             --output "$RUNNER_TEMP/release-notes.md" \
             --github-output "$GITHUB_OUTPUT"
 

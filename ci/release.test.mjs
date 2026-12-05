@@ -10,8 +10,9 @@ import {
   extractChangelogSection,
   parseCliArgs,
   parseReleaseTag,
-  releaseNotesMentionsTag,
+  releaseNotesMatchesNexusTag,
   resolveReleaseNotes,
+  rewriteRelativeLinks,
   verifyReleaseTag,
 } from './release.mjs';
 
@@ -128,20 +129,37 @@ test('verifyReleaseTag supports prerelease tags, quoted values, and inline comme
   assert.equal(verifyReleaseTag({ root, tag: 'v1.3.0-rc.1' }).ok, true);
 });
 
-test('verifyReleaseTag rejects Bash command-invocation syntax in compatibility.env', (t) => {
+test('verifyReleaseTag rejects CRLF, command-invocation syntax, and shell conditionals in compatibility.env', (t) => {
   const root = makeFixture(t, { version: '1.2.3', compatTag: ' v1.2.3' });
-  const result = verifyReleaseTag({ root, tag: 'v1.2.3' });
-  assert.equal(result.ok, false);
-  assert.match(result.errors[0], /Invalid NEXUS_RELEASE_TAG assignment/);
+  assert.match(verifyReleaseTag({ root, tag: 'v1.2.3' }).errors[0], /Invalid NEXUS_RELEASE_TAG/);
+
+  writeFileSync(join(root, 'release', 'compatibility.env'), 'NEXUS_RELEASE_TAG=v1.2.3\r\n');
+  assert.match(verifyReleaseTag({ root, tag: 'v1.2.3' }).errors[0], /LF line endings/);
+
+  writeFileSync(
+    join(root, 'release', 'compatibility.env'),
+    'if false; then\nNEXUS_RELEASE_TAG=v1.2.3\nfi\n',
+  );
+  assert.match(verifyReleaseTag({ root, tag: 'v1.2.3' }).errors[0], /Unsupported non-assignment/);
 });
 
-test('verifyReleaseTag supports glob patterns and object-form workspaces', (t) => {
+test('verifyReleaseTag matches npm workspace globs, ./ exclusions, and skips manifestless glob dirs', (t) => {
   const root = makeFixture(t, {
     version: '1.2.3',
-    workspaces: { packages: ['packages/*', '!packages/ignored'] },
-    workspaceDirs: ['packages/alpha', 'packages/beta', 'packages/ignored'],
-    workspaceVersions: { 'packages/beta': '1.2.2', 'packages/ignored': '0.0.1' },
+    workspaces: { packages: ['packages/*', '!./packages/ignored'] },
+    workspaceDirs: ['packages/alpha', 'packages/ignored'],
+    workspaceVersions: { 'packages/ignored': '0.0.1' },
   });
+  // Directory matched by packages/* without package.json is ignored by npm.
+  mkdirSync(join(root, 'packages', 'no-manifest'), { recursive: true });
+  assert.equal(verifyReleaseTag({ root, tag: 'v1.2.3' }).ok, true);
+
+  // Adding a mismatched package under packages/* is still caught.
+  mkdirSync(join(root, 'packages', 'beta'), { recursive: true });
+  writeFileSync(
+    join(root, 'packages', 'beta', 'package.json'),
+    JSON.stringify({ name: '@ferrum-nexus/beta', version: '1.2.2' }),
+  );
   const result = verifyReleaseTag({ root, tag: 'v1.2.3' });
   assert.equal(result.ok, false);
   assert.equal(result.errors.length, 1);
@@ -177,7 +195,7 @@ test('verifyReleaseTag fails when NEXUS_RELEASE_TAG is missing or duplicated', (
   assert.match(verifyReleaseTag({ root, tag: 'v1.2.3' }).errors[0], /more than once/);
 });
 
-test('extractChangelogSection handles indented headings, H1 boundaries, fenced code, and external reference definitions', () => {
+test('extractChangelogSection handles indented headings, H1 boundaries, HTML comments, fenced code, and CommonMark defs', () => {
   const changelog = [
     '# Changelog',
     '',
@@ -189,7 +207,11 @@ test('extractChangelogSection handles indented headings, H1 boundaries, fenced c
     '',
     '   ## [1.2.3] - 2026-12-05',
     '',
-    'Summary for `v1.2.3` with [guide][Guide   Link] and [Docs][] and `[1.2.3]`.',
+    'Summary for `v1.2.3` with [guide][Guide   Link], [Docs][], [Tight][tight], [Multi][multi], and `[1.2.3]`.',
+    '',
+    '<!--',
+    '## [8.8.8] - heading inside HTML comment must not truncate',
+    '-->',
     '',
     '```markdown',
     '## [9.9.9] - fake heading inside code block',
@@ -206,6 +228,9 @@ test('extractChangelogSection handles indented headings, H1 boundaries, fenced c
     '',
     '[guide link]: https://example.com/guide',
     '[docs]: https://example.com/docs',
+    '[tight]:https://example.com/tight',
+    '[multi]:',
+    '  https://example.com/multi',
     '[unreleased]: https://github.com/ferrum-edge/ferrum-nexus/compare/v1.2.3...HEAD',
     '[1.2.3]: https://github.com/ferrum-edge/ferrum-nexus/releases/tag/v1.2.3',
     '',
@@ -221,6 +246,8 @@ test('extractChangelogSection handles indented headings, H1 boundaries, fenced c
   assert.doesNotMatch(extracted, /Should not appear/);
   assert.match(extracted, /\[guide link\]: https:\/\/example\.com\/guide/);
   assert.match(extracted, /\[docs\]: https:\/\/example\.com\/docs/);
+  assert.match(extracted, /\[tight\]:https:\/\/example\.com\/tight/);
+  assert.match(extracted, /\[multi\]:\n  https:\/\/example\.com\/multi/);
   assert.doesNotMatch(extracted, /\[unreleased\]:/);
   assert.doesNotMatch(extracted, /\[1\.2\.3\]:/);
 
@@ -243,15 +270,89 @@ test('extractChangelogSection supports unbracketed and v-prefixed headings and i
   );
 });
 
-test('releaseNotesMentionsTag uses strict version boundaries including build metadata', () => {
-  assert.equal(releaseNotesMentionsTag('Release `v1.0.0` notes.', 'v1.0.0'), true);
-  assert.equal(releaseNotesMentionsTag('Release v1.0.0.', 'v1.0.0'), true);
-  assert.equal(releaseNotesMentionsTag('Release v1.0.0-rc.1.', 'v1.0.0'), false);
-  assert.equal(releaseNotesMentionsTag('Release v1.0.0+build.7.', 'v1.0.0'), false);
-  assert.equal(releaseNotesMentionsTag('Release v1.0.0.1.', 'v1.0.0'), false);
-  assert.equal(releaseNotesMentionsTag('Release v1.0.00.', 'v1.0.0'), false);
-  assert.equal(releaseNotesMentionsTag('Release v1.0.0-rc.10.', 'v1.0.0-rc.1'), false);
-  assert.equal(releaseNotesMentionsTag('Release `v1.0.0-rc.1`.', 'v1.0.0-rc.1'), true);
+test('releaseNotesMatchesNexusTag requires an explicit Nexus version and ignores Ferrum Edge versions', () => {
+  const realNotes = readFileSync(join(REPO_ROOT, 'docs', 'release-notes.md'), 'utf8');
+  // Current docs/release-notes.md is for Nexus v1.0.0 and mentions Ferrum Edge v1.0.1.
+  assert.equal(releaseNotesMatchesNexusTag(realNotes, 'v1.0.0'), true);
+  assert.equal(releaseNotesMatchesNexusTag(realNotes, 'v1.0.1'), false);
+
+  // Heading-based release-notes.md without a table still matches explicit Nexus headings.
+  assert.equal(
+    releaseNotesMatchesNexusTag('# Ferrum Nexus v2.0.0 — release notes\n\nBody.\n', 'v2.0.0'),
+    true,
+  );
+  assert.equal(
+    releaseNotesMatchesNexusTag('# Ferrum Nexus v2.0.0+build.1 — release notes\n', 'v2.0.0'),
+    false,
+  );
+  assert.equal(
+    releaseNotesMatchesNexusTag('# Release Notes\n\nPairs with Ferrum Edge `v2.0.0`.\n', 'v2.0.0'),
+    false,
+  );
+});
+
+test('rewriteRelativeLinks rewrites inline and reference repo links while preserving code and external URLs', (t) => {
+  const root = makeFixture(t, { version: '1.2.3' });
+  mkdirSync(join(root, 'docs'), { recursive: true });
+  writeFileSync(join(root, 'SECURITY.md'), '# Security\n');
+  writeFileSync(join(root, 'docs', 'operations.md'), '# Ops\n');
+
+  const input = [
+    'See [Security](SECURITY.md), [Upgrading](docs/operations.md#upgrading), [Dir](docs),',
+    '[External](https://example.com/a), [Anchor](#top), and `[inline](SECURITY.md)`.',
+    '',
+    '```md',
+    '[fenced](SECURITY.md)',
+    '```',
+    '',
+    '[ops]: docs/operations.md#mysql',
+    '[multi]:',
+    '  SECURITY.md',
+  ].join('\n');
+
+  const rewritten = rewriteRelativeLinks(input, {
+    root,
+    baseDir: '',
+    repo: 'ferrum-edge/ferrum-nexus',
+    ref: 'abc123',
+  });
+
+  assert.match(
+    rewritten,
+    /\[Security\]\(https:\/\/github\.com\/ferrum-edge\/ferrum-nexus\/blob\/abc123\/SECURITY\.md\)/,
+  );
+  assert.match(
+    rewritten,
+    /\[Upgrading\]\(https:\/\/github\.com\/ferrum-edge\/ferrum-nexus\/blob\/abc123\/docs\/operations\.md#upgrading\)/,
+  );
+  assert.match(
+    rewritten,
+    /\[Dir\]\(https:\/\/github\.com\/ferrum-edge\/ferrum-nexus\/tree\/abc123\/docs\)/,
+  );
+  assert.match(rewritten, /\[External\]\(https:\/\/example\.com\/a\)/);
+  assert.match(rewritten, /\[Anchor\]\(#top\)/);
+  assert.match(rewritten, /`\[inline\]\(SECURITY\.md\)`/);
+  assert.match(rewritten, /\[fenced\]\(SECURITY\.md\)/);
+  assert.match(
+    rewritten,
+    /\[ops\]: https:\/\/github\.com\/ferrum-edge\/ferrum-nexus\/blob\/abc123\/docs\/operations\.md#mysql/,
+  );
+  assert.match(
+    rewritten,
+    /\[multi\]:\n  https:\/\/github\.com\/ferrum-edge\/ferrum-nexus\/blob\/abc123\/SECURITY\.md/,
+  );
+
+  // Links inside docs/release-notes.md resolve relative to `docs/`.
+  const fromDocs = rewriteRelativeLinks('[Log](../CHANGELOG.md) and [Ops](operations.md#a)', {
+    root,
+    baseDir: 'docs',
+    repo: 'ferrum-edge/ferrum-nexus',
+    ref: 'abc123',
+  });
+  assert.equal(
+    fromDocs,
+    '[Log](https://github.com/ferrum-edge/ferrum-nexus/blob/abc123/CHANGELOG.md) and [Ops](https://github.com/ferrum-edge/ferrum-nexus/blob/abc123/docs/operations.md#a)',
+  );
 });
 
 test('resolveReleaseNotes falls back from CHANGELOG.md to matching docs/release-notes.md to generate-notes', (t) => {
@@ -264,38 +365,78 @@ test('resolveReleaseNotes falls back from CHANGELOG.md to matching docs/release-
     body: null,
   });
 
-  // Stale docs/release-notes.md (wrong version) -> generate-notes
-  writeFileSync(join(root, 'docs', 'release-notes.md'), '# Notes\n\n`v1.0.0` only.\n');
+  // Stale docs/release-notes.md (Nexus v1.0.0, even mentioning Edge v1.2.3) -> generate-notes
+  writeFileSync(
+    join(root, 'docs', 'release-notes.md'),
+    '# Ferrum Nexus — release notes\n\nPairs with Ferrum Edge `v1.2.3`.\n\n| Component | Version | Pinned as |\n| --- | --- | --- |\n| Ferrum Nexus | `v1.0.0` | tag |\n| Ferrum Edge | `v1.2.3` | img |\n',
+  );
   assert.deepEqual(resolveReleaseNotes({ root, tag: 'v1.2.3' }), {
     source: 'generate-notes',
     body: null,
   });
 
   // Matching docs/release-notes.md -> docs/release-notes.md
-  writeFileSync(join(root, 'docs', 'release-notes.md'), '# Notes\n\n`v1.2.3` release.\n');
-  assert.deepEqual(resolveReleaseNotes({ root, tag: 'v1.2.3' }), {
-    source: 'docs/release-notes.md',
-    body: '# Notes\n\n`v1.2.3` release.',
-  });
+  writeFileSync(
+    join(root, 'docs', 'release-notes.md'),
+    '# Ferrum Nexus v1.2.3 — release notes\n\nSee [Ops](operations.md).\n',
+  );
+  assert.deepEqual(
+    resolveReleaseNotes({
+      root,
+      tag: 'v1.2.3',
+      repo: 'ferrum-edge/ferrum-nexus',
+      ref: 'deadbeef',
+    }),
+    {
+      source: 'docs/release-notes.md',
+      body: '# Ferrum Nexus v1.2.3 — release notes\n\nSee [Ops](https://github.com/ferrum-edge/ferrum-nexus/blob/deadbeef/docs/operations.md).',
+    },
+  );
 
   // Matching CHANGELOG.md takes precedence over docs/release-notes.md
   writeFileSync(
     join(root, 'CHANGELOG.md'),
-    '# Changelog\n\n## [1.2.3] - 2026-12-05\n\n### Added\n\n- From changelog.\n',
+    '# Changelog\n\n## [1.2.3] - 2026-12-05\n\n### Added\n\n- See [SECURITY.md](SECURITY.md).\n',
   );
-  assert.deepEqual(resolveReleaseNotes({ root, tag: 'v1.2.3' }), {
-    source: 'CHANGELOG.md',
-    body: '### Added\n\n- From changelog.',
-  });
+  assert.deepEqual(
+    resolveReleaseNotes({
+      root,
+      tag: 'v1.2.3',
+      repo: 'ferrum-edge/ferrum-nexus',
+      ref: 'deadbeef',
+    }),
+    {
+      source: 'CHANGELOG.md',
+      body: '### Added\n\n- See [SECURITY.md](https://github.com/ferrum-edge/ferrum-nexus/blob/deadbeef/SECURITY.md).',
+    },
+  );
 });
 
-test('parseCliArgs rejects missing option values followed by another flag and duplicates', () => {
+test('parseCliArgs validates options per subcommand and rejects missing/duplicate values', () => {
+  const verifyOpts = new Set(['tag', 'root', 'github-output']);
+  const notesOpts = new Set([
+    'tag',
+    'root',
+    'output',
+    'github-output',
+    'repo',
+    'ref',
+    'server-url',
+  ]);
+
   assert.throws(
-    () => parseCliArgs(['--tag', 'v1.0.0', '--output', '--github-output']),
+    () => parseCliArgs(['--tag', 'v1.0.0', '--output', 'out.md'], verifyOpts),
+    /Unknown option: --output/,
+  );
+  assert.throws(
+    () => parseCliArgs(['--tag', 'v1.0.0', '--output', '--github-output'], notesOpts),
     /Missing value for option: --output/,
   );
-  assert.throws(() => parseCliArgs(['--tag=v1.0.0', '--tag=v1.0.1']), /Duplicate option: --tag/);
-  assert.deepEqual(parseCliArgs(['--tag=v1.0.0', '--output', '/tmp/notes.md']), {
+  assert.throws(
+    () => parseCliArgs(['--tag=v1.0.0', '--tag=v1.0.1'], notesOpts),
+    /Duplicate option: --tag/,
+  );
+  assert.deepEqual(parseCliArgs(['--tag=v1.0.0', '--output', '/tmp/notes.md'], notesOpts), {
     tag: 'v1.0.0',
     output: '/tmp/notes.md',
   });
@@ -330,6 +471,10 @@ test('CLI verify-tag and notes validate current repository without blocking docu
       REPO_ROOT,
       '--tag',
       currentTag,
+      '--repo',
+      'ferrum-edge/ferrum-nexus',
+      '--ref',
+      currentTag,
       '--output',
       notesFile,
       '--github-output',
@@ -343,11 +488,14 @@ test('CLI verify-tag and notes validate current repository without blocking docu
     /^source=(CHANGELOG\.md|docs\/release-notes\.md|generate-notes)\nhas-notes=(true|false)\n$/,
   );
   if (notesOut.includes('has-notes=true')) {
-    assert.ok(readFileSync(notesFile, 'utf8').trim().length > 0);
+    const content = readFileSync(notesFile, 'utf8');
+    assert.ok(content.trim().length > 0);
+    // Relative doc links in current repo notes should be rewritten to absolute GitHub URLs.
+    assert.doesNotMatch(content, /\]\((?:docs\/|SECURITY\.md)/);
   }
 });
 
-test('CLI handles all three note sources and rejects missing flag values without writing files', (t) => {
+test('CLI enforces per-subcommand flags and handles all three note sources', (t) => {
   const root = makeFixture(t, { version: '2.0.0' });
   const outDir = mkdtempSync(join(tmpdir(), 'nexus-release-cli-fallback-'));
   t.after(() => rmSync(outDir, { recursive: true, force: true }));
@@ -362,6 +510,33 @@ test('CLI handles all three note sources and rejects missing flag values without
   assert.throws(
     () =>
       execFileSync(process.execPath, [CLI_PATH, 'verify-tag', '--root', root], { stdio: 'pipe' }),
+    (err) => err.status === 2,
+  );
+  assert.throws(
+    () =>
+      execFileSync(
+        process.execPath,
+        [CLI_PATH, 'verify-tag', '--root', root, '--tag', 'v2.0.0', '--output', 'bad.md'],
+        { stdio: 'pipe' },
+      ),
+    (err) => err.status === 2,
+  );
+  assert.throws(
+    () =>
+      execFileSync(
+        process.execPath,
+        [
+          CLI_PATH,
+          'notes',
+          '--root',
+          root,
+          '--tag',
+          'v2.0.0',
+          '--repo',
+          'ferrum-edge/ferrum-nexus',
+        ],
+        { stdio: 'pipe' },
+      ),
     (err) => err.status === 2,
   );
   assert.throws(
@@ -399,7 +574,10 @@ test('CLI handles all three note sources and rejects missing flag values without
 
   // Fallback: docs/release-notes.md
   mkdirSync(join(root, 'docs'), { recursive: true });
-  writeFileSync(join(root, 'docs', 'release-notes.md'), '# Release\n\n`v2.0.0` notes.\n');
+  writeFileSync(
+    join(root, 'docs', 'release-notes.md'),
+    '# Ferrum Nexus v2.0.0 — release notes\n\nNotes.\n',
+  );
   const ghOut2 = join(outDir, 'gh-out-2.txt');
   execFileSync(
     process.execPath,
@@ -418,7 +596,10 @@ test('CLI handles all three note sources and rejects missing flag values without
     { encoding: 'utf8' },
   );
   assert.equal(readFileSync(ghOut2, 'utf8'), 'source=docs/release-notes.md\nhas-notes=true\n');
-  assert.equal(readFileSync(notesFile, 'utf8'), '# Release\n\n`v2.0.0` notes.\n');
+  assert.equal(
+    readFileSync(notesFile, 'utf8'),
+    '# Ferrum Nexus v2.0.0 — release notes\n\nNotes.\n',
+  );
 
   // Primary: CHANGELOG.md
   writeFileSync(join(root, 'CHANGELOG.md'), '## [2.0.0] - 2026-12-05\n\nChangelog body.\n');

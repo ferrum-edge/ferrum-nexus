@@ -99,7 +99,12 @@ See [known limitations](known-limitations.md) for the current standing limits.
    `release/compatibility.env`, `CHANGELOG.md`, and this file) and require every check,
    `acceptance` included, to pass on the merge commit on `main`.
 2. Push the matching version tag at that verified merge commit SHA
-   (`git tag v<version> <merge-commit-sha>` and `git push origin v<version>`).
+   (`git tag v<version> <merge-commit-sha>` and `git push origin v<version>`). The tag
+   must follow `v<major>.<minor>.<patch>` (optionally `-<prerelease>` with valid SemVer
+   prerelease identifiers; `+build` metadata is rejected) and match `package.json`, every
+   workspace manifest, and `NEXUS_RELEASE_TAG` in `release/compatibility.env` — verify
+   before pushing because the repository ruleset protects `v*` tags from updates and
+   deletions.
 3. For releases whose tagged commit contains `.github/workflows/release.yml`, pushing the
    `v*` tag runs the automated **Release** workflow with zero manual publishing steps:
    - Verifies the tag matches `v<package.json version>`, every workspace `package.json`,
