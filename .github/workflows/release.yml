@@ -288,10 +288,57 @@ jobs:
             exit 1
           fi
 
+          reconcile_latest_release() {
+            if [ "$PRERELEASE" = true ]; then
+              return 0
+            fi
+            local attempt stable_tags highest_tag current_latest latest_after highest_after reconcile_err
+            reconcile_err="$RUNNER_TEMP/release-reconcile-latest.err"
+            for attempt in 1 2 3 4 5; do
+              stable_tags=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+                --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name')
+              highest_tag=$(printf '%s\n%s\n' "$stable_tags" "$TAG" | node ci/release.mjs highest-stable)
+              if [ -z "$highest_tag" ]; then
+                return 0
+              fi
+              if current_latest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq '.tag_name' 2>"$reconcile_err"); then
+                if [ "$current_latest" = "$highest_tag" ]; then
+                  return 0
+                fi
+                if [ "$(node ci/release.mjs is-latest --tag "$highest_tag" --current-latest "$current_latest")" != true ]; then
+                  return 0
+                fi
+              elif ! grep -q 'HTTP 404' "$reconcile_err"; then
+                cat "$reconcile_err" >&2
+                return 1
+              fi
+
+              echo "Reconciling GitHub Latest release to highest stable tag $highest_tag (attempt $attempt)."
+              gh release edit "$highest_tag" --repo "$GITHUB_REPOSITORY" --latest >/dev/null
+
+              # Re-verify after writing so a concurrent newer publish that landed
+              # between our initial read and edit is promoted immediately.
+              stable_tags=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+                --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name')
+              highest_after=$(printf '%s\n%s\n' "$stable_tags" "$TAG" | node ci/release.mjs highest-stable)
+              if latest_after=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq '.tag_name' 2>"$reconcile_err"); then
+                if [ "$latest_after" = "$highest_after" ]; then
+                  return 0
+                fi
+              elif ! grep -q 'HTTP 404' "$reconcile_err"; then
+                cat "$reconcile_err" >&2
+                return 1
+              fi
+            done
+            echo "::error::Failed to converge GitHub Latest release after 5 attempts."
+            return 1
+          }
+
           # Check the published-release endpoint directly first so a same-tag
           # draft cannot race `gh release view` and fail an already-published rerun.
           pub_err="$RUNNER_TEMP/release-pub.err"
           if published_url=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --jq '.html_url' 2>"$pub_err"); then
+            reconcile_latest_release
             echo "::notice::GitHub Release for $TAG already exists at $published_url; skipping creation."
             printf 'GitHub Release for `%s` already published: %s\n' "$TAG" "$published_url" >> "$GITHUB_STEP_SUMMARY"
             exit 0
@@ -305,6 +352,7 @@ jobs:
             is_draft=$(jq -r '.isDraft' <<< "$existing")
             existing_url=$(jq -r '.url' <<< "$existing")
             if [ "$is_draft" != true ]; then
+              reconcile_latest_release
               echo "::notice::GitHub Release for $TAG already exists at $existing_url; skipping creation."
               printf 'GitHub Release for `%s` already published: %s\n' "$TAG" "$existing_url" >> "$GITHUB_STEP_SUMMARY"
               exit 0
@@ -323,56 +371,16 @@ jobs:
             --verify-tag
             --target "$COMMIT_SHA"
             --title "$title"
+            --latest=false
           )
           if [ "$PRERELEASE" = true ]; then
-            create_args+=(--prerelease --latest=false)
-          else
-            latest_err="$RUNNER_TEMP/release-latest.err"
-            if current_latest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq '.tag_name' 2>"$latest_err"); then
-              if [ "$(node ci/release.mjs is-latest --tag "$TAG" --current-latest "$current_latest")" = true ]; then
-                create_args+=(--latest)
-              else
-                create_args+=(--latest=false)
-              fi
-            elif grep -q 'HTTP 404' "$latest_err"; then
-              create_args+=(--latest)
-            else
-              cat "$latest_err" >&2
-              exit 1
-            fi
+            create_args+=(--prerelease)
           fi
           if [ "$HAS_NOTES" = true ]; then
             create_args+=(--notes-file "$notes_file")
           else
             create_args+=(--generate-notes)
           fi
-
-          reconcile_latest_release() {
-            if [ "$PRERELEASE" = true ]; then
-              return 0
-            fi
-            local stable_tags highest_tag current_latest reconcile_err
-            reconcile_err="$RUNNER_TEMP/release-reconcile-latest.err"
-            stable_tags=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
-              --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name')
-            highest_tag=$(printf '%s\n%s\n' "$stable_tags" "$TAG" | node ci/release.mjs highest-stable)
-            if [ -z "$highest_tag" ]; then
-              return 0
-            fi
-            if current_latest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq '.tag_name' 2>"$reconcile_err"); then
-              if [ "$current_latest" = "$highest_tag" ]; then
-                return 0
-              fi
-              if [ "$(node ci/release.mjs is-latest --tag "$highest_tag" --current-latest "$current_latest")" != true ]; then
-                return 0
-              fi
-            elif ! grep -q 'HTTP 404' "$reconcile_err"; then
-              cat "$reconcile_err" >&2
-              return 1
-            fi
-            echo "Reconciling GitHub Latest release to highest stable tag $highest_tag."
-            gh release edit "$highest_tag" --repo "$GITHUB_REPOSITORY" --latest >/dev/null
-          }
 
           if release_url=$(gh release create "$TAG" "${create_args[@]}" 2>"$create_err"); then
             reconcile_latest_release

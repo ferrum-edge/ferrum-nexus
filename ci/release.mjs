@@ -646,6 +646,83 @@ function scanLineHtmlComments(line, state) {
   return { kind: 'prose', visibleText: visible, startedInsideComment: false };
 }
 
+function measureLeadingIndent(line) {
+  let col = 0;
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i];
+    if (ch === ' ') col += 1;
+    else if (ch === '\t') col += 4 - (col % 4);
+    else break;
+  }
+  return col;
+}
+
+function stripLeadingColumns(str, colsToStrip) {
+  let col = 0;
+  let i = 0;
+  while (i < str.length && col < colsToStrip) {
+    const ch = str[i];
+    if (ch === ' ') {
+      col += 1;
+      i += 1;
+    } else if (ch === '\t') {
+      const nextCol = col + (4 - (col % 4));
+      if (nextCol > colsToStrip) {
+        return ' '.repeat(nextCol - colsToStrip) + str.slice(i + 1);
+      }
+      col = nextCol;
+      i += 1;
+    } else {
+      break;
+    }
+  }
+  return str.slice(i);
+}
+
+function stripBlockquoteMarkers(line) {
+  let depth = 0;
+  let rest = line;
+  while (true) {
+    const match = /^ {0,3}>([ \t]?)(.*)$/.exec(rest);
+    if (!match) break;
+    depth += 1;
+    rest = match[1] === '\t' ? `   ${match[2]}` : match[2];
+  }
+  return { depth, rest };
+}
+
+function matchListItemMarker(str, leadingIndent) {
+  if (/^(?:[-*_][ \t]*){3,}$/.test(str)) return null;
+  const match = /^((?:[-+*]|\d{1,9}[.)]))(?:([ \t]+)(.*)|$)/.exec(str);
+  if (!match) return null;
+  const markerLen = match[1].length;
+  const afterWs = match[2] ?? '';
+  const rest = match[3] ?? '';
+  let wsWidth = 0;
+  let col = leadingIndent + markerLen;
+  for (let i = 0; i < afterWs.length; i += 1) {
+    if (afterWs[i] === '\t') {
+      const step = 4 - (col % 4);
+      wsWidth += step;
+      col += step;
+    } else {
+      wsWidth += 1;
+      col += 1;
+    }
+  }
+  if (!rest || rest.trim() === '') {
+    return { contentIndent: leadingIndent + markerLen + 1, remainingRest: '' };
+  }
+  if (wsWidth > 4) {
+    // CommonMark §5.2: 5+ columns after marker => 1 column separator + indented code.
+    return {
+      contentIndent: leadingIndent + markerLen + 1,
+      remainingRest: `${' '.repeat(wsWidth - 1)}${rest}`,
+    };
+  }
+  return { contentIndent: leadingIndent + markerLen + wsWidth, remainingRest: rest };
+}
+
 function isBlockBoundaryLine(line) {
   return (
     line.trim() === '' ||
@@ -656,53 +733,179 @@ function isBlockBoundaryLine(line) {
 
 function createMarkdownState() {
   return {
-    fence: { inFence: false, char: '', len: 0 },
+    fence: { inFence: false, char: '', len: 0, containerIndent: 0, blockquoteDepth: 0 },
     comment: { inComment: false },
     inIndentedCode: false,
     canStartBlock: true,
+    listStack: [],
+    blockquoteDepth: 0,
   };
 }
 
 /**
- * Advance mutually exclusive fenced-code, 4-space indented-code, and
- * HTML-comment states for `line`.
- * Returns `{ kind: 'fence' | 'indented-code' | 'comment' | 'prose', visibleText: string, startedInsideComment: boolean }`.
+ * Advance CommonMark container-aware (blockquotes + nested lists), mutually
+ * exclusive fenced-code, 4-space indented-code, and HTML-comment states for `line`.
+ * Returns `{ kind: 'fence' | 'indented-code' | 'comment' | 'prose', visibleText: string, startedInsideComment: boolean, inContainer: boolean }`.
  */
 function classifyMarkdownLine(line, state) {
-  if (state.fence.inFence) {
-    updateFenceState(line, state.fence);
-    state.inIndentedCode = false;
-    state.canStartBlock = !state.fence.inFence;
-    return { kind: 'fence', visibleText: line, startedInsideComment: false };
-  }
   if (state.comment.inComment) {
     const info = scanLineHtmlComments(line, state.comment);
     state.inIndentedCode = false;
     if (!state.comment.inComment) state.canStartBlock = true;
-    return info;
+    return {
+      ...info,
+      inContainer: state.blockquoteDepth > 0 || state.listStack.length > 0,
+    };
   }
 
-  if (line.trim() === '') {
+  const { depth: bqDepth, rest } = stripBlockquoteMarkers(line);
+
+  if (state.fence.inFence) {
+    if (rest.trim() === '') {
+      if (bqDepth >= state.fence.blockquoteDepth) {
+        return {
+          kind: 'fence',
+          visibleText: line,
+          startedInsideComment: false,
+          inContainer: state.blockquoteDepth > 0 || state.listStack.length > 0,
+        };
+      }
+      // Left the blockquote that owned this fence; close the fence.
+      state.fence.inFence = false;
+      state.fence.char = '';
+      state.fence.len = 0;
+      state.fence.containerIndent = 0;
+      state.fence.blockquoteDepth = 0;
+      state.blockquoteDepth = bqDepth;
+      state.listStack.length = 0;
+      state.inIndentedCode = false;
+      state.canStartBlock = true;
+      return {
+        kind: 'prose',
+        visibleText: line,
+        startedInsideComment: false,
+        inContainer: bqDepth > 0,
+      };
+    }
+
+    const leadingIndent = measureLeadingIndent(rest);
+    if (bqDepth >= state.fence.blockquoteDepth && leadingIndent >= state.fence.containerIndent) {
+      const stripped = stripLeadingColumns(rest, state.fence.containerIndent);
+      updateFenceState(stripped, state.fence);
+      state.inIndentedCode = false;
+      state.canStartBlock = !state.fence.inFence;
+      return {
+        kind: 'fence',
+        visibleText: line,
+        startedInsideComment: false,
+        inContainer: state.blockquoteDepth > 0 || state.listStack.length > 0,
+      };
+    }
+
+    // Dedented out of the container that owned the fence; close the fence and
+    // continue classifying this line normally.
+    state.fence.inFence = false;
+    state.fence.char = '';
+    state.fence.len = 0;
+    state.fence.containerIndent = 0;
+    state.fence.blockquoteDepth = 0;
     state.canStartBlock = true;
-    return { kind: 'prose', visibleText: line, startedInsideComment: false };
   }
 
-  const isIndented = /^(?: {4}|\t)/.test(line);
-  if ((state.canStartBlock || state.inIndentedCode) && isIndented) {
+  if (bqDepth !== state.blockquoteDepth) {
+    state.blockquoteDepth = bqDepth;
+    state.listStack.length = 0;
+    state.inIndentedCode = false;
+    state.canStartBlock = true;
+  }
+
+  if (rest.trim() === '') {
+    state.canStartBlock = true;
+    return {
+      kind: 'prose',
+      visibleText: line,
+      startedInsideComment: false,
+      inContainer: state.blockquoteDepth > 0 || state.listStack.length > 0,
+    };
+  }
+
+  const leadingIndent = measureLeadingIndent(rest);
+  while (
+    state.listStack.length > 0 &&
+    leadingIndent < state.listStack[state.listStack.length - 1]
+  ) {
+    state.listStack.pop();
+  }
+
+  const baseIndent = state.listStack.length > 0 ? state.listStack[state.listStack.length - 1] : 0;
+  const relIndent = leadingIndent - baseIndent;
+
+  if ((state.canStartBlock || state.inIndentedCode) && relIndent >= 4) {
     state.inIndentedCode = true;
     state.canStartBlock = false;
-    return { kind: 'indented-code', visibleText: line, startedInsideComment: false };
+    return {
+      kind: 'indented-code',
+      visibleText: line,
+      startedInsideComment: false,
+      inContainer: state.blockquoteDepth > 0 || state.listStack.length > 0,
+    };
   }
   state.inIndentedCode = false;
 
-  if (updateFenceState(line, state.fence)) {
+  // Strip active list-container indentation and peel any nested list markers on
+  // this line (e.g. `- ```bash` or `- - item`) before testing for fences.
+  let currentIndent = leadingIndent;
+  let content = stripLeadingColumns(rest, baseIndent);
+  let matchedListMarker = false;
+
+  if (relIndent <= 3) {
+    let probe = content.replace(/^[ \t]+/, '');
+    while (true) {
+      const listMatch = matchListItemMarker(probe, currentIndent);
+      if (!listMatch) break;
+      matchedListMarker = true;
+      state.listStack.push(listMatch.contentIndent);
+      content = listMatch.remainingRest;
+      const nextExtra = measureLeadingIndent(content);
+      currentIndent = listMatch.contentIndent + nextExtra;
+      if (nextExtra >= 4 || content.trim() === '') break;
+      probe = content.replace(/^[ \t]+/, '');
+    }
+  }
+
+  const containerIndent =
+    state.listStack.length > 0 ? state.listStack[state.listStack.length - 1] : 0;
+  const inContainer = state.blockquoteDepth > 0 || state.listStack.length > 0;
+
+  if (matchedListMarker && content.trim() !== '' && measureLeadingIndent(content) >= 4) {
+    state.inIndentedCode = true;
     state.canStartBlock = false;
-    return { kind: 'fence', visibleText: line, startedInsideComment: false };
+    return {
+      kind: 'indented-code',
+      visibleText: line,
+      startedInsideComment: false,
+      inContainer,
+    };
+  }
+
+  if (updateFenceState(content, state.fence)) {
+    state.fence.containerIndent = containerIndent;
+    state.fence.blockquoteDepth = state.blockquoteDepth;
+    state.canStartBlock = false;
+    return {
+      kind: 'fence',
+      visibleText: line,
+      startedInsideComment: false,
+      inContainer,
+    };
   }
 
   const info = scanLineHtmlComments(line, state.comment);
-  state.canStartBlock = info.kind === 'comment' || isBlockBoundaryLine(info.visibleText);
-  return info;
+  state.canStartBlock =
+    info.kind === 'comment' ||
+    (matchedListMarker && content.trim() === '') ||
+    isBlockBoundaryLine(content);
+  return { ...info, inContainer };
 }
 
 const LINK_TITLE_PATTERN =
@@ -905,43 +1108,6 @@ function collectReferencedLabels(lines) {
   return referenced;
 }
 
-function measureLeadingIndent(line) {
-  let col = 0;
-  for (let i = 0; i < line.length; i += 1) {
-    const ch = line[i];
-    if (ch === ' ') col += 1;
-    else if (ch === '\t') col += 4 - (col % 4);
-    else break;
-  }
-  return col;
-}
-
-function matchListItemContentIndent(line, leadingIndent) {
-  const trimmed = line.replace(/^[ \t]+/, '');
-  if (/^(?:[-*_][ \t]*){3,}$/.test(trimmed)) return null;
-  const match = /^((?:[-+*]|\d{1,9}[.)]))(?:([ \t]+)(.*)|$)/.exec(trimmed);
-  if (!match) return null;
-  const markerLen = match[1].length;
-  const afterWs = match[2] ?? '';
-  const rest = match[3] ?? '';
-  let wsWidth = 0;
-  let col = leadingIndent + markerLen;
-  for (let i = 0; i < afterWs.length; i += 1) {
-    if (afterWs[i] === '\t') {
-      const step = 4 - (col % 4);
-      wsWidth += step;
-      col += step;
-    } else {
-      wsWidth += 1;
-      col += 1;
-    }
-  }
-  if (!rest || rest.trim() === '' || wsWidth > 4) {
-    return leadingIndent + markerLen + 1;
-  }
-  return leadingIndent + markerLen + wsWidth;
-}
-
 /**
  * Extract the markdown body for `version` from a Keep a Changelog file.
  * Supports CommonMark 0–3-space indented ATX headings (even when a heading line
@@ -990,10 +1156,8 @@ export function extractChangelogSection(markdown, version) {
   const captured = [];
   {
     const state = createMarkdownState();
-    const listStack = [];
     for (let i = 0; i < lines.length; i += 1) {
       const line = lines[i];
-      const wasInFence = state.fence.inFence;
       const info = classifyMarkdownLine(line, state);
 
       if (skippingHeadingComment) {
@@ -1007,51 +1171,31 @@ export function extractChangelogSection(markdown, version) {
         continue;
       }
 
-      if (info.kind === 'fence') {
-        if (!wasInFence) {
-          const fenceIndent = measureLeadingIndent(line);
-          while (listStack.length > 0 && fenceIndent < listStack[listStack.length - 1]) {
-            listStack.pop();
-          }
-        }
-        if (capturing) captured.push({ index: i, line });
-        continue;
-      }
-
-      if (info.kind === 'indented-code' || info.startedInsideComment) {
+      if (
+        info.kind === 'fence' ||
+        info.kind === 'indented-code' ||
+        info.startedInsideComment ||
+        info.inContainer
+      ) {
         if (capturing) captured.push({ index: i, line });
         continue;
       }
 
       if (info.visibleText.trim() !== '') {
-        const leadingIndent = measureLeadingIndent(info.visibleText);
-        while (listStack.length > 0 && leadingIndent < listStack[listStack.length - 1]) {
-          listStack.pop();
-        }
-        const baseIndent = listStack.length > 0 ? listStack[listStack.length - 1] : 0;
-        const relIndent = leadingIndent - baseIndent;
-        const contentIndent =
-          relIndent >= 0 && relIndent <= 3
-            ? matchListItemContentIndent(info.visibleText, leadingIndent)
-            : null;
-        if (contentIndent !== null) {
-          listStack.push(contentIndent);
-        } else if (listStack.length === 0) {
-          const headingMatch = /^ {0,3}(#{1,2})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$/.exec(
-            info.visibleText,
-          );
-          if (headingMatch) {
-            const level = headingMatch[1].length;
-            if (capturing) break;
-            if (level === 2) {
-              const heading = (headingMatch[2] ?? '').trim();
-              const match = /^(?:\[v?([^\s\]]+)\]|v?([^\s(]+))(?:\s|$|\()/.exec(heading);
-              const headingVersion = match ? (match[1] ?? match[2]) : null;
-              if (headingVersion === version) {
-                capturing = true;
-                skippingHeadingComment = state.comment.inComment;
-                continue;
-              }
+        const headingMatch = /^ {0,3}(#{1,2})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$/.exec(
+          info.visibleText,
+        );
+        if (headingMatch) {
+          const level = headingMatch[1].length;
+          if (capturing) break;
+          if (level === 2) {
+            const heading = (headingMatch[2] ?? '').trim();
+            const match = /^(?:\[v?([^\s\]]+)\]|v?([^\s(]+))(?:\s|$|\()/.exec(heading);
+            const headingVersion = match ? (match[1] ?? match[2]) : null;
+            if (headingVersion === version) {
+              capturing = true;
+              skippingHeadingComment = state.comment.inComment;
+              continue;
             }
           }
         }

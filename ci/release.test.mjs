@@ -380,9 +380,15 @@ test('extractChangelogSection preserves inline-code labels, paragraph continuati
     '',
     '  ## Setup inside outer list item after nested bullet must not truncate section',
     '',
+    '- ```bash',
+    '  npm run migrate',
+    '  ```',
+    '',
     '- Follow-up change after nested list heading with [RefLink][comment-ref] <!-- start',
     'still hidden',
     '-->.',
+    '',
+    'Top-level closing note.',
     '',
     '    <!-- comment opener inside 4-space indented code block must not hide next heading',
     '',
@@ -421,9 +427,14 @@ test('extractChangelogSection preserves inline-code labels, paragraph continuati
     extracted,
     /## Setup inside outer list item after nested bullet must not truncate section/,
   );
+  assert.match(extracted, /- ```bash\n  npm run migrate\n  ```/);
   assert.match(extracted, /- Follow-up change after nested list heading/);
   assert.match(extracted, /\[comment-ref\]: https:\/\/example\.com\/comment-ref/);
   assert.doesNotMatch(extracted, /1\.2\.2/);
+  assert.equal(
+    extractChangelogSection(changelog, '1.2.2'),
+    'Old 1.2.2 body must not bleed into 1.2.3.',
+  );
   assert.doesNotMatch(extracted, /# Appendix/);
   assert.doesNotMatch(extracted, /Should not appear/);
   assert.match(extracted, /\[guide link\]: https:\/\/example\.com\/guide "The \\"guide\\""/);
@@ -589,6 +600,17 @@ test('rewriteRelativeLinks skips indented code and escaped brackets, handles tit
     'end --> and [ops](docs/operations.md) <!-- next',
     '[still-hidden](README.md) --> and [after](SECURITY.md)',
     '',
+    '- Upgrades',
+    '  - Restart the server.',
+    '',
+    '    See [migration guide](docs/operations.md#schema-and-upgrades).',
+    '',
+    '        [nested-indented-code](README.md)',
+    '',
+    '> ~~~markdown',
+    '> [quoted-fence](README.md)',
+    '> ~~~',
+    '',
     '```md',
     '[fenced](docs/operations.md)',
     '```',
@@ -669,6 +691,12 @@ test('rewriteRelativeLinks skips indented code and escaped brackets, handles tit
     rewritten,
     /\[still-hidden\]\(README\.md\) --> and \[after\]\(https:\/\/github\.com\/ferrum-edge\/ferrum-nexus\/blob\/abc123\/SECURITY\.md\)/,
   );
+  assert.match(
+    rewritten,
+    / {4}See \[migration guide\]\(https:\/\/github\.com\/ferrum-edge\/ferrum-nexus\/blob\/abc123\/docs\/operations\.md#schema-and-upgrades\)\./,
+  );
+  assert.match(rewritten, / {8}\[nested-indented-code\]\(README\.md\)/);
+  assert.match(rewritten, /> \[quoted-fence\]\(README\.md\)/);
   assert.match(rewritten, /\[External\]\(https:\/\/example\.com\/a\)/);
   assert.match(rewritten, /\[Anchor\]\(#top\)/);
   assert.match(rewritten, /`foo ``` \[example\]\(README\.md\)`/);
