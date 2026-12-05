@@ -1833,6 +1833,7 @@ if [ ! -e nexus.env ]; then
 FERRUM_ADMIN_URL=http://host.docker.internal:9000
 FERRUM_ADMIN_ALLOW_INSECURE_HTTP=true
 FERRUM_ADMIN_JWT_SECRET=change-me-at-least-32-characters-long
+FERRUM_GATEWAY_PUBLIC_URL=https://api.example.com
 NEXUS_PUBLIC_URL=https://portal.example.com
 ENV
   )
@@ -1864,6 +1865,17 @@ from the checkout root to stop tracking it while keeping the local file.
 If it was committed and exposed, rotate its credentials
 and follow the master-key rotation procedure in §7 while retaining the key
 needed for existing backups.
+
+The gateway must run with `FERRUM_BACKEND_ALLOW_IPS=public`, as the
+[Compose](#compose) example's does. With `NEXUS_ALLOW_PRIVATE_UPSTREAMS` at its
+default `false`, Nexus publishes only to a gateway that proves public-only
+backend egress; against one that cannot (Edge's default `both`), `/api/health`
+reports `degraded` with reason `backend_egress_unverified` and every publish
+fails with `502 EDGE_ERROR` (`details.kind: "backend_egress_unverified"`). To
+publish private upstreams on purpose, see
+[backend egress admission](#backend-egress-admission-and-the-public-only-guarantee).
+`FERRUM_GATEWAY_PUBLIC_URL` is the gateway's proxy listener as API clients reach
+it; without it every API's `invoke_url` is `null`.
 
 `FERRUM_ADMIN_ALLOW_INSECURE_HTTP=true` is needed because
 `host.docker.internal` is not loopback. The recipe leaves `NEXUS_BOOTSTRAP_TOKEN`

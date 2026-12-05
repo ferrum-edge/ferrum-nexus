@@ -246,6 +246,18 @@ refuses to start against a standalone server unless
 
 ## Docker
 
+This runs the portal against a gateway whose Admin API is on host port 9000
+and proxy listener on 8000, such as the one
+[Getting started, step 2](docs/getting-started.md#2-start-a-ferrum-edge-gateway) starts.
+By default Nexus publishes only to a gateway that proves it reaches public
+backend addresses only, so **start that gateway with
+`-e FERRUM_BACKEND_ALLOW_IPS=public`** (the Compose example below does).
+Without it `/api/health` reports `degraded` (`backend_egress_unverified`) and
+every publish fails with `502 EDGE_ERROR`. A local stack that publishes private
+upstreams on purpose, as the npm quickstart above does, can instead add
+`-e NEXUS_ALLOW_PRIVATE_UPSTREAMS=true` to the portal; see
+[backend egress admission](docs/operations.md#backend-egress-admission-and-the-public-only-guarantee).
+
 ```bash
 docker build -t ferrum-nexus -f docker/Dockerfile .
 docker run --rm -p 127.0.0.1:8787:8787 \
@@ -256,6 +268,7 @@ docker run --rm -p 127.0.0.1:8787:8787 \
   -e FERRUM_ADMIN_URL=http://host.docker.internal:9000 \
   -e FERRUM_ADMIN_ALLOW_INSECURE_HTTP=true \
   -e FERRUM_ADMIN_JWT_SECRET="$FERRUM_ADMIN_JWT_SECRET" \
+  -e FERRUM_GATEWAY_PUBLIC_URL=http://127.0.0.1:8000 \
   ferrum-nexus
 ```
 
@@ -268,6 +281,8 @@ docker run --rm -p 127.0.0.1:8787:8787 \
   set `NEXUS_PUBLIC_URL` to the `https://` origin and drop it.
 - The container listens on `0.0.0.0`, so publish the port on loopback as shown
   rather than `-p 8787:8787`, which exposes it on every host interface.
+- `FERRUM_GATEWAY_PUBLIC_URL` is the gateway's proxy listener as API clients
+  reach it; without it every API's `invoke_url` is `null`.
 - Without a volume on `/app/data`, the SQLite database is lost with the
   container.
 
