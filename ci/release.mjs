@@ -41,7 +41,8 @@ function escapeRegExp(value) {
 }
 
 function normalizeLabel(label) {
-  return label.trim().replace(/\s+/g, ' ').toLowerCase();
+  // CommonMark §4.7 specifies full Unicode case folding (e.g. `Straße` <-> `STRASSE`).
+  return label.trim().replace(/\s+/g, ' ').toUpperCase().toLowerCase();
 }
 
 function trimAsciiHorizontal(line) {
@@ -804,6 +805,12 @@ function scanLineHtmlComments(
       if (autolinkEnd !== -1) {
         visible += line.slice(i, autolinkEnd + 1);
         i = autolinkEnd + 1;
+        continue;
+      }
+      const htmlTagEnd = findInlineHtmlTagEnd(line, i);
+      if (htmlTagEnd !== -1) {
+        visible += line.slice(i, htmlTagEnd + 1);
+        i = htmlTagEnd + 1;
         continue;
       }
     }
@@ -2044,10 +2051,102 @@ function findAutolinkEnd(text, startIdx) {
 }
 
 /**
+ * Return the index of the closing `>` if `text` starts with a CommonMark §6.6
+ * inline raw HTML tag (open tag, closing tag, processing instruction,
+ * declaration, or CDATA — excluding `<!--` comments) at `startIdx`, or `-1`.
+ */
+function findInlineHtmlTagEnd(text, startIdx) {
+  if (text[startIdx] !== '<' || text.startsWith('<!--', startIdx)) return -1;
+  const next = text[startIdx + 1];
+  if (!next) return -1;
+
+  if (next === '?') {
+    const closeIdx = text.indexOf('?>', startIdx + 2);
+    return closeIdx === -1 ? -1 : closeIdx + 1;
+  }
+  if (text.startsWith('<![CDATA[', startIdx)) {
+    const closeIdx = text.indexOf(']]>', startIdx + 9);
+    return closeIdx === -1 ? -1 : closeIdx + 2;
+  }
+  if (next === '!' && startIdx + 2 < text.length && /[A-Za-z]/.test(text[startIdx + 2])) {
+    const closeIdx = text.indexOf('>', startIdx + 3);
+    return closeIdx;
+  }
+
+  let i = startIdx + 1;
+  if (next === '/') {
+    i += 1;
+    if (i >= text.length || !/[A-Za-z]/.test(text[i])) return -1;
+    i += 1;
+    while (i < text.length && /[A-Za-z0-9-]/.test(text[i])) i += 1;
+    while (
+      i < text.length &&
+      (text[i] === ' ' || text[i] === '\t' || text[i] === '\r' || text[i] === '\n')
+    ) {
+      i += 1;
+    }
+    return text[i] === '>' ? i : -1;
+  }
+
+  if (!/[A-Za-z]/.test(next)) return -1;
+  i += 1;
+  while (i < text.length && /[A-Za-z0-9-]/.test(text[i])) i += 1;
+
+  while (i < text.length) {
+    const wsStart = i;
+    while (
+      i < text.length &&
+      (text[i] === ' ' || text[i] === '\t' || text[i] === '\r' || text[i] === '\n')
+    ) {
+      i += 1;
+    }
+    const sawWs = i > wsStart;
+
+    if (text[i] === '>') return i;
+    if (text[i] === '/' && text[i + 1] === '>') return i + 1;
+    if (!sawWs) return -1;
+
+    if (i >= text.length || !/[A-Za-z_:]/.test(text[i])) return -1;
+    i += 1;
+    while (i < text.length && /[A-Za-z0-9_.:-]/.test(text[i])) i += 1;
+
+    const afterName = i;
+    while (
+      i < text.length &&
+      (text[i] === ' ' || text[i] === '\t' || text[i] === '\r' || text[i] === '\n')
+    ) {
+      i += 1;
+    }
+    if (text[i] === '=') {
+      i += 1;
+      while (
+        i < text.length &&
+        (text[i] === ' ' || text[i] === '\t' || text[i] === '\r' || text[i] === '\n')
+      ) {
+        i += 1;
+      }
+      if (text[i] === '"' || text[i] === "'") {
+        const quote = text[i];
+        const closeQuote = text.indexOf(quote, i + 1);
+        if (closeQuote === -1) return -1;
+        i = closeQuote + 1;
+      } else {
+        const valStart = i;
+        while (i < text.length && !/[\s"'=<>`]/.test(text[i])) i += 1;
+        if (i === valStart) return -1;
+      }
+    } else {
+      i = afterName;
+    }
+  }
+  return -1;
+}
+
+/**
  * Find closing `]` matching `[` at `startIdx`, skipping backslash escapes,
- * inline code spans, HTML comments, and autolinks. When `allowNested` is true,
- * permits balanced nested `[...]` (for linked images such as
- * `[![badge](badge.png)](README.md)`).
+ * inline code spans, HTML comments, autolinks, and inline raw HTML tags.
+ * When `allowNested` is true, permits balanced nested `[...]` (for linked
+ * images such as `[![badge](badge.png)](README.md)`).
  */
 function findMatchingBracket(
   text,
@@ -2075,14 +2174,22 @@ function findMatchingBracket(
     }
     if (text.startsWith('<!--', i)) {
       const closeIdx = text.indexOf('-->', i + 4);
-      if (closeIdx === -1) return -1;
-      i = closeIdx + 3;
+      if (closeIdx !== -1) {
+        i = closeIdx + 3;
+        continue;
+      }
+      i += 4;
       continue;
     }
     if (ch === '<') {
       const autolinkEnd = findAutolinkEnd(text, i);
       if (autolinkEnd !== -1) {
         i = autolinkEnd + 1;
+        continue;
+      }
+      const htmlTagEnd = findInlineHtmlTagEnd(text, i);
+      if (htmlTagEnd !== -1) {
+        i = htmlTagEnd + 1;
         continue;
       }
     }
@@ -2140,6 +2247,11 @@ function collectReferencedLabelsInChunk(text, referenced, usage = null, footnote
       const autolinkEnd = findAutolinkEnd(text, i);
       if (autolinkEnd !== -1) {
         i = autolinkEnd + 1;
+        continue;
+      }
+      const htmlTagEnd = findInlineHtmlTagEnd(text, i);
+      if (htmlTagEnd !== -1) {
+        i = htmlTagEnd + 1;
         continue;
       }
     }
@@ -3360,8 +3472,10 @@ function rewriteInlineLinksInText(text, ctx, { allowBlockquoteContinuation = fal
         i = closeIdx + 3;
         continue;
       }
-      out += text.slice(i);
-      break;
+      // Unclosed inline `<!--` is literal text; keep rewriting subsequent links.
+      out += '<!--';
+      i += 4;
+      continue;
     }
 
     if (text[i] === '<') {
@@ -3369,6 +3483,12 @@ function rewriteInlineLinksInText(text, ctx, { allowBlockquoteContinuation = fal
       if (autolinkEnd !== -1) {
         out += text.slice(i, autolinkEnd + 1);
         i = autolinkEnd + 1;
+        continue;
+      }
+      const htmlTagEnd = findInlineHtmlTagEnd(text, i);
+      if (htmlTagEnd !== -1) {
+        out += text.slice(i, htmlTagEnd + 1);
+        i = htmlTagEnd + 1;
         continue;
       }
     }

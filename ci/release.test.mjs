@@ -1960,3 +1960,60 @@ test('resolveReleaseNotes treats unclosed inline <!-- as literal text and preser
     ].join('\n'),
   );
 });
+
+test('resolveReleaseNotes rewrites links after literal <!-- and inside HTML-attribute brackets, and applies Unicode case folding to ref labels', () => {
+  const root = mkdtempSync(join(tmpdir(), 'nexus-release-inline-html-unicode-'));
+  mkdirSync(join(root, 'docs'), { recursive: true });
+  writeFileSync(join(root, 'docs', 'getting-started.md'), '# Getting started\n');
+  writeFileSync(
+    join(root, 'docs', 'release-notes.md'),
+    [
+      '# Ferrum Nexus v1.2.3',
+      '',
+      'See [the guide](getting-started.md) after the literal <!-- marker and read [it again](getting-started.md).',
+      '',
+      '[Read <span title="x] y">the guide</span>](getting-started.md)',
+    ].join('\n'),
+  );
+
+  const fallback = resolveReleaseNotes({
+    root,
+    tag: 'v1.2.3',
+    repo: 'ferrum-edge/ferrum-nexus',
+    ref: 'abc123',
+  });
+  assert.equal(fallback.source, 'docs/release-notes.md');
+  assert.equal(
+    fallback.body,
+    [
+      '# Ferrum Nexus v1.2.3',
+      '',
+      'See [the guide](https://github.com/ferrum-edge/ferrum-nexus/blob/abc123/docs/getting-started.md) after the literal <!-- marker and read [it again](https://github.com/ferrum-edge/ferrum-nexus/blob/abc123/docs/getting-started.md).',
+      '',
+      '[Read <span title="x] y">the guide</span>](https://github.com/ferrum-edge/ferrum-nexus/blob/abc123/docs/getting-started.md)',
+    ].join('\n'),
+  );
+
+  // Unicode case folding (`Straße` <-> `STRASSE`).
+  writeFileSync(
+    join(root, 'CHANGELOG.md'),
+    [
+      '## [1.2.3] - 2026-12-05',
+      '',
+      'See [Guide][Straße].',
+      '',
+      '[STRASSE]: docs/getting-started.md',
+    ].join('\n'),
+  );
+  const unicodeNotes = resolveReleaseNotes({
+    root,
+    tag: 'v1.2.3',
+    repo: 'ferrum-edge/ferrum-nexus',
+    ref: 'abc123',
+  });
+  assert.equal(unicodeNotes.source, 'CHANGELOG.md');
+  assert.match(
+    unicodeNotes.body,
+    /\[STRASSE\]: https:\/\/github\.com\/ferrum-edge\/ferrum-nexus\/blob\/abc123\/docs\/getting-started\.md/,
+  );
+});
