@@ -2288,6 +2288,15 @@ function collectReferencedLabelsInChunk(text, referenced, usage = null, footnote
       i = closeIdx !== -1 ? closeIdx + ticks : i + ticks;
       continue;
     }
+    if (text.startsWith('<!--', i)) {
+      const closeIdx = text.indexOf('-->', i + 4);
+      if (closeIdx !== -1) {
+        i = closeIdx + 3;
+        continue;
+      }
+      i += 4;
+      continue;
+    }
     if (ch === '<') {
       const autolinkEnd = findAutolinkEnd(text, i);
       if (autolinkEnd !== -1) {
@@ -2430,42 +2439,106 @@ function collectReferenceUsage(lines) {
       canStartDef = true;
       continue;
     }
+    if (
+      info.kind === 'prose' ||
+      (info.kind === 'comment' && info.isInlineComment && !info.startedInsideComment)
+    ) {
+      const def = parseReferenceDefinition(lines, i, canStartDef, info);
+      if (def) {
+        flushCurrent();
+        gfmTablePhase = 0;
+        state.comment.inComment = false;
+        state.comment.codeSpanTicks = 0;
+        state.comment.containerIndent = 0;
+        state.comment.blockquoteDepth = 0;
+        state.comment.preBqIndent = 0;
+        state.comment.isType2Block = false;
+        i = def.endIndex;
+        canStartDef = true;
+        state.canStartBlock = true;
+        continue;
+      }
+    }
     if (info.kind === 'comment') {
-      gfmTablePhase = 0;
       if (info.isInlineComment) {
-        if (info.visibleText.trim() !== '') {
-          if (current.length > 0 && info.blockquoteDepth > currentBqDepth) {
-            flushCurrent();
+        const canBeTableRow = !info.startedInsideComment && !state.comment.inComment;
+        if (canBeTableRow && gfmTablePhase === 2) {
+          const strippedRow =
+            !info.matchedListMarker &&
+            !info.isFootnoteDefStart &&
+            info.blockquoteDepth === tableBqDepth
+              ? stripContainerForTableCheck(lines[i], tableBqDepth, tableBaseIndent)
+              : null;
+          if (strippedRow !== null) {
+            for (const cell of splitGfmTableRowSegments(strippedRow)) {
+              if (cell.trim() !== '') chunks.push(cell);
+            }
+            state.comment.codeSpanTicks = 0;
+            canStartDef = false;
+            continue;
           }
-          if (current.length === 0) currentBqDepth = info.blockquoteDepth;
-          current.push(stripReferenceUsageLinePrefix(info.visibleText, info));
+          gfmTablePhase = 0;
+        } else {
+          gfmTablePhase = 0;
         }
+        if (
+          info.matchedListMarker ||
+          info.isFootnoteDefStart ||
+          (current.length > 0 && info.blockquoteDepth > currentBqDepth)
+        ) {
+          flushCurrent();
+        }
+        if (canBeTableRow && i + 1 < lines.length && !info.isFootnoteDefStart) {
+          const rowBq = info.blockquoteDepth;
+          const rowBase = info.matchedListMarker
+            ? info.listContentIndent
+            : info.containerBaseIndent;
+          const headerCandidate = stripReferenceUsageLinePrefix(lines[i], info);
+          const delimCandidate = stripContainerForTableCheck(lines[i + 1], rowBq, rowBase);
+          if (delimCandidate !== null && isGfmTableStart(headerCandidate, delimCandidate)) {
+            flushCurrent();
+            for (const cell of splitGfmTableRowSegments(headerCandidate)) {
+              if (cell.trim() !== '') chunks.push(cell);
+            }
+            gfmTablePhase = 1;
+            tableBqDepth = rowBq;
+            tableBaseIndent = rowBase;
+            state.comment.codeSpanTicks = 0;
+            canStartDef = false;
+            continue;
+          }
+        }
+        if (current.length === 0) currentBqDepth = info.blockquoteDepth;
+        current.push(stripReferenceUsageLinePrefix(lines[i], info));
         canStartDef = false;
         continue;
       }
-      if (info.startedInsideComment) {
-        flushCurrent();
-      }
-      if (info.visibleText.trim() !== '') {
-        if (current.length > 0 && info.blockquoteDepth > currentBqDepth) {
-          flushCurrent();
-        }
-        if (current.length === 0) currentBqDepth = info.blockquoteDepth;
-        current.push(stripReferenceUsageLinePrefix(info.visibleText, info));
-      }
-      if (state.comment.inComment) {
-        flushCurrent();
-      }
-      canStartDef = true;
-      continue;
-    }
-    const def = parseReferenceDefinition(lines, i, canStartDef, info);
-    if (def) {
-      flushCurrent();
       gfmTablePhase = 0;
-      i = def.endIndex;
+      if (info.visibleText.trim() === '') {
+        flushCurrent();
+        canStartDef = true;
+        continue;
+      }
+      flushCurrent();
+      if (!info.startedInsideComment) {
+        const raw =
+          info.unclosedCommentIdx !== -1 ? lines[i].slice(0, info.unclosedCommentIdx) : lines[i];
+        if (raw.trim() !== '') {
+          chunks.push(stripReferenceUsageLinePrefix(raw, info));
+        }
+      } else {
+        const closeIdx = lines[i].indexOf('-->');
+        if (closeIdx !== -1) {
+          const after =
+            info.unclosedCommentIdx !== -1 && info.unclosedCommentIdx >= closeIdx + 3
+              ? lines[i].slice(closeIdx + 3, info.unclosedCommentIdx)
+              : lines[i].slice(closeIdx + 3);
+          if (after.trim() !== '') {
+            chunks.push(stripReferenceUsageLinePrefix(after, info));
+          }
+        }
+      }
       canStartDef = true;
-      state.canStartBlock = true;
       continue;
     }
     if (info.isBlank) {
@@ -2477,7 +2550,7 @@ function collectReferenceUsage(lines) {
     if (info.isBlockBoundary) {
       flushCurrent();
       gfmTablePhase = 0;
-      chunks.push(stripReferenceUsageLinePrefix(info.visibleText, info));
+      chunks.push(stripReferenceUsageLinePrefix(lines[i], info));
       canStartDef = true;
       continue;
     }
@@ -2491,7 +2564,7 @@ function collectReferenceUsage(lines) {
     if (gfmTablePhase === 2) {
       const strippedRow =
         !info.matchedListMarker && !info.isFootnoteDefStart && info.blockquoteDepth === tableBqDepth
-          ? stripContainerForTableCheck(info.visibleText, tableBqDepth, tableBaseIndent)
+          ? stripContainerForTableCheck(lines[i], tableBqDepth, tableBaseIndent)
           : null;
       if (strippedRow !== null) {
         for (const cell of splitGfmTableRowSegments(strippedRow)) {
@@ -2512,12 +2585,13 @@ function collectReferenceUsage(lines) {
       flushCurrent();
     }
 
-    if (current.length === 0 && i + 1 < lines.length && !info.isFootnoteDefStart) {
+    if (i + 1 < lines.length && !info.isFootnoteDefStart) {
       const rowBq = info.blockquoteDepth;
       const rowBase = info.matchedListMarker ? info.listContentIndent : info.containerBaseIndent;
-      const headerCandidate = stripReferenceUsageLinePrefix(info.visibleText, info);
+      const headerCandidate = stripReferenceUsageLinePrefix(lines[i], info);
       const delimCandidate = stripContainerForTableCheck(lines[i + 1], rowBq, rowBase);
       if (delimCandidate !== null && isGfmTableStart(headerCandidate, delimCandidate)) {
+        flushCurrent();
         for (const cell of splitGfmTableRowSegments(headerCandidate)) {
           if (cell.trim() !== '') chunks.push(cell);
         }
@@ -2531,7 +2605,7 @@ function collectReferenceUsage(lines) {
     }
 
     if (current.length === 0) currentBqDepth = info.blockquoteDepth;
-    current.push(stripReferenceUsageLinePrefix(info.visibleText, info));
+    current.push(stripReferenceUsageLinePrefix(lines[i], info));
     canStartDef = state.canStartBlock;
   }
   flushCurrent();
@@ -2765,8 +2839,11 @@ function countGfmTableCells(line) {
 
 function isGfmTableStart(headerLine, delimiterLine) {
   if (!headerLine || !delimiterLine) return false;
+  if (/^(?: {4,}|\t)/.test(headerLine) || /^(?: {4,}|\t)/.test(delimiterLine)) {
+    return false;
+  }
   if (
-    !/^[ \t]*\|?[ \t]*:?-{1,}:?[ \t]*(?:\|[ \t]*:?-{1,}:?[ \t]*)*\|?[ \t]*$/.test(delimiterLine)
+    !/^ {0,3}\|?[ \t]*:?-{1,}:?[ \t]*(?:\|[ \t]*:?-{1,}:?[ \t]*)*\|?[ \t]*$/.test(delimiterLine)
   ) {
     return false;
   }
@@ -2802,11 +2879,16 @@ export function extractChangelogSection(markdown, version) {
     let canStartDef = true;
     for (let i = 0; i < lines.length; i += 1) {
       const info = classifyMarkdownLine(lines, i, state);
-      if (info.kind !== 'prose') {
+      const canCheckCommentDef =
+        info.kind === 'comment' &&
+        info.isInlineComment &&
+        !info.startedInsideComment &&
+        canStartDef;
+      if (info.kind !== 'prose' && !canCheckCommentDef) {
         canStartDef = info.kind === 'comment' && info.isInlineComment ? false : true;
         continue;
       }
-      if (info.isFootnoteDefStart) {
+      if (info.kind === 'prose' && info.isFootnoteDefStart) {
         const isTopLevel =
           info.blockquoteDepth === 0 && info.containerBaseIndent === 0 && !info.matchedListMarker;
         const fn = parseFootnoteDefinition(
@@ -2896,12 +2978,18 @@ export function extractChangelogSection(markdown, version) {
         if (isWinner) {
           allDefs.set(def.key, def.lines.join('\n'));
         }
+        state.comment.inComment = false;
+        state.comment.codeSpanTicks = 0;
+        state.comment.containerIndent = 0;
+        state.comment.blockquoteDepth = 0;
+        state.comment.preBqIndent = 0;
+        state.comment.isType2Block = false;
         i = def.endIndex;
         canStartDef = true;
         state.canStartBlock = true;
         continue;
       }
-      canStartDef = state.canStartBlock;
+      canStartDef = info.kind === 'comment' ? false : state.canStartBlock;
     }
   }
 
@@ -3015,9 +3103,14 @@ export function extractChangelogSection(markdown, version) {
         inGfmTable = false;
       } else if (
         inGfmTable ||
-        (info.kind === 'prose' &&
+        ((info.kind === 'prose' ||
+          (info.kind === 'comment' &&
+            info.isInlineComment &&
+            !info.startedInsideComment &&
+            !state.comment.inComment)) &&
           !inLazyContainerParagraph &&
-          pendingSetextTexts.length === 0 &&
+          !defLineIndices.has(i) &&
+          !footnoteDefLineIndices.has(i) &&
           isGfmTableStart(line, lines[i + 1]))
       ) {
         resetPendingSetext();
@@ -3171,12 +3264,22 @@ export function releaseNotesMatchesNexusTag(markdown, tag) {
       continue;
     }
 
-    if (info.kind === 'prose' && pendingSetext.length === 0) {
+    if (
+      (info.kind === 'prose' ||
+        (info.kind === 'comment' && info.isInlineComment && !info.startedInsideComment)) &&
+      pendingSetext.length === 0
+    ) {
       const def = parseReferenceDefinition(lines, i, canStartDef, info);
       if (def) {
         pendingSetext.length = 0;
         inLazyContainerParagraph = false;
         gfmTablePhase = 0;
+        state.comment.inComment = false;
+        state.comment.codeSpanTicks = 0;
+        state.comment.containerIndent = 0;
+        state.comment.blockquoteDepth = 0;
+        state.comment.preBqIndent = 0;
+        state.comment.isType2Block = false;
         i = def.endIndex;
         canStartDef = true;
         state.canStartBlock = true;
@@ -3228,9 +3331,12 @@ export function releaseNotesMatchesNexusTag(markdown, tag) {
     }
 
     if (
-      info.kind === 'prose' &&
+      (info.kind === 'prose' ||
+        (info.kind === 'comment' &&
+          info.isInlineComment &&
+          !info.startedInsideComment &&
+          !state.comment.inComment)) &&
       !inLazyContainerParagraph &&
-      pendingSetext.length === 0 &&
       isGfmTableStart(raw, lines[i + 1])
     ) {
       pendingSetext.length = 0;
@@ -3620,14 +3726,104 @@ export function rewriteRelativeLinks(
       continue;
     }
 
+    if (
+      info.kind === 'prose' ||
+      (info.kind === 'comment' && info.isInlineComment && !info.startedInsideComment)
+    ) {
+      const def = parseReferenceDefinition(lines, i, canStartDef, info);
+      if (def) {
+        flushProse();
+        gfmTablePhase = 0;
+        const isImageDef = refUsage.imageLabels.has(def.key);
+        const defCtx = { ...ctx, isImage: isImageDef };
+        for (let j = i; j < def.destLineIdx; j += 1) {
+          out.push(lines[j]);
+        }
+        if (def.destLineIdx === def.headerEndLineIdx) {
+          const afterColon = def.headerSplit.content.slice(def.headerContentUpToColon.length);
+          const parsedDest = parseRefDefDestination(afterColon);
+          out.push(
+            parsedDest
+              ? `${def.headerSplit.prefix}${def.headerContentUpToColon}${parsedDest.leadingWs}${rewriteRelativeTarget(parsedDest.dest, defCtx)}${parsedDest.rest}`
+              : lines[def.destLineIdx],
+          );
+        } else {
+          const nextSplit = def.destSplit;
+          const nextDest = nextSplit ? parseRefDefDestination(nextSplit.content) : null;
+          out.push(
+            nextDest
+              ? `${nextSplit.prefix}${nextDest.leadingWs}${rewriteRelativeTarget(nextDest.dest, defCtx)}${nextDest.rest}`
+              : lines[def.destLineIdx],
+          );
+        }
+        for (let j = def.destLineIdx + 1; j <= def.endIndex; j += 1) {
+          out.push(lines[j]);
+        }
+        state.comment.inComment = false;
+        state.comment.codeSpanTicks = 0;
+        state.comment.containerIndent = 0;
+        state.comment.blockquoteDepth = 0;
+        state.comment.preBqIndent = 0;
+        state.comment.isType2Block = false;
+        i = def.endIndex;
+        canStartDef = true;
+        state.canStartBlock = true;
+        continue;
+      }
+    }
+
     if (info.kind === 'comment') {
-      gfmTablePhase = 0;
       if (info.isInlineComment) {
-        if (proseBuffer.length === 0) proseInBlockquote = info.blockquoteDepth > 0;
+        const canBeTableRow = !info.startedInsideComment && !state.comment.inComment;
+        if (canBeTableRow && gfmTablePhase === 2) {
+          const strippedRow =
+            !info.matchedListMarker &&
+            !info.isFootnoteDefStart &&
+            info.blockquoteDepth === tableBqDepth
+              ? stripContainerForTableCheck(line, tableBqDepth, tableBaseIndent)
+              : null;
+          if (strippedRow !== null) {
+            out.push(rewriteGfmTableRow(line));
+            state.comment.codeSpanTicks = 0;
+            canStartDef = false;
+            continue;
+          }
+          gfmTablePhase = 0;
+        } else {
+          gfmTablePhase = 0;
+        }
+        if (info.matchedListMarker || info.isFootnoteDefStart) {
+          flushProse();
+        }
+        if (canBeTableRow && i + 1 < lines.length && !info.isFootnoteDefStart) {
+          const rowBq = info.blockquoteDepth;
+          const rowBase = info.matchedListMarker
+            ? info.listContentIndent
+            : info.containerBaseIndent;
+          const headerCandidate = stripReferenceUsageLinePrefix(line, info);
+          const delimCandidate = stripContainerForTableCheck(lines[i + 1], rowBq, rowBase);
+          if (delimCandidate !== null && isGfmTableStart(headerCandidate, delimCandidate)) {
+            flushProse();
+            out.push(rewriteGfmTableRow(line));
+            gfmTablePhase = 1;
+            tableBqDepth = rowBq;
+            tableBaseIndent = rowBase;
+            state.comment.codeSpanTicks = 0;
+            canStartDef = false;
+            continue;
+          }
+        }
+        if (proseBuffer.length === 0) {
+          proseInBlockquote = info.blockquoteDepth > 0;
+        } else if (!proseInBlockquote && info.blockquoteDepth > 0) {
+          flushProse();
+          proseInBlockquote = true;
+        }
         proseBuffer.push(line);
         canStartDef = false;
         continue;
       }
+      gfmTablePhase = 0;
       if (info.visibleText.trim() === '') {
         flushProse();
         out.push(line);
@@ -3669,41 +3865,6 @@ export function rewriteRelativeLinks(
         out.push(commentHead + rewriteInlineLinksInText(rest, ctx));
       }
       canStartDef = true;
-      continue;
-    }
-
-    const def = parseReferenceDefinition(lines, i, canStartDef, info);
-    if (def) {
-      flushProse();
-      gfmTablePhase = 0;
-      const isImageDef = refUsage.imageLabels.has(def.key);
-      const defCtx = { ...ctx, isImage: isImageDef };
-      for (let j = i; j < def.destLineIdx; j += 1) {
-        out.push(lines[j]);
-      }
-      if (def.destLineIdx === def.headerEndLineIdx) {
-        const afterColon = def.headerSplit.content.slice(def.headerContentUpToColon.length);
-        const parsedDest = parseRefDefDestination(afterColon);
-        out.push(
-          parsedDest
-            ? `${def.headerSplit.prefix}${def.headerContentUpToColon}${parsedDest.leadingWs}${rewriteRelativeTarget(parsedDest.dest, defCtx)}${parsedDest.rest}`
-            : lines[def.destLineIdx],
-        );
-      } else {
-        const nextSplit = def.destSplit;
-        const nextDest = nextSplit ? parseRefDefDestination(nextSplit.content) : null;
-        out.push(
-          nextDest
-            ? `${nextSplit.prefix}${nextDest.leadingWs}${rewriteRelativeTarget(nextDest.dest, defCtx)}${nextDest.rest}`
-            : lines[def.destLineIdx],
-        );
-      }
-      for (let j = def.destLineIdx + 1; j <= def.endIndex; j += 1) {
-        out.push(lines[j]);
-      }
-      i = def.endIndex;
-      canStartDef = true;
-      state.canStartBlock = true;
       continue;
     }
 
@@ -3752,12 +3913,13 @@ export function rewriteRelativeLinks(
       flushProse();
     }
 
-    if (proseBuffer.length === 0 && i + 1 < lines.length && !info.isFootnoteDefStart) {
+    if (i + 1 < lines.length && !info.isFootnoteDefStart) {
       const rowBq = info.blockquoteDepth;
       const rowBase = info.matchedListMarker ? info.listContentIndent : info.containerBaseIndent;
       const headerCandidate = stripReferenceUsageLinePrefix(line, info);
       const delimCandidate = stripContainerForTableCheck(lines[i + 1], rowBq, rowBase);
       if (delimCandidate !== null && isGfmTableStart(headerCandidate, delimCandidate)) {
+        flushProse();
         out.push(rewriteGfmTableRow(line));
         gfmTablePhase = 1;
         tableBqDepth = rowBq;

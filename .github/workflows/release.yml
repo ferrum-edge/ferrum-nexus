@@ -351,8 +351,8 @@ jobs:
                 current_latest_created_at=$(jq -r '.created_at // empty' <<< "$latest_json")
                 is_latest_flag=$(node ci/release.mjs is-latest --tag "$TAG" --current-latest "$current_latest")
                 if [ "$is_latest_flag" = true ]; then
-                  # GitHub's `legacy` mode is atomic against concurrent out-of-band
-                  # releases, but orders by tag/commit timestamp first and SemVer
+                  # GitHub's `legacy` mode avoids overriding concurrent newer-timestamp
+                  # releases, while ordering by tag/commit timestamp first and SemVer
                   # second. When this tag's Git timestamp is older than
                   # `current_latest` (for example, an immutable lightweight tag on
                   # an older commit), publish with `make_latest=false` and warn
@@ -423,40 +423,64 @@ jobs:
               }')
           fi
 
-          if release_url=$(gh api --method POST "repos/$GITHUB_REPOSITORY/releases" --input - --jq '.html_url' <<< "$payload" 2>"$create_err"); then
-            # If we published with `legacy` and an external publisher concurrently
-            # published a strictly higher SemVer stable release with an older Git
-            # timestamp, GitHub's date-first `legacy` ordering could move Latest
-            # to this lower release. Detect any newly published higher stable
-            # release (not already published in `releases_before`) and restore it.
+          if created_json=$(gh api --method POST "repos/$GITHUB_REPOSITORY/releases" --input - <<< "$payload" 2>"$create_err"); then
+            release_url=$(jq -r '.html_url' <<< "$created_json")
+            created_at=$(jq -r '.created_at // empty' <<< "$created_json")
+            created_at=${created_at:-$tag_created_at}
+            published_at=$(jq -r '.published_at // empty' <<< "$created_json")
+
+            # Read-only post-publish audit: if `legacy` made this release Latest
+            # and a strictly higher stable release with an older Git timestamp
+            # appeared concurrently (before or at our `published_at`), warn
+            # without mutating that release — GitHub's API does not expose
+            # whether an external publisher intentionally set `make_latest=false`.
             if [ "$make_latest" = legacy ]; then
               if after_latest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq '.tag_name' 2>/dev/null) \
                 && [ "$after_latest" = "$TAG" ]; then
                 releases_after="$RUNNER_TEMP/releases-after.json"
                 if gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
-                  --jq '.[] | select(.draft == false and .prerelease == false) | {id, tag_name}' \
+                  --jq '.[] | select(.draft == false and .prerelease == false) | {id, tag_name, created_at, published_at}' \
                   | jq -s '.' > "$releases_after"; then
-                  concurrent_new_tags=$(jq -r --slurpfile before "$releases_before" \
-                    '($before[0] | map(select(.draft == false and .prerelease == false) | .id)) as $old_ids
-                     | .[] | select((.id as $id | $old_ids | index($id)) == null) | .tag_name' \
-                    "$releases_after")
+                  concurrent_older_tags=$(node -e '
+                    const fs = require("node:fs");
+                    const before = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+                    const after = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
+                    const ourTag = process.argv[3];
+                    const ourCreatedMs = Date.parse(process.argv[4]);
+                    const ourPublishedMs = Date.parse(process.argv[5]);
+                    const oldIds = new Set(
+                      before.filter((r) => !r.draft && !r.prerelease).map((r) => r.id),
+                    );
+                    for (const rel of after) {
+                      if (oldIds.has(rel.id) || rel.tag_name === ourTag) continue;
+                      const pubMs = Date.parse(rel.published_at || "");
+                      if (
+                        Number.isFinite(ourPublishedMs) &&
+                        Number.isFinite(pubMs) &&
+                        pubMs > ourPublishedMs
+                      ) {
+                        continue;
+                      }
+                      const createdMs = Date.parse(rel.created_at || "");
+                      if (
+                        Number.isFinite(ourCreatedMs) &&
+                        Number.isFinite(createdMs) &&
+                        createdMs >= ourCreatedMs
+                      ) {
+                        continue;
+                      }
+                      process.stdout.write(`${rel.tag_name}\n`);
+                    }
+                  ' "$releases_before" "$releases_after" "$TAG" "$created_at" "$published_at")
                   highest_concurrent=""
-                  if [ -n "$concurrent_new_tags" ]; then
-                    highest_concurrent=$(printf '%s\n' "$concurrent_new_tags" | node ci/release.mjs highest-stable)
+                  if [ -n "$concurrent_older_tags" ]; then
+                    highest_concurrent=$(printf '%s\n' "$concurrent_older_tags" | node ci/release.mjs highest-stable)
                   fi
-                  if [ -n "$highest_concurrent" ] && [ "$highest_concurrent" != "$TAG" ]; then
+                  if [ -n "$highest_concurrent" ]; then
                     still_higher=$(node ci/release.mjs is-latest --tag "$highest_concurrent" --current-latest "$TAG")
                     if [ "$still_higher" = true ]; then
-                      restore_id=$(jq -r --arg tag "$highest_concurrent" \
-                        '[.[] | select(.tag_name == $tag) | .id] | first // empty' "$releases_after")
-                      if [ -n "$restore_id" ]; then
-                        if gh api --method PATCH "repos/$GITHUB_REPOSITORY/releases/$restore_id" \
-                          -f make_latest=true >/dev/null 2>&1; then
-                          echo "::notice::Restored concurrent higher stable release $highest_concurrent as Latest."
-                        else
-                          echo "::warning::Failed to restore concurrent higher stable release $highest_concurrent as Latest; check GitHub Releases."
-                        fi
-                      fi
+                      latest_warning="Concurrent higher stable release \`$highest_concurrent\` with an older Git timestamp appeared while publishing \`$TAG\` with \`make_latest=legacy\`. Latest was not automatically changed to avoid overriding an explicit \`make_latest=false\`; verify the intended Latest release in GitHub Releases."
+                      echo "::warning::$latest_warning"
                     fi
                   fi
                 else

@@ -2263,3 +2263,90 @@ test('extractChangelogSection and rewriteRelativeLinks handle deeply nested bloc
   // Ensure the 4-space-indented title was NOT left behind in the body as an indented code block.
   assert.equal(resolved.body.split('"Operations guide"').length - 1, 1);
 });
+
+test('extractChangelogSection, releaseNotesMatchesNexusTag, and rewriteRelativeLinks handle prose-preceded GFM tables and inline comments in ref labels', () => {
+  const commentEnd = ['-', '-', '>'].join('');
+  const root = mkdtempSync(join(tmpdir(), 'nexus-release-table-comment-label-'));
+  mkdirSync(join(root, 'docs'), { recursive: true });
+  writeFileSync(join(root, 'docs', 'operations.md'), '# Operations\n');
+  writeFileSync(join(root, 'README.md'), '# README\n');
+
+  writeFileSync(
+    join(root, 'CHANGELOG.md'),
+    [
+      '## [1.2.3] - 2026-12-05',
+      '',
+      'Install notes:',
+      '| Component | Version | Docs |',
+      '| --- | --- | --- |',
+      `| Ferrum Nexus | \`v1.2.3\` | [Table <!-- note ${commentEnd} link] and \`code | [ops](docs/operations.md) |`,
+      '---',
+      '',
+      `### [Heading <!-- note ${commentEnd} link]`,
+      '',
+      `Restart after upgrading; see [Upgrade <!-- note ${commentEnd} guide].`,
+      '',
+      'Follow [Install <!--',
+      'multiline',
+      `${commentEnd} steps] and <!-- [Hidden][hidden] ${commentEnd} done.`,
+      '',
+      '## [1.2.2] - 2026-11-01',
+      '',
+      `[Upgrade <!-- note ${commentEnd} guide]: docs/operations.md`,
+      '[Install <!--',
+      'multiline',
+      `${commentEnd} steps]: README.md`,
+      `[Heading <!-- note ${commentEnd} link]: docs/operations.md`,
+      `[Table <!-- note ${commentEnd} link]: README.md`,
+      '[hidden]: docs/operations.md',
+    ].join('\n'),
+  );
+
+  const resolved = resolveReleaseNotes({
+    root,
+    tag: 'v1.2.3',
+    repo: 'ferrum-edge/ferrum-nexus',
+    ref: 'abc123',
+  });
+  assert.equal(resolved.source, 'CHANGELOG.md');
+  assert.ok(resolved.body.includes('Restart after upgrading;'));
+  assert.ok(
+    resolved.body.includes(
+      '[ops](https://github.com/ferrum-edge/ferrum-nexus/blob/abc123/docs/operations.md)',
+    ),
+  );
+  assert.ok(
+    resolved.body.includes(
+      `[Upgrade <!-- note ${commentEnd} guide]: https://github.com/ferrum-edge/ferrum-nexus/blob/abc123/docs/operations.md`,
+    ),
+  );
+  assert.ok(
+    resolved.body.includes(
+      `[Install <!--\nmultiline\n${commentEnd} steps]: https://github.com/ferrum-edge/ferrum-nexus/blob/abc123/README.md`,
+    ),
+  );
+  assert.ok(
+    resolved.body.includes(
+      `[Heading <!-- note ${commentEnd} link]: https://github.com/ferrum-edge/ferrum-nexus/blob/abc123/docs/operations.md`,
+    ),
+  );
+  assert.ok(
+    resolved.body.includes(
+      `[Table <!-- note ${commentEnd} link]: https://github.com/ferrum-edge/ferrum-nexus/blob/abc123/README.md`,
+    ),
+  );
+  assert.ok(!resolved.body.includes('[hidden]:'));
+
+  const fallbackNotes = [
+    '# Ferrum Nexus v1.2.2',
+    '',
+    '## Supported combination',
+    '',
+    'Install notes:',
+    '| Component | Version |',
+    '| --- | --- |',
+    '| Ferrum Nexus | `v1.2.3` |',
+  ].join('\n');
+  assert.equal(releaseNotesMatchesNexusTag(fallbackNotes, 'v1.2.3'), true);
+  assert.equal(releaseNotesMatchesNexusTag(fallbackNotes, 'v1.2.2'), false);
+});
