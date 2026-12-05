@@ -359,6 +359,7 @@ test('verifyReleaseTag fails when NEXUS_RELEASE_TAG is missing or duplicated', (
 });
 
 test('extractChangelogSection preserves inline-code labels, paragraph continuations, prose, and CommonMark defs', () => {
+  const commentEnd = ['-', '-', '>'].join('');
   const changelog = [
     '# Changelog',
     '',
@@ -367,7 +368,7 @@ test('extractChangelogSection preserves inline-code labels, paragraph continuati
     '<!--',
     '```',
     'fence opener inside an HTML comment must not swallow the real heading below',
-    '-->',
+    commentEnd,
     '',
     '  ## [1.2.3-rc.1] - 2026-12-01 ##',
     '',
@@ -389,7 +390,7 @@ test('extractChangelogSection preserves inline-code labels, paragraph continuati
     '',
     '<!--',
     '## [8.8.8] - heading inside HTML comment must not truncate',
-    '-->',
+    commentEnd,
     '',
     '```markdown',
     '> ```',
@@ -436,7 +437,7 @@ test('extractChangelogSection preserves inline-code labels, paragraph continuati
     '    <!-- comment opener inside 4-space indented code block must not hide next heading',
     '',
     '## [1.2.2] <!-- old entry',
-    '-->',
+    commentEnd,
     '',
     'Old 1.2.2 body must not bleed into 1.2.3.',
     '',
@@ -490,9 +491,10 @@ test('extractChangelogSection preserves inline-code labels, paragraph continuati
       extracted.indexOf('[shadowed-upgrade]: docs/real-upgrade.md') <
         extracted.indexOf('- [shadowed-upgrade]: docs/wrong-upgrade.md'),
   );
-  assert.match(
-    extracted,
-    /<!-- note --> ## \[1\.2\.2\] - leading inline comment is not an ATX heading/,
+  assert.ok(
+    extracted.includes(
+      `<!-- note ${commentEnd} ## [1.2.2] - leading inline comment is not an ATX heading`,
+    ),
   );
   assert.match(extracted, /Top-level closing note\./);
   assert.doesNotMatch(extracted, /Old 1\.2\.2 body/);
@@ -951,13 +953,16 @@ test('rewriteRelativeLinks skips indented code and escaped brackets, handles tit
     /Before \[doc\]\(https:\/\/github\.com\/ferrum-edge\/ferrum-nexus\/blob\/abc123\/README\.md\) <!-- start/,
   );
   assert.match(rewritten, /\n\[hidden\]\(README\.md\)\n/);
-  assert.match(
-    rewritten,
-    /end --> and \[ops\]\(https:\/\/github\.com\/ferrum-edge\/ferrum-nexus\/blob\/abc123\/docs\/operations\.md\) <!-- next/,
+  const htmlCommentEnd = ['-', '-', '>'].join('');
+  assert.ok(
+    rewritten.includes(
+      `end ${htmlCommentEnd} and [ops](https://github.com/ferrum-edge/ferrum-nexus/blob/abc123/docs/operations.md) <!-- next`,
+    ),
   );
-  assert.match(
-    rewritten,
-    /\[still-hidden\]\(README\.md\) --> and \[after\]\(https:\/\/github\.com\/ferrum-edge\/ferrum-nexus\/blob\/abc123\/SECURITY\.md\)/,
+  assert.ok(
+    rewritten.includes(
+      `[still-hidden](README.md) ${htmlCommentEnd} and [after](https://github.com/ferrum-edge/ferrum-nexus/blob/abc123/SECURITY.md)`,
+    ),
   );
   assert.match(
     rewritten,
@@ -1633,4 +1638,38 @@ test('extractChangelogSection and rewriteRelativeLinks handle single-dash Setext
 
   // Single-dash Setext heading also matches when extracting 1.2.2 directly.
   assert.equal(extractChangelogSection(changelog, '1.2.2'), 'Notes for v1.2.2.');
+});
+
+test('extractChangelogSection preserves reference definitions for links wrapped across blockquote lines', () => {
+  const changelog = [
+    '## [1.2.3] - 2026-12-05',
+    '',
+    '> See [upgrade',
+    '> guide] and [lazy',
+    'link].',
+    '',
+    '> > Nested [deep',
+    '> > ref].',
+    '',
+    '- > Quoted list [list',
+    '  > quote].',
+    '',
+    '## [1.2.2] - 2026-11-01',
+    '',
+    '- Previous release.',
+    '',
+    '[upgrade guide]: docs/operations.md',
+    '[lazy link]: docs/getting-started.md',
+    '[deep ref]: README.md',
+    '[list quote]: SECURITY.md',
+    '[unused]: docs/unused.md',
+  ].join('\n');
+
+  const extracted = extractChangelogSection(changelog, '1.2.3');
+  assert.ok(extracted);
+  assert.match(extracted, /\[upgrade guide\]: docs\/operations\.md/);
+  assert.match(extracted, /\[lazy link\]: docs\/getting-started\.md/);
+  assert.match(extracted, /\[deep ref\]: README\.md/);
+  assert.match(extracted, /\[list quote\]: SECURITY\.md/);
+  assert.doesNotMatch(extracted, /\[unused\]/);
 });

@@ -865,6 +865,13 @@ function isStandaloneCompleteHtmlTag(line) {
   return false;
 }
 
+const TYPE1_HTML_END_PATTERNS = {
+  pre: /<\/pre>/i,
+  script: /<\/script>/i,
+  style: /<\/style>/i,
+  textarea: /<\/textarea>/i,
+};
+
 /**
  * Match CommonMark §4.6 HTML block start conditions for types 1, 3, 4, 5, 6,
  * and (when `allowType7` is true, i.e. not interrupting a paragraph) type 7
@@ -874,7 +881,7 @@ function isStandaloneCompleteHtmlTag(line) {
 function matchHtmlBlockStart(line, { allowType7 = false } = {}) {
   const type1 = /^ {0,3}<(pre|script|style|textarea)(?:[ \t>]|$)/i.exec(line);
   if (type1) {
-    return { endPattern: new RegExp(`<\\/${type1[1]}>`, 'i') };
+    return { endPattern: TYPE1_HTML_END_PATTERNS[type1[1].toLowerCase()] };
   }
   if (/^ {0,3}<\?/.test(line)) {
     return { endPattern: /\?>/ };
@@ -1833,78 +1840,99 @@ function collectReferencedLabelsInChunk(text, referenced, usage = null, footnote
   }
 }
 
+function stripReferenceUsageLinePrefix(text, info) {
+  let out = text;
+  if (info.blockquoteDepth > 0) {
+    let remainingBq = info.blockquoteDepth;
+    const topBq = stripBlockquoteMarkers(out, remainingBq);
+    out = topBq.rest;
+    remainingBq -= topBq.depth;
+    if (remainingBq > 0) {
+      if (info.matchedListMarker) {
+        out = out.replace(/^(?:[ \t]*(?:[-+*]|\d{1,9}[.)])[ \t]+)+/, '');
+      } else if (info.containerBaseIndent > 0) {
+        out = stripLeadingColumns(out, info.containerBaseIndent);
+      }
+      const innerBq = stripBlockquoteMarkers(out, remainingBq);
+      out = innerBq.rest;
+    }
+  }
+  if (info.isFootnoteDefStart) {
+    out = out.replace(/^[ \t]*\[\^[^\s[\]]+\]:/, '');
+  }
+  return out;
+}
+
 function collectReferenceUsage(lines) {
   const chunks = [];
   let current = [];
+  let currentBqDepth = 0;
   const state = createMarkdownState();
   let canStartDef = true;
+
+  function flushCurrent() {
+    if (current.length > 0) {
+      chunks.push(current.join('\n'));
+      current = [];
+    }
+    currentBqDepth = 0;
+  }
 
   for (let i = 0; i < lines.length; i += 1) {
     const info = classifyMarkdownLine(lines, i, state);
     if (info.kind === 'fence' || info.kind === 'indented-code' || info.kind === 'html-block') {
-      if (current.length > 0) {
-        chunks.push(current.join('\n'));
-        current = [];
-      }
+      flushCurrent();
       canStartDef = true;
       continue;
     }
     if (info.kind === 'comment') {
-      if (info.startedInsideComment && current.length > 0) {
-        chunks.push(current.join('\n'));
-        current = [];
+      if (info.startedInsideComment) {
+        flushCurrent();
       }
       if (info.visibleText.trim() !== '') {
-        current.push(info.visibleText);
+        if (current.length > 0 && info.blockquoteDepth > currentBqDepth) {
+          flushCurrent();
+        }
+        if (current.length === 0) currentBqDepth = info.blockquoteDepth;
+        current.push(stripReferenceUsageLinePrefix(info.visibleText, info));
       }
-      if (state.comment.inComment && current.length > 0) {
-        chunks.push(current.join('\n'));
-        current = [];
+      if (state.comment.inComment) {
+        flushCurrent();
       }
       canStartDef = true;
       continue;
     }
     const def = parseReferenceDefinition(lines, i, canStartDef, info);
     if (def) {
-      if (current.length > 0) {
-        chunks.push(current.join('\n'));
-        current = [];
-      }
+      flushCurrent();
       i = def.endIndex;
       canStartDef = true;
       state.canStartBlock = true;
       continue;
     }
     if (info.isBlank) {
-      if (current.length > 0) {
-        chunks.push(current.join('\n'));
-        current = [];
-      }
+      flushCurrent();
       canStartDef = true;
       continue;
     }
     if (info.isBlockBoundary) {
-      if (current.length > 0) {
-        chunks.push(current.join('\n'));
-        current = [];
-      }
-      chunks.push(info.visibleText);
+      flushCurrent();
+      chunks.push(stripReferenceUsageLinePrefix(info.visibleText, info));
       canStartDef = true;
       continue;
     }
-    if ((info.matchedListMarker || info.isFootnoteDefStart) && current.length > 0) {
-      chunks.push(current.join('\n'));
-      current = [];
+    if (
+      info.matchedListMarker ||
+      info.isFootnoteDefStart ||
+      (current.length > 0 && info.blockquoteDepth > currentBqDepth)
+    ) {
+      flushCurrent();
     }
-    const lineText = info.isFootnoteDefStart
-      ? info.visibleText.replace(/^([ \t>]*)\[\^[^\s[\]]+\]:/, '$1')
-      : info.visibleText;
-    current.push(lineText);
+    if (current.length === 0) currentBqDepth = info.blockquoteDepth;
+    current.push(stripReferenceUsageLinePrefix(info.visibleText, info));
     canStartDef = state.canStartBlock;
   }
-  if (current.length > 0) {
-    chunks.push(current.join('\n'));
-  }
+  flushCurrent();
 
   const referenced = new Set();
   const footnotes = new Set();
