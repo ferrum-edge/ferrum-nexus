@@ -4303,6 +4303,86 @@ test('resolveReleaseNotes and CLI bound oversized release notes to GitHub 125,00
   assert.ok(boundedEmoji.body.length <= 241);
   // Ensure no lone UTF-16 high/low surrogate was produced by slicing.
   assert.equal(boundedEmoji.body.isWellFormed(), true);
+
+  // 4. Oversized section starting with a fenced code block inside a list item must NOT emit
+  // a column-0 closing fence (which would open a new top-level code block hiding the link).
+  const listFenced = [
+    '- ```text',
+    ...Array.from({ length: 40 }, () => `  ${'a'.repeat(20)}`),
+    '  ```',
+  ].join('\n');
+  const boundedListFence = boundReleaseNotesBody(listFenced, {
+    source: 'CHANGELOG.md',
+    repo: 'ferrum-edge/ferrum-nexus',
+    ref: 'abc123',
+    maxChars: 340,
+  });
+  assert.equal(boundedListFence.truncated, true);
+  assert.ok(boundedListFence.body.length <= 340);
+  assert.ok(!boundedListFence.body.includes('\n```\n\n---'));
+  assert.ok(
+    boundedListFence.body.includes(
+      "\n\n---\n\n_Release notes truncated to fit GitHub's 125,000-character limit. See the full notes in [CHANGELOG.md](https://github.com/ferrum-edge/ferrum-nexus/blob/abc123/CHANGELOG.md)._",
+    ),
+  );
+
+  // 5. Oversized `<details>` block closes `</details>` before the truncation notice (or cuts before `<details>`).
+  const detailsOnly = [
+    '<details>',
+    '<summary>Full migration log</summary>',
+    '',
+    ...Array.from({ length: 40 }, () => `- Entry ${'z'.repeat(20)}`),
+    '</details>',
+  ].join('\n');
+  const boundedDetails = boundReleaseNotesBody(detailsOnly, {
+    source: 'CHANGELOG.md',
+    repo: 'ferrum-edge/ferrum-nexus',
+    ref: 'abc123',
+    maxChars: 360,
+  });
+  assert.equal(boundedDetails.truncated, true);
+  assert.ok(boundedDetails.body.length <= 360);
+  assert.ok(boundedDetails.body.includes('\n</details>\n\n---'));
+
+  // 6. Truncating a section with appended link/footnote definitions preserves definitions
+  // still referenced by the retained prefix while staying strictly within maxChars.
+  writeFileSync(join(root, 'docs', 'getting-started.md'), '# Getting Started\n');
+  writeFileSync(
+    join(root, 'CHANGELOG.md'),
+    [
+      '[guide]: docs/operations.md',
+      '[manual]: docs/getting-started.md',
+      '',
+      '[^upgrade]: Back up first and read [manual].',
+      '',
+      '## [2.0.0]',
+      '',
+      '- See [the migration guide][guide] and note [^upgrade].',
+      ...Array.from({ length: 40 }, (_, idx) => `- Change item ${idx}: ${'q'.repeat(30)}`),
+    ].join('\n'),
+  );
+  const boundedRefs = resolveReleaseNotes({
+    root,
+    tag: 'v2.0.0',
+    repo: 'ferrum-edge/ferrum-nexus',
+    ref: 'abc123',
+    maxBodyChars: 650,
+  });
+  assert.equal(boundedRefs.source, 'CHANGELOG.md');
+  assert.equal(boundedRefs.truncated, true);
+  assert.ok(boundedRefs.body.length <= 650);
+  assert.ok(boundedRefs.body.includes('See [the migration guide][guide] and note [^upgrade].'));
+  assert.ok(
+    boundedRefs.body.includes(
+      '[guide]: https://github.com/ferrum-edge/ferrum-nexus/blob/abc123/docs/operations.md',
+    ),
+  );
+  assert.ok(boundedRefs.body.includes('[^upgrade]: Back up first and read [manual].'));
+  assert.ok(
+    boundedRefs.body.includes(
+      '[manual]: https://github.com/ferrum-edge/ferrum-nexus/blob/abc123/docs/getting-started.md',
+    ),
+  );
 });
 
 test('extractChangelogSection preserves lazy continuation lines and their links in container-nested footnotes', (t) => {

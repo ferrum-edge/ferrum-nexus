@@ -5975,9 +5975,97 @@ function sliceSurrogateSafe(str, maxLen) {
   return str.slice(0, end);
 }
 
+function collectDefinitionsInMarkdown(lines) {
+  const defs = new Map();
+  const footnotes = new Map();
+  const state = createMarkdownState();
+  let canStartDef = true;
+  for (let i = 0; i < lines.length; i += 1) {
+    const info = classifyMarkdownLine(lines, i, state);
+    const canCheckCommentDef =
+      info.kind === 'comment' && info.isInlineComment && !info.startedInsideComment && canStartDef;
+    if (info.kind !== 'prose' && !canCheckCommentDef) {
+      canStartDef = info.kind === 'comment' && info.isInlineComment ? false : true;
+      continue;
+    }
+    if (info.kind === 'prose' && info.isFootnoteDefStart) {
+      const isTopLevel =
+        info.blockquoteDepth === 0 && info.containerBaseIndent === 0 && !info.matchedListMarker;
+      const fn = parseFootnoteDefinition(
+        lines,
+        i,
+        isTopLevel
+          ? {}
+          : {
+              blockquoteDepth: info.blockquoteDepth,
+              containerBaseIndent: Math.max(0, info.listContentIndent - 4),
+              nestedBqPreIndent: info.nestedBqPreIndent,
+              lineContent: info.lineContent,
+              listFrames: info.footnoteListFrames,
+              outerListFrames: info.footnoteOuterListFrames,
+            },
+      );
+      if (fn) {
+        if (!footnotes.has(fn.key)) {
+          footnotes.set(fn.key, fn);
+        }
+        const fnSubState = createMarkdownState();
+        let fnCanStartDef = true;
+        for (let k = 0; k < fn.bodyLines.length; k += 1) {
+          const subInfo = classifyMarkdownLine(fn.bodyLines, k, fnSubState);
+          if (subInfo.kind !== 'prose') {
+            fnCanStartDef = true;
+            continue;
+          }
+          const subDef = parseReferenceDefinition(fn.bodyLines, k, fnCanStartDef, subInfo);
+          if (subDef) {
+            if (subDef.key && !defs.has(subDef.key)) {
+              defs.set(subDef.key, subDef.lines.join('\n'));
+            }
+            k = subDef.endIndex;
+            fnCanStartDef = true;
+            fnSubState.canStartBlock = true;
+            continue;
+          }
+          fnCanStartDef = fnSubState.canStartBlock;
+        }
+        if (isTopLevel) {
+          i = fn.endIndex;
+          state.listStack.length = 0;
+          state.listDelims.length = 0;
+          state.inIndentedCode = false;
+          state.canStartBlock = true;
+          state.comment.codeSpanTicks = 0;
+          canStartDef = true;
+          continue;
+        }
+      }
+    }
+    const def = parseReferenceDefinition(lines, i, canStartDef, info);
+    if (def) {
+      if (def.key && !defs.has(def.key)) {
+        defs.set(def.key, def.lines.join('\n'));
+      }
+      state.comment.inComment = false;
+      state.comment.codeSpanTicks = 0;
+      state.comment.containerIndent = 0;
+      state.comment.blockquoteDepth = 0;
+      state.comment.preBqIndent = 0;
+      state.comment.isType2Block = false;
+      i = def.endIndex;
+      canStartDef = true;
+      state.canStartBlock = true;
+      continue;
+    }
+    canStartDef = state.canStartBlock;
+  }
+  return { defs, footnotes };
+}
+
 /**
  * Bound a release notes body to GitHub's 125,000-character Releases API cap,
- * cutting on a clean Markdown block boundary whenever possible and appending
+ * cutting on a clean Markdown block boundary whenever possible, preserving any
+ * link/footnote definitions referenced by the retained prefix, and appending
  * a link to the full source file at the tagged commit.
  */
 export function boundReleaseNotesBody(
@@ -6010,57 +6098,151 @@ export function boundReleaseNotesBody(
 
   const budget = maxChars - notice.length;
   const lines = body.split('\n');
-  const state = createMarkdownState();
   const commentEnd = ['-', '-', '>'].join('');
-  const keptLines = [];
-  let keptLen = 0;
-  let lastCleanCount = 0;
-  let lastClosingSuffix = '';
+  const allBodyDefs = collectDefinitionsInMarkdown(lines);
 
-  for (let i = 0; i < lines.length; i += 1) {
-    const line = lines[i];
-    const nextLen = keptLen + (keptLines.length > 0 ? 1 : 0) + line.length;
-    if (nextLen > budget) break;
-    classifyMarkdownLine(lines, i, state);
-    let closingSuffix = '';
-    if (state.fence.inFence && state.fence.blockquoteDepth === 0) {
-      closingSuffix = `\n${state.fence.char.repeat(state.fence.len)}`;
-    } else if (state.comment.inComment && state.comment.blockquoteDepth === 0) {
-      closingSuffix = `\n${commentEnd}`;
-    } else if (
-      state.htmlBlock &&
-      state.htmlBlock.endClose &&
-      state.htmlBlock.blockquoteDepth === 0
-    ) {
-      closingSuffix = `\n${state.htmlBlock.endClose}`;
-    }
-    if (nextLen + closingSuffix.length > budget) break;
-    keptLines.push(line);
-    keptLen = nextLen;
-    lastClosingSuffix = closingSuffix;
-    if (!state.fence.inFence && !state.comment.inComment && !state.htmlBlock) {
-      lastCleanCount = keptLines.length;
-    }
-  }
+  function buildCandidatePrefix(prefixBudget) {
+    if (prefixBudget <= 0) return '';
+    const state = createMarkdownState();
+    let detailsDepth = 0;
+    const keptLines = [];
+    let keptLen = 0;
+    let lastCleanCount = 0;
+    let lastClosingSuffix = '';
 
-  let prefix;
-  if (lastCleanCount > 0) {
-    prefix = keptLines.slice(0, lastCleanCount).join('\n').trimEnd();
-  } else if (keptLines.length > 0) {
-    prefix = `${keptLines.join('\n').trimEnd()}${lastClosingSuffix}`;
-  } else {
-    let rawSlice = sliceSurrogateSafe(lines[0], Math.max(0, budget - 1)).trimEnd();
+    for (let i = 0; i < lines.length; i += 1) {
+      const line = lines[i];
+      const nextLen = keptLen + (keptLines.length > 0 ? 1 : 0) + line.length;
+      if (nextLen > prefixBudget) break;
+      const info = classifyMarkdownLine(lines, i, state);
+      if (info.kind === 'html-block' && !info.isPreHtmlBlock) {
+        detailsDepth = updateDetailsDepth(line, detailsDepth, { isHtmlBlock: true });
+      } else if (
+        info.kind === 'prose' ||
+        (info.kind === 'comment' && info.isInlineComment && !info.startedInsideComment)
+      ) {
+        detailsDepth = updateDetailsDepth(info.visibleText, detailsDepth, { isHtmlBlock: false });
+      }
+
+      const closeParts = [];
+      // Only close a top-level fenced block explicitly: a fence inside a list
+      // item or blockquote closes automatically when `\n\n---` exits the
+      // container, whereas emitting a column-0 fence would open a new block.
+      if (
+        state.fence.inFence &&
+        state.fence.blockquoteDepth === 0 &&
+        state.fence.containerIndent === 0
+      ) {
+        closeParts.push(state.fence.char.repeat(state.fence.len));
+      } else if (state.comment.inComment) {
+        closeParts.push(commentEnd);
+      } else if (state.htmlBlock && state.htmlBlock.endClose) {
+        closeParts.push(state.htmlBlock.endClose);
+      }
+      for (let d = 0; d < detailsDepth; d += 1) {
+        closeParts.push('</details>');
+      }
+      const closingSuffix = closeParts.length > 0 ? `\n${closeParts.join('\n')}` : '';
+
+      if (nextLen + closingSuffix.length > prefixBudget) break;
+      keptLines.push(line);
+      keptLen = nextLen;
+      lastClosingSuffix = closingSuffix;
+      if (
+        !state.fence.inFence &&
+        !state.comment.inComment &&
+        !state.htmlBlock &&
+        detailsDepth === 0
+      ) {
+        lastCleanCount = keptLines.length;
+      }
+    }
+
+    if (lastCleanCount > 0) {
+      return keptLines.slice(0, lastCleanCount).join('\n').trimEnd();
+    }
+    if (keptLines.length > 0) {
+      return `${keptLines.join('\n').trimEnd()}${lastClosingSuffix}`;
+    }
+
+    let rawSlice = sliceSurrogateSafe(lines[0], Math.max(0, prefixBudget - 1)).trimEnd();
+    const closeParts = [];
     if (rawSlice.includes('<!--') && !rawSlice.includes(commentEnd)) {
-      const commentBudget = Math.max(0, budget - commentEnd.length - 1);
-      rawSlice = `${sliceSurrogateSafe(lines[0], commentBudget).trimEnd()}${commentEnd}`;
+      closeParts.push(commentEnd);
     }
-    prefix = budget >= 1 ? `${rawSlice}…` : '';
+    const sliceDetailsDepth = updateDetailsDepth(rawSlice, 0, { isHtmlBlock: false });
+    for (let d = 0; d < sliceDetailsDepth; d += 1) {
+      closeParts.push('</details>');
+    }
+    if (closeParts.length > 0) {
+      const extraClose = `\n${closeParts.join('\n')}`;
+      const adjustedBudget = Math.max(0, prefixBudget - extraClose.length - 1);
+      rawSlice = sliceSurrogateSafe(lines[0], adjustedBudget).trimEnd();
+      return adjustedBudget > 0 ? `${rawSlice}…${extraClose}` : '';
+    }
+    return prefixBudget >= 1 ? `${rawSlice}…` : '';
   }
 
-  if (prefix === '') {
+  function buildPreservedDefinitionsSuffix(prefix) {
+    if (prefix === '' || (allBodyDefs.defs.size === 0 && allBodyDefs.footnotes.size === 0)) {
+      return '';
+    }
+    const prefixLines = prefix.split('\n');
+    const usage = collectReferenceUsage(prefixLines);
+    const prefixDefs = collectDefinitionsInMarkdown(prefixLines);
+
+    const neededLabels = new Set(usage.referenced);
+    const preservedFootnotes = [];
+    const seenFootnotes = new Set(prefixDefs.footnotes.keys());
+    const fnQueue = [...usage.footnotes];
+    while (fnQueue.length > 0) {
+      const fnKey = fnQueue.shift();
+      if (seenFootnotes.has(fnKey)) continue;
+      const fn = allBodyDefs.footnotes.get(fnKey);
+      if (!fn) continue;
+      seenFootnotes.add(fnKey);
+      preservedFootnotes.push(fn.lines.join('\n'));
+      const fnUsage = collectReferenceUsage(fn.bodyLines);
+      for (const lbl of fnUsage.referenced) neededLabels.add(lbl);
+      for (const nestedFn of fnUsage.footnotes) {
+        if (!seenFootnotes.has(nestedFn)) fnQueue.push(nestedFn);
+      }
+    }
+
+    const preservedDefs = [];
+    for (const lbl of neededLabels) {
+      if (prefixDefs.defs.has(lbl)) continue;
+      const defBlock = allBodyDefs.defs.get(lbl);
+      if (defBlock) preservedDefs.push(defBlock);
+    }
+
+    const extraBlocks = [...preservedFootnotes, ...preservedDefs];
+    return extraBlocks.length > 0 ? `\n\n${extraBlocks.join('\n\n')}` : '';
+  }
+
+  let prefixBudget = budget;
+  let bestPrefix = '';
+  let bestPreserved = '';
+  for (let attempt = 0; attempt < 16 && prefixBudget > 0; attempt += 1) {
+    const candidate = buildCandidatePrefix(prefixBudget);
+    const preserved = buildPreservedDefinitionsSuffix(candidate);
+    if (candidate.length + preserved.length <= budget) {
+      bestPrefix = candidate;
+      bestPreserved = preserved;
+      break;
+    }
+    const nextBudget = budget - preserved.length;
+    if (nextBudget <= 0 || nextBudget >= prefixBudget) {
+      prefixBudget = Math.max(0, Math.min(prefixBudget - 1, candidate.length - 1));
+      continue;
+    }
+    prefixBudget = nextBudget;
+  }
+
+  if (bestPrefix === '') {
     return { body: sliceSurrogateSafe(notice.trimStart(), maxChars), truncated: true };
   }
-  return { body: `${prefix}${notice}`, truncated: true };
+  return { body: `${bestPrefix}${notice}${bestPreserved}`, truncated: true };
 }
 
 /**
