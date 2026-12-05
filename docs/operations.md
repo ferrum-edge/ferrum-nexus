@@ -3742,14 +3742,16 @@ managed with [GitForgeOps](https://github.com/ferrum-edge/ferrum-edge-git-forge-
 has that tool's resources in the same `FERRUM_NAMESPACE`. GitForgeOps decides
 what it may delete per environment with `ownership.mode`:
 
-- **`shared`** deletes only rows its own repository applied. The proxies,
-  plugins and consumers Nexus creates are reported as unmanaged and left
-  alone. **Use `shared` for the namespace Nexus provisions into.**
+- **`shared`** deletes only rows its own repository applied or adopted (its
+  ledger records them). The proxies, plugins and consumers Nexus creates are
+  reported as unmanaged and left alone unless that ledger records them, for
+  example after an earlier exclusive apply adopted one; step 2 below covers
+  that. **Use `shared` for the namespace Nexus provisions into.**
 - **`exclusive`** prunes every row in its `ownership.namespaces` that its
   repository does not declare, except rows an API spec import owns, which it
   deletes only with `--confirm-api-spec-deletion`. That includes the proxy and
-  auth plugin of every API Nexus published and the consumer of every account
-  and application.
+  auth plugin of every API Nexus published and the consumer Nexus created for
+  each account and application (at its first approval or credential issue).
   The `provisioned-by: ferrum-nexus` label ([attribution](#gateway-resource-attribution))
   does not exempt them, and GitForgeOps's large-prune guard (25% of the
   namespace by default) does not stop a few Nexus rows next to a larger
