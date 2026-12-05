@@ -3757,29 +3757,37 @@ what it may delete per environment with `ownership.mode`:
   namespace by default) does not stop a few Nexus rows next to a larger
   repository.
 
-What an exclusive apply that prunes Nexus rows breaks depends on how each API
-was published:
+What an exclusive apply does to the Nexus rows depends on the apply and on how
+each API was published. With the default `incremental` apply:
 
 - A `docs_only` API (the default) loses its proxy, and Edge deletes the
   proxy's plugin configs with it, so the API answers `404` at once.
 - A `routes` API ([enforcement level](guides/provider-guide.md#enforcement-level))
-  has a proxy that Edge's spec importer owns, which GitForgeOps keeps unless
-  the apply ran with `--confirm-api-spec-deletion`. The authentication,
-  access-control, rate-limit, CORS and palette configs Nexus attached to that
-  proxy afterwards are ordinary rows, and the apply deletes them. Edge detaches
-  them from the proxy, so **the API keeps serving without authentication or
-  access control**: any caller reaches the backend. Reconciliation checks only
-  that the proxy exists, so it reports nothing for this API, and **Restore
-  gateway deployment** refuses the proxy because it no longer matches the
-  deployment.
+  has a proxy that Edge's spec importer owns. GitForgeOps keeps it unless the
+  apply ran with `--confirm-api-spec-deletion` (then the API answers `404` as
+  above). The authentication, access-control, rate-limit, CORS and palette
+  configs (an IP restriction, for example) Nexus attached to it afterwards are
+  ordinary rows, and the apply deletes them. Edge detaches them from the
+  proxy, so **the API keeps serving without them**: any caller reaches the
+  backend. Reconciliation checks only that the proxy exists, so it reports
+  nothing for this API, and **Restore gateway deployment** refuses the proxy
+  because it no longer matches the deployment.
+- Every account, application and provider test consumer is deleted, so
+  issuing credentials or approving access for an affected account fails with
+  `502 EDGE_ERROR`.
 
-Account consumers are deleted too, so issuing credentials or approving access
-for an affected account fails with `502 EDGE_ERROR`. The portal keeps showing
-every affected API as published. A reconciliation pass ([The signal](#the-signal))
-reports deleted proxies and consumers as orphaned on the health endpoints and
-in the log, but a provider's API page shows **Gateway deployment missing** only
-after an admin's repair has flagged the API (`gateway_state: repair_required`).
-Every later exclusive apply deletes again whatever you restore.
+An apply that stops partway deletes only some of these, so an API can lose
+one config and keep the others. With `full_replace`, Edge refuses the whole
+replacement while the namespace holds a `routes` API (the kept proxy still
+references the configs the replacement drops), so that apply fails and
+deletes nothing; without one, it deletes the same rows as above.
+
+The portal keeps showing every affected API as published. A reconciliation
+pass ([The signal](#the-signal)) reports deleted proxies and consumers as
+orphaned on the health endpoints and in the log, but a provider's API page
+shows **Gateway deployment missing** only after an admin's repair has flagged
+the API (`gateway_state: repair_required`). Every later exclusive apply
+deletes again whatever you restore.
 
 To run both safely:
 
@@ -3825,93 +3833,125 @@ To run both safely:
    (GitForgeOps 1.0.1 does not), but a missing or withheld label proves
    nothing. So look up the kind and id of every `DELETE` in the Nexus
    namespace in the portal's own inventory, which holds the ids Nexus
-   created whether or not the gateway kept their labels:
+   created whether or not the gateway kept their labels. On MongoDB the
+   collections and fields have the same names as these tables and columns:
 
    ```sql
    -- Proxies (one per published API).
-   SELECT id, slug, ferrum_proxy_id FROM apis WHERE ferrum_proxy_id IS NOT NULL;
-   -- Consumers (accounts and applications, and ones still being registered).
-   SELECT ferrum_consumer_id FROM consumers;
-   SELECT ferrum_consumer_id FROM gateway_identities;
+   SELECT id, slug, ferrum_proxy_id FROM apis
+     WHERE namespace = '<namespace>' AND ferrum_proxy_id IS NOT NULL;
+   -- Consumers: accounts, applications and provider test consumers. A
+   -- consumer is also the portal's when its live username is one of these
+   -- ferrum_username values (a first consumer's id need not be recorded).
+   SELECT ferrum_consumer_id, ferrum_username FROM consumers
+     WHERE namespace = '<namespace>';
+   SELECT ferrum_consumer_id, ferrum_username FROM gateway_identities
+     WHERE namespace = '<namespace>';
    -- Plugin configs: first-class, palette, and each agent API's tool budget,
    -- whose id is <ferrum_proxy_id>-nexus-tool-budget.
-   SELECT api_id, role, ferrum_plugin_config_id FROM api_gateway_plugins
-     WHERE ferrum_plugin_config_id IS NOT NULL;
-   SELECT api_id, plugin_name, ferrum_plugin_config_id FROM api_plugins
-     WHERE ferrum_plugin_config_id IS NOT NULL;
+   SELECT p.api_id, p.role, p.ferrum_plugin_config_id
+     FROM api_gateway_plugins AS p JOIN apis AS a ON a.id = p.api_id
+     WHERE a.namespace = '<namespace>' AND p.ferrum_plugin_config_id IS NOT NULL;
+   SELECT p.api_id, p.plugin_name, p.ferrum_plugin_config_id
+     FROM api_plugins AS p JOIN apis AS a ON a.id = p.api_id
+     WHERE a.namespace = '<namespace>' AND p.ferrum_plugin_config_id IS NOT NULL;
    ```
 
-   Any config attached to one of those proxies, and the namespace-global
-   `prometheus_metrics` config Nexus creates at startup, belong to the portal
-   too. Do not switch if a `DELETE` matches the inventory, or if you cannot
-   show that a deleted row belongs to the GitForgeOps repository. The plan
-   shows only GitForgeOps's default handling of spec-owned rows: it cannot
-   preview what an apply with `--confirm-api-spec-deletion` deletes on top,
-   which includes every `routes` API's proxy. Never run such an apply against
-   the Nexus namespace.
+   Treat every other config attached to one of those proxies as part of
+   that API too: an operator may have added it as policy on a Nexus route.
+   The namespace-global `prometheus_metrics` config is the portal's when a
+   `gateway.metrics_enable` audit row records its creation (Nexus leaves an
+   operator's existing one alone). Do not switch if a `DELETE` matches any of
+   these, or if you cannot show that a deleted row belongs to the
+   GitForgeOps repository. The plan shows only GitForgeOps's default handling
+   of spec-owned rows: it cannot preview what an apply with
+   `--confirm-api-spec-deletion` deletes on top, which includes every
+   `routes` API's proxy. Never run such an apply against the Nexus namespace.
 
 If an exclusive apply already deleted Nexus rows:
 
-1. **Stop the deletions first.** Switch that GitForgeOps environment to
-   `shared` with `incremental` apply (or stop its applies) as step 2 above
-   describes, older applies drained and the ledger, declaration and plan
-   checks done, and merge the change before repairing. Otherwise the next
-   apply deletes the repaired rows, and the credentials clients reissue,
-   again. Confirm that the first apply after the merge ran with the shared
-   configuration.
-2. **Close every `routes` API that lost its policy.** For each API in the
-   Nexus namespace that has a proxy, read each config id the inventory in
-   step 3 above records for it
-   (`GET /plugins/config/<id>` with the namespace header; a `404` means it was
-   deleted). An API that lost its authentication or access-control config is
-   serving without it. Delete its proxy at once: find the spec that owns it
-   with `GET /api-specs?proxy_id=<ferrum_proxy_id>`, then
-   `DELETE /api-specs/<spec id>`, which deletes the spec, the proxy and its
-   remaining plugin configs. The API then answers `404`, and the repair below
-   flags it for a rebuild. Do this before anything else reopens, including
-   while you prepare a backup restore.
-3. **With the matching backup pair**, an Edge backup taken before the prune
+1. **Block the traffic first.** Block requests to the Nexus namespace's APIs
+   at once, at the ingress or load balancer in front of Edge (or Edge's proxy
+   listener, if nothing else uses it). A surviving proxy may be serving
+   without its policy, and the next steps take time. Keep each API blocked
+   until step 7 has verified it.
+2. **Stop the deletions.** Switch that GitForgeOps environment to `shared`
+   with `incremental` apply (or stop its applies) as step 2 above describes,
+   older applies drained and the ledger, declaration and plan checks done,
+   and merge the change before repairing. Otherwise the next apply deletes
+   the repaired rows, and the credentials clients reissue, again. Confirm
+   that the first apply after the merge ran with the shared configuration.
+3. **Take down proxies whose policy is incomplete.** For each API in the
+   Nexus namespace that still has a proxy, read the proxy and each config id
+   the inventory records for it (`GET /proxies/<id>` and
+   `GET /plugins/config/<id>` with the namespace header). Every recorded
+   config must exist, be `enabled` and be listed in the proxy's `plugins`.
+   If one is missing, disabled or detached, or you cannot tell, rebuild the
+   API: first record every config on that proxy that the inventory does not
+   list (an operator's own) and every `proxy_group` config in the namespace
+   that no other proxy references, since the deletion below removes those
+   too. Then find the spec that owns the proxy with
+   `GET /api-specs?proxy_id=<ferrum_proxy_id>` and `DELETE /api-specs/<spec id>`
+   (a `docs_only` proxy: `DELETE /proxies/<id>`). The repair in step 5 flags
+   the API for a rebuild; after the rebuild, re-add the recorded operator
+   configs. If Edge refuses the deletion, keep the API blocked and resolve
+   that first.
+4. **With the matching backup pair**, an Edge backup taken before the prune
    and the Nexus backup taken with it ([§5](#5-backup-and-restore)), restoring
    both keeps client credentials working, which no repair can. Without the
-   matching Nexus backup, use step 4. A restore is a point-in-time rollback,
+   matching Nexus backup, use step 5. A restore is a point-in-time rollback,
    and its scope depends on the method: Edge's `POST /restore?confirm=true`
    replaces the whole namespace (every row any tool, GitForgeOps included,
    holds there), while restoring Edge's database with its own tooling rolls
    back every namespace in that database. Across that scope, rows added since
    the backup disappear, and grants, accounts, keys and credentials revoked or
    rotated since come back. Stopping Nexus does not stop Edge from serving, so
-   **take Edge's traffic for the whole restore scope out of service first**
-   (at the load balancer or firewall in front of its proxy listeners). Then
-   restore the pair with its preserved secrets as [Restoring](#restoring)
-   describes, and keep both the portal and the data plane closed until you
-   have reconciled every change made since the snapshot across the restored
-   scope: re-run the GitForgeOps apply and any other tool's deployment, and
-   reapply every later account, grant and credential revocation and rotation
+   **extend the block of step 1 to Edge's traffic for the whole restore
+   scope** before restoring. Then restore the pair with its preserved secrets
+   as [Restoring](#restoring) describes, and keep both the portal and the
+   data plane closed until you have reconciled every change made since the
+   snapshot across the restored scope: re-run the GitForgeOps apply and any
+   other tool's deployment, and reapply every later account, grant and
+   credential revocation and rotation
    ([Recovery and rollback limits](#recovery-and-rollback-limits)). The
    restore also brings back rows retired since the snapshot, such as routes
    and consumers any tool deleted; GitForgeOps no longer tracks the ones it
    deleted and leaves them live as unmanaged. Compare the restored inventory,
    unmanaged rows included, with what should exist, and delete retired rows
-   again before reopening.
-4. **Otherwise repair.** An admin acts first: `POST /api/admin/gateway/reconcile`,
-   then `POST /api/admin/gateway/repair` with `{ "all": true, "reason": "…" }`
-   ([The repair](#the-repair)). The repair recreates the deleted consumers and
-   flags each API whose proxy is gone; only then does its provider see
-   **Gateway deployment missing** and can choose **Restore gateway
-   deployment** (or an admin runs `restore-gateway`) for each API in `apis[]`.
-   **The repair revokes every credential the deleted consumers held**
-   (`credentials_requiring_reissue` in its response), so every affected
-   account holder and application must issue new credentials.
-5. **Check that the recovery is complete.** A pass checks at most
+   again. Then continue with steps 6 and 7.
+5. **Otherwise repair.** A `super_admin` acts first:
+   `POST /api/admin/gateway/reconcile`, then `POST /api/admin/gateway/repair`
+   with `{ "all": true, "reason": "…" }` ([The repair](#the-repair)). The
+   repair recreates the deleted consumers and flags each API whose proxy is
+   gone; only then does its provider see **Gateway deployment missing** and
+   can choose **Restore gateway deployment** (or an admin runs
+   `restore-gateway`) for each API in `apis[]`. **The repair revokes every
+   credential the deleted consumers held** (`credentials_requiring_reissue`
+   in its response), so every affected account holder and application must
+   issue new credentials.
+6. **Check that nothing is left.** A pass checks at most
    `NEXUS_GATEWAY_RECONCILE_SAMPLE` references of each kind, and `all: true`
    repairs only what that pass found, so health can read `ok` while missing
    rows went unchecked. Run `POST /api/admin/gateway/reconcile` again after
    the restores: `consumers.complete` and `proxies.complete` must both be
    `true`, with nothing orphaned and `awaiting_restore` at `0`. If either is
    `false`, raise `NEXUS_GATEWAY_RECONCILE_SAMPLE` above the number of stored
-   references of that kind, restart Nexus, and repeat steps 4 and 5. Every
-   entry of each repair response must have `error: null`; repair the entries
-   that do not, by `user_ids` or `api_ids`, until none is left.
+   references of that kind, restart Nexus, and repeat steps 5 and 6. For a
+   repair entry with an `error`, re-scan and repair again, by `user_ids` or
+   `api_ids`, whatever is still reported orphaned. Some errors leave nothing
+   to retry: a consumer whose repair failed after it was recreated is no
+   longer orphaned, but its old credential rows may still read active
+   ([reconcile](#reconciling-one) each of its credential types); an API held
+   by a conversion journal needs
+   [its own recovery](#gateway-recovery-journals). The scan also does not
+   cover provider test consumers, which providers recreate with **Create test
+   credential**, or the namespace-global `prometheus_metrics` config, which
+   Nexus recreates at its next start if it is missing.
+7. **Reopen each API only after testing it through Edge.** A complete scan
+   proves only that the recorded proxies and consumers exist. A request
+   without credentials must be refused, a request with an approved client's
+   new credentials must succeed, and a client without a grant must be refused
+   by access control. Reopen the API, and the portal, once these hold.
 
 ### Keeping this from being a surprise
 

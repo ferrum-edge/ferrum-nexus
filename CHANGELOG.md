@@ -11,21 +11,23 @@ notes remain at their respective git tags.
 
 - `docs/operations.md` §13 gains "Sharing the namespace with GitForgeOps". A
   GitForgeOps environment in `exclusive` mode that owns the portal's namespace
-  deletes the client consumers and plugin configs Nexus created and the proxy
-  of every `docs_only` API, which then answers `404`. A `routes` API keeps its
-  spec-owned proxy but loses its authentication and access-control configs,
-  so it serves without them. The section says to use GitForgeOps `shared`
-  mode with `incremental` apply, which ledger (through GitForgeOps's state
-  override), declaration and plan checks a switch to shared needs, how to
-  check a correctly scoped plan against the portal's own inventory before
-  switching to exclusive, and a recovery order: stop the deletions, close
-  `routes` APIs that lost their policy, then either restore the matching
-  Edge and Nexus backup pair with traffic isolated across the restore scope,
-  or repair and restore, confirming complete reconciliation scans afterwards.
-  The provider guide's "Gateway deployment missing" says the administrator's
-  repair comes first, that consumers' credentials must be reissued, and that
-  the portal namespace must stay in GitForgeOps `shared` mode (#790;
-  GitForgeOps side: ferrum-edge/ferrum-edge-git-forge-ops#808).
+  deletes, with its default incremental apply, the client consumers and
+  plugin configs Nexus created and the proxy of every `docs_only` API, which
+  then answers `404`. A `routes` API keeps its spec-owned proxy but loses its
+  authentication, access-control and other configs, so it serves without
+  them. The section says to use GitForgeOps `shared` mode with `incremental`
+  apply, which ledger (through GitForgeOps's state override), declaration and
+  plan checks a switch to shared needs, how to check a correctly scoped plan
+  against the portal's own inventory before switching to exclusive, and a
+  recovery order: block the traffic, stop the deletions, rebuild APIs whose
+  policy is incomplete, then either restore the matching Edge and Nexus
+  backup pair across an isolated restore scope or repair and restore, check
+  complete reconciliation scans and repair errors, and test each API through
+  Edge before reopening it. The provider guide's "Gateway deployment missing"
+  now gives one sequence (administrator's repair, then restore), says which
+  credentials survive, and states that the portal namespace must stay in
+  GitForgeOps `shared` mode (#790; GitForgeOps side:
+  ferrum-edge/ferrum-edge-git-forge-ops#808).
 
 ## [1.0.0] - 2026-12-04
 

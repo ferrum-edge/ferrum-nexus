@@ -585,17 +585,20 @@ metrics credential; see the operations guide.
 
 ### "Gateway deployment missing"
 
-If the gateway was rebuilt and no longer holds your proxy, the Overview shows
-**Gateway deployment missing** and your URL fails. Choose **Restore gateway
-deployment**. It rebuilds the proxy, authentication and access control from
-what the portal holds; grants and client credentials carry over.
+The Overview shows **Gateway deployment missing** when the portal has flagged
+your API's deployment for a rebuild (`gateway_state: repair_required`). After
+a gateway rebuild or a GitOps tool's prune, that flag is set by your
+administrator's gateway repair, which finds the proxy gone; a recovery after
+an interrupted enforcement change can set it too. If your URL fails and the
+banner is not shown, ask your administrator: the repair has to run first.
 
-The banner appears only after your administrator has run the gateway repair,
-which flags each API whose proxy is gone; until then the API still shows as
-published while its URL fails. If the gateway also lost its client consumers
-(a rebuilt gateway, or a GitOps tool such as GitForgeOps in `exclusive` mode
-pruning the namespace), the repair recreates them but revokes their
-credentials, so your clients must issue new ones.
+Once the banner shows, choose **Restore gateway deployment**. It rebuilds the
+proxy, authentication and access control from what the portal holds. Grants
+carry over. Existing client credentials keep working only for clients whose
+gateway consumer survived. If the gateway lost its client consumers too (a
+rebuilt gateway, or a GitOps tool such as GitForgeOps in `exclusive` mode
+pruning the namespace), the repair recreated them and revoked their
+credentials, so those clients must issue new ones.
 
 A GitOps tool can also delete only an API's authentication and access-control
 configs. With `routes` [enforcement](#enforcement-level) the proxy stays and
