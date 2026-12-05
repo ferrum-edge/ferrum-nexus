@@ -2448,3 +2448,106 @@ test('releaseNotesMatchesNexusTag compares rendered cell text and extractChangel
   assert.ok(!extracted.includes('Older release entry'));
   assert.ok(!extracted.includes('example inside earlier details'));
 });
+
+test('extractChangelogSection and rewriteRelativeLinks handle <details> in link titles, unclosed trailing fences, and bracketed image alt text', () => {
+  const root = mkdtempSync(join(tmpdir(), 'nexus-release-details-fence-img-'));
+  mkdirSync(join(root, 'docs', 'screenshots'), { recursive: true });
+  writeFileSync(join(root, 'docs', 'getting-started.md'), '# Getting Started\n');
+  writeFileSync(join(root, 'docs', 'screenshots', 'catalog.png'), 'png');
+  writeFileSync(join(root, 'docs', 'ferrum_nexus.png'), 'png');
+  writeFileSync(join(root, 'README.md'), '# README\n');
+
+  // 1. `<details>` inside single-line/multiline link titles and ref def titles must not merge sections.
+  const linkTitleDetailsMd = [
+    '## [1.2.3] - 2026-12-05',
+    '',
+    'See [the guide](docs/getting-started.md "Support for <details>"),',
+    '[multiline](',
+    '  docs/getting-started.md',
+    '  "Another <details> title"',
+    '), and [ref][details-ref].',
+    '',
+    '[details-ref]: docs/getting-started.md "Ref <details> title"',
+    '',
+    '## [1.2.2] - 2026-11-01',
+    '',
+    'Old release notes.',
+  ].join('\n');
+  const detailsExtracted = extractChangelogSection(linkTitleDetailsMd, '1.2.3');
+  assert.ok(detailsExtracted);
+  assert.ok(detailsExtracted.includes('Support for <details>'));
+  assert.ok(!detailsExtracted.includes('Old release notes.'));
+
+  // 2. Unclosed trailing code fence must prepend referenced definitions/footnotes before the body.
+  const openFenceMd = [
+    '[guide]: docs/getting-started.md',
+    '[^note]: Footnote referencing [guide].',
+    '',
+    '## [1.2.3] - 2026-12-05',
+    '',
+    'See [the guide][guide][^note].',
+    '',
+    '```text',
+    'example',
+  ].join('\n');
+  const openFenceExtracted = extractChangelogSection(openFenceMd, '1.2.3');
+  assert.ok(openFenceExtracted);
+  assert.ok(
+    openFenceExtracted.indexOf('[guide]: docs/getting-started.md') <
+      openFenceExtracted.indexOf('```text'),
+    'referenced definition must be placed before an unclosed trailing fence',
+  );
+  assert.ok(
+    openFenceExtracted.indexOf('[^note]: Footnote referencing [guide].') <
+      openFenceExtracted.indexOf('```text'),
+    'referenced footnote must be placed before an unclosed trailing fence',
+  );
+
+  // 3. Reference images with nested brackets in alt text and linked reference images get /raw/ URLs.
+  writeFileSync(
+    join(root, 'CHANGELOG.md'),
+    [
+      '## [1.2.3] - 2026-12-05',
+      '',
+      '![Dashboard [preview]][screenshot]',
+      '',
+      '[![Badge][badge-img]][docs-link]',
+      '',
+      '[See ![Logo][logo-img]](README.md)',
+      '',
+      '## [1.2.2] - 2026-11-01',
+      '',
+      '[screenshot]: docs/screenshots/catalog.png',
+      '[badge-img]: docs/ferrum_nexus.png',
+      '[logo-img]: docs/ferrum_nexus.png',
+      '[docs-link]: docs/getting-started.md',
+    ].join('\n'),
+  );
+  const resolved = resolveReleaseNotes({
+    root,
+    tag: 'v1.2.3',
+    repo: 'ferrum-edge/ferrum-nexus',
+    ref: 'abc123',
+  });
+  assert.equal(resolved.source, 'CHANGELOG.md');
+  assert.ok(
+    resolved.body.includes(
+      '[screenshot]: https://github.com/ferrum-edge/ferrum-nexus/raw/abc123/docs/screenshots/catalog.png',
+    ),
+  );
+  assert.ok(
+    resolved.body.includes(
+      '[badge-img]: https://github.com/ferrum-edge/ferrum-nexus/raw/abc123/docs/ferrum_nexus.png',
+    ),
+  );
+  assert.ok(
+    resolved.body.includes(
+      '[logo-img]: https://github.com/ferrum-edge/ferrum-nexus/raw/abc123/docs/ferrum_nexus.png',
+    ),
+  );
+  assert.ok(
+    resolved.body.includes(
+      '[docs-link]: https://github.com/ferrum-edge/ferrum-nexus/blob/abc123/docs/getting-started.md',
+    ),
+  );
+});

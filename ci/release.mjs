@@ -2315,7 +2315,7 @@ function collectReferencedLabelsInChunk(text, referenced, usage = null, footnote
     }
     if (ch === '[') {
       const isImg = isUnescapedBangBefore(text, i);
-      const close = findMatchingBracket(text, i);
+      const close = findMatchingBracket(text, i, { allowNested: true });
       if (close !== -1) {
         const inner = text.slice(i + 1, close);
         const next = text[close + 1];
@@ -2324,6 +2324,9 @@ function collectReferencedLabelsInChunk(text, referenced, usage = null, footnote
             allowBlockquoteContinuation: true,
           });
           if (tail) {
+            if (inner.includes('[')) {
+              collectReferencedLabelsInChunk(inner, referenced, usage, footnotes);
+            }
             i = tail.closeIdx + 1;
             continue;
           }
@@ -2332,9 +2335,11 @@ function collectReferencedLabelsInChunk(text, referenced, usage = null, footnote
           const secondClose = findMatchingBracket(text, close + 1);
           if (secondClose !== -1) {
             const labelText = text.slice(close + 2, secondClose);
+            const hasUnescapedNestedBracket = findMatchingBracket(text, i) !== close;
             if (
               !FOOTNOTE_LABEL_PATTERN.test(labelText) &&
-              (labelText.length > 0 || !FOOTNOTE_LABEL_PATTERN.test(inner))
+              (labelText.length > 0 ||
+                (!hasUnescapedNestedBracket && !FOOTNOTE_LABEL_PATTERN.test(inner)))
             ) {
               const rawLabel = labelText.length > 0 ? labelText : inner;
               if (rawLabel) {
@@ -2342,21 +2347,26 @@ function collectReferencedLabelsInChunk(text, referenced, usage = null, footnote
                 referenced.add(norm);
                 if (usage) (isImg ? usage.imageLabels : usage.linkLabels).add(norm);
               }
+              if (labelText.length > 0 && inner.includes('[')) {
+                collectReferencedLabelsInChunk(inner, referenced, usage, footnotes);
+              }
               i = secondClose + 1;
               continue;
             }
           }
         }
-        const fnMatch = FOOTNOTE_LABEL_PATTERN.exec(inner);
-        if (fnMatch) {
-          if (footnotes) footnotes.add(normalizeLabel(fnMatch[1]));
-        } else if (inner) {
-          const norm = normalizeLabel(inner);
-          referenced.add(norm);
-          if (usage) (isImg ? usage.imageLabels : usage.linkLabels).add(norm);
+        if (findMatchingBracket(text, i) === close) {
+          const fnMatch = FOOTNOTE_LABEL_PATTERN.exec(inner);
+          if (fnMatch) {
+            if (footnotes) footnotes.add(normalizeLabel(fnMatch[1]));
+          } else if (inner) {
+            const norm = normalizeLabel(inner);
+            referenced.add(norm);
+            if (usage) (isImg ? usage.imageLabels : usage.linkLabels).add(norm);
+          }
+          i = close + 1;
+          continue;
         }
-        i = close + 1;
-        continue;
       }
     }
     i += 1;
@@ -2620,7 +2630,13 @@ function collectReferenceUsage(lines) {
   for (const chunk of chunks) {
     collectReferencedLabelsInChunk(chunk, referenced, usage, footnotes);
   }
-  return { referenced, footnotes, ...usage };
+  const hasUnclosedTrailingBlock =
+    (state.fence.inFence && state.fence.blockquoteDepth === 0) ||
+    Boolean(
+      state.htmlBlock && state.htmlBlock.endPattern && state.htmlBlock.blockquoteDepth === 0,
+    ) ||
+    (state.comment.inComment && state.comment.blockquoteDepth === 0);
+  return { referenced, footnotes, hasUnclosedTrailingBlock, ...usage };
 }
 
 function canInterruptFootnoteParagraph(line, indent) {
@@ -2856,10 +2872,36 @@ function isGfmTableStart(headerLine, delimiterLine) {
   return headerCells > 0 && headerCells === delimCells;
 }
 
-function updateDetailsDepth(line, depth, { isHtmlBlock = false } = {}) {
+function updateDetailsDepth(
+  line,
+  depth,
+  { isHtmlBlock = false, lines = null, lineIndex = -1, skipState = null } = {},
+) {
   let nextDepth = depth;
   let i = 0;
+
+  if (!isHtmlBlock && skipState && lineIndex !== -1 && skipState.untilLine !== -1) {
+    if (lineIndex < skipState.untilLine) {
+      return nextDepth;
+    }
+    if (lineIndex === skipState.untilLine) {
+      i = skipState.untilCol;
+    }
+    skipState.untilLine = -1;
+    skipState.untilCol = 0;
+  }
+
   while (i < line.length) {
+    if (!isHtmlBlock && skipState && skipState.codeSpanTicks > 0) {
+      const closeIdx = findClosingCodeSpan(line, i, skipState.codeSpanTicks);
+      if (closeIdx === -1) {
+        return nextDepth;
+      }
+      i = closeIdx + skipState.codeSpanTicks;
+      skipState.codeSpanTicks = 0;
+      continue;
+    }
+
     const ch = line[i];
     if (!isHtmlBlock && ch === '\\' && i + 1 < line.length) {
       i += 2;
@@ -2869,8 +2911,36 @@ function updateDetailsDepth(line, depth, { isHtmlBlock = false } = {}) {
       let ticks = 1;
       while (i + ticks < line.length && line[i + ticks] === '`') ticks += 1;
       const closeIdx = findClosingCodeSpan(line, i + ticks, ticks);
-      i = closeIdx !== -1 ? closeIdx + ticks : i + ticks;
+      if (closeIdx !== -1) {
+        i = closeIdx + ticks;
+        continue;
+      }
+      if (
+        skipState &&
+        lines &&
+        lineIndex !== -1 &&
+        paragraphHasClosingCodeSpan(lines, lineIndex, ticks, 0, 0)
+      ) {
+        skipState.codeSpanTicks = ticks;
+        return nextDepth;
+      }
+      i += ticks;
       continue;
+    }
+    if (!isHtmlBlock && ch === ']' && line[i + 1] === '(') {
+      const tail = parseInlineLinkTail(line, i + 1);
+      if (tail) {
+        i = tail.closeIdx + 1;
+        continue;
+      }
+      if (skipState && lines && lineIndex !== -1 && line === lines[lineIndex]) {
+        const multilineTail = findMultilineLinkTail(lines, lineIndex, i + 1, 0, 0);
+        if (multilineTail && multilineTail.endLineIdx > lineIndex) {
+          skipState.untilLine = multilineTail.endLineIdx;
+          skipState.untilCol = multilineTail.endCol;
+          return nextDepth;
+        }
+      }
     }
     if (line.startsWith('<!--', i)) {
       const closeIdx = line.indexOf('-->', i + 4);
@@ -2883,6 +2953,13 @@ function updateDetailsDepth(line, depth, { isHtmlBlock = false } = {}) {
       continue;
     }
     if (ch === '<') {
+      if (!isHtmlBlock) {
+        const autolinkEnd = findAutolinkEnd(line, i);
+        if (autolinkEnd !== -1) {
+          i = autolinkEnd + 1;
+          continue;
+        }
+      }
       const tagEnd = findInlineHtmlTagEnd(line, i);
       if (tagEnd !== -1) {
         const inner = line.slice(i + 1, tagEnd);
@@ -3206,6 +3283,13 @@ export function extractChangelogSection(markdown, version) {
     let inLazyContainerParagraph = false;
     let inGfmTable = false;
     let detailsDepth = 0;
+    const detailsSkip = { untilLine: -1, untilCol: 0, codeSpanTicks: 0 };
+
+    function resetDetailsInline() {
+      detailsSkip.untilLine = -1;
+      detailsSkip.untilCol = 0;
+      detailsSkip.codeSpanTicks = 0;
+    }
 
     function resetPendingSetext() {
       pendingSetextStartIdx = -1;
@@ -3236,6 +3320,7 @@ export function extractChangelogSection(markdown, version) {
         info.inContainer
       ) {
         if (info.kind === 'html-block' && !info.isRawHtmlBlock && !info.inContainer) {
+          resetDetailsInline();
           detailsDepth = updateDetailsDepth(line, detailsDepth, { isHtmlBlock: true });
         } else if (
           info.startedInsideComment &&
@@ -3244,7 +3329,12 @@ export function extractChangelogSection(markdown, version) {
         ) {
           detailsDepth = updateDetailsDepth(info.visibleText, detailsDepth, {
             isHtmlBlock: false,
+            lines,
+            lineIndex: i,
+            skipState: detailsSkip,
           });
+        } else {
+          resetDetailsInline();
         }
         resetPendingSetext();
         inGfmTable = false;
@@ -3255,6 +3345,7 @@ export function extractChangelogSection(markdown, version) {
       }
 
       if (info.isBlank || info.visibleText.trim() === '') {
+        resetDetailsInline();
         resetPendingSetext();
         inLazyContainerParagraph = false;
         inGfmTable = false;
@@ -3270,6 +3361,7 @@ export function extractChangelogSection(markdown, version) {
           : null;
       if (setextMatch) {
         const level = setextMatch[1][0] === '=' ? 1 : 2;
+        resetDetailsInline();
         inLazyContainerParagraph = false;
         inGfmTable = false;
         if (capturing) {
@@ -3298,6 +3390,7 @@ export function extractChangelogSection(markdown, version) {
           info.visibleText,
         );
         if (headingMatch) {
+          resetDetailsInline();
           resetPendingSetext();
           inLazyContainerParagraph = false;
           inGfmTable = false;
@@ -3316,7 +3409,17 @@ export function extractChangelogSection(markdown, version) {
       }
 
       const prevDetailsDepth = detailsDepth;
-      detailsDepth = updateDetailsDepth(info.visibleText, detailsDepth, { isHtmlBlock: false });
+      if (info.isBlockBoundary) {
+        resetDetailsInline();
+      }
+      if (!defLineIndices.has(i)) {
+        detailsDepth = updateDetailsDepth(info.visibleText, detailsDepth, {
+          isHtmlBlock: false,
+          lines,
+          lineIndex: i,
+          skipState: detailsSkip,
+        });
+      }
 
       if (info.isBlockBoundary) {
         resetPendingSetext();
@@ -3387,8 +3490,11 @@ export function extractChangelogSection(markdown, version) {
   const trimmedBody = bodyLines.slice(start, end);
   if (!hasVisibleMarkdownContent(trimmedBody)) return null;
 
-  const { referenced: referencedLabels, footnotes: referencedFootnotes } =
-    collectReferenceUsage(trimmedBody);
+  const {
+    referenced: referencedLabels,
+    footnotes: referencedFootnotes,
+    hasUnclosedTrailingBlock,
+  } = collectReferenceUsage(trimmedBody);
 
   // Transitively collect any footnote definitions referenced by the section (or
   // by other appended footnotes), along with link reference labels they use.
@@ -3424,7 +3530,7 @@ export function extractChangelogSection(markdown, version) {
   const appendedDefs = [];
   for (const [key, defBlock] of allDefs.entries()) {
     if (referencedLabels.has(key) && !keptWinningKeysInSection.has(key)) {
-      if (shadowedKeysInSection.has(key)) {
+      if (shadowedKeysInSection.has(key) || hasUnclosedTrailingBlock) {
         prependedDefs.push(defBlock);
       } else {
         appendedDefs.push(defBlock);
@@ -3434,8 +3540,13 @@ export function extractChangelogSection(markdown, version) {
 
   const parts = [];
   if (prependedDefs.length > 0) parts.push(prependedDefs.join('\n'));
+  if (hasUnclosedTrailingBlock && appendedFootnotes.length > 0) {
+    parts.push(appendedFootnotes.join('\n\n'));
+  }
   parts.push(trimmedBody.join('\n'));
-  if (appendedFootnotes.length > 0) parts.push(appendedFootnotes.join('\n\n'));
+  if (!hasUnclosedTrailingBlock && appendedFootnotes.length > 0) {
+    parts.push(appendedFootnotes.join('\n\n'));
+  }
   if (appendedDefs.length > 0) parts.push(appendedDefs.join('\n'));
   return parts.join('\n\n');
 }
@@ -3461,7 +3572,14 @@ export function releaseNotesMatchesNexusTag(markdown, tag) {
   let inLazyContainerParagraph = false;
   let gfmTablePhase = 0; // 0 = none, 1 = next line is delimiter row, 2 = body rows
   let detailsDepth = 0;
+  const detailsSkip = { untilLine: -1, untilCol: 0, codeSpanTicks: 0 };
   let canStartDef = true;
+
+  function resetDetailsInline() {
+    detailsSkip.untilLine = -1;
+    detailsSkip.untilCol = 0;
+    detailsSkip.codeSpanTicks = 0;
+  }
 
   for (let i = 0; i < lines.length; i += 1) {
     const raw = lines[i];
@@ -3497,9 +3615,17 @@ export function releaseNotesMatchesNexusTag(markdown, tag) {
       info.inContainer
     ) {
       if (info.kind === 'html-block' && !info.isRawHtmlBlock && !info.inContainer) {
+        resetDetailsInline();
         detailsDepth = updateDetailsDepth(raw, detailsDepth, { isHtmlBlock: true });
       } else if (info.startedInsideComment && !info.inContainer && info.visibleText.trim() !== '') {
-        detailsDepth = updateDetailsDepth(info.visibleText, detailsDepth, { isHtmlBlock: false });
+        detailsDepth = updateDetailsDepth(info.visibleText, detailsDepth, {
+          isHtmlBlock: false,
+          lines,
+          lineIndex: i,
+          skipState: detailsSkip,
+        });
+      } else {
+        resetDetailsInline();
       }
       pendingSetext.length = 0;
       gfmTablePhase = 0;
@@ -3509,6 +3635,7 @@ export function releaseNotesMatchesNexusTag(markdown, tag) {
       continue;
     }
     if (info.isBlank || info.visibleText.trim() === '') {
+      resetDetailsInline();
       pendingSetext.length = 0;
       inLazyContainerParagraph = false;
       gfmTablePhase = 0;
@@ -3524,6 +3651,7 @@ export function releaseNotesMatchesNexusTag(markdown, tag) {
       const def = parseReferenceDefinition(lines, i, canStartDef, info);
       if (def) {
         if (def.key) definedLabels.add(def.key);
+        resetDetailsInline();
         pendingSetext.length = 0;
         inLazyContainerParagraph = false;
         gfmTablePhase = 0;
@@ -3545,6 +3673,7 @@ export function releaseNotesMatchesNexusTag(markdown, tag) {
     if (setextMatch) {
       const level = setextMatch[1][0] === '=' ? 1 : 2;
       events.push({ type: 'heading', level, text: pendingSetext.join(' ').trim() });
+      resetDetailsInline();
       pendingSetext.length = 0;
       inLazyContainerParagraph = false;
       gfmTablePhase = 0;
@@ -3558,6 +3687,7 @@ export function releaseNotesMatchesNexusTag(markdown, tag) {
         ? /^ {0,3}(#{1,2})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$/.exec(atxSource)
         : null;
     if (atxMatch) {
+      resetDetailsInline();
       pendingSetext.length = 0;
       inLazyContainerParagraph = false;
       gfmTablePhase = 0;
@@ -3567,7 +3697,15 @@ export function releaseNotesMatchesNexusTag(markdown, tag) {
     }
 
     const prevDetailsDepth = detailsDepth;
-    detailsDepth = updateDetailsDepth(info.visibleText, detailsDepth, { isHtmlBlock: false });
+    if (info.isBlockBoundary) {
+      resetDetailsInline();
+    }
+    detailsDepth = updateDetailsDepth(info.visibleText, detailsDepth, {
+      isHtmlBlock: false,
+      lines,
+      lineIndex: i,
+      skipState: detailsSkip,
+    });
 
     if (info.isBlockBoundary) {
       pendingSetext.length = 0;
