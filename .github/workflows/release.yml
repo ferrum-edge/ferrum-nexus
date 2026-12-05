@@ -346,17 +346,18 @@ jobs:
             fi
           fi
 
+          # Omit `target_commitish` because the live immutable tag was already
+          # verified above; passing a SHA whose workflow files differ from main
+          # causes GitHub's create-release API to reject GITHUB_TOKEN (403/404).
           if [ "$HAS_NOTES" = true ]; then
             payload=$(jq -n \
               --arg tag_name "$TAG" \
-              --arg target_commitish "$COMMIT_SHA" \
               --arg name "$title" \
               --arg make_latest "$make_latest" \
               --argjson prerelease "$PRERELEASE" \
               --rawfile body "$notes_file" \
               '{
                 tag_name: $tag_name,
-                target_commitish: $target_commitish,
                 name: $name,
                 body: $body,
                 draft: false,
@@ -367,13 +368,11 @@ jobs:
           else
             payload=$(jq -n \
               --arg tag_name "$TAG" \
-              --arg target_commitish "$COMMIT_SHA" \
               --arg name "$title" \
               --arg make_latest "$make_latest" \
               --argjson prerelease "$PRERELEASE" \
               '{
                 tag_name: $tag_name,
-                target_commitish: $target_commitish,
                 name: $name,
                 draft: false,
                 prerelease: $prerelease,

@@ -421,6 +421,12 @@ test('extractChangelogSection preserves inline-code labels, paragraph continuati
     'still hidden',
     '-->.',
     '',
+    'Paragraph with stray ` backtick.',
+    '',
+    'Intervening reference [BetweenGuide][between-guide] must keep its definition.',
+    '',
+    'Another paragraph with stray ` backtick.',
+    '',
     '<!-- note --> ## [1.2.2] - leading inline comment is not an ATX heading',
     '',
     '---',
@@ -455,6 +461,7 @@ test('extractChangelogSection preserves inline-code labels, paragraph continuati
     '[wrapped',
     '  label]: docs/getting-started.md',
     '[comment-ref]: https://example.com/comment-ref',
+    '[between-guide]: docs/getting-started.md',
     '[unreleased]: https://github.com/ferrum-edge/ferrum-nexus/compare/v1.2.3...HEAD',
     '[1.2.3]: https://github.com/ferrum-edge/ferrum-nexus/releases/tag/v1.2.3',
     '',
@@ -476,6 +483,7 @@ test('extractChangelogSection preserves inline-code labels, paragraph continuati
   assert.match(extracted, /- ```bash\n  npm run migrate\n  ```/);
   assert.match(extracted, /- Follow-up change after nested list heading/);
   assert.match(extracted, /\[comment-ref\]: https:\/\/example\.com\/comment-ref/);
+  assert.match(extracted, /\[between-guide\]: docs\/getting-started\.md/);
   assert.match(extracted, /\n\[nested-ext\]: docs\/operations\.md#nested-ext/);
   assert.ok(
     extracted.indexOf('[shadowed-upgrade]: docs/real-upgrade.md') !== -1 &&
@@ -664,6 +672,15 @@ test('releaseNotesMatchesNexusTag checks Nexus table row or anchored first H1 ti
       '# Ferrum Nexus v1.2.3-rc.-hotfix — release notes\n',
       'v1.2.3-rc.-hotfix',
     ),
+    true,
+  );
+  // Title version matching must be case-sensitive on the tag itself.
+  assert.equal(
+    releaseNotesMatchesNexusTag('# Ferrum Nexus v1.2.3-RC.1 — release notes\n', 'v1.2.3-rc.1'),
+    false,
+  );
+  assert.equal(
+    releaseNotesMatchesNexusTag('# ferrum nexus `v1.2.3-rc.1` — release notes\n', 'v1.2.3-rc.1'),
     true,
   );
   assert.equal(

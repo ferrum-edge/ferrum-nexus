@@ -1638,6 +1638,27 @@ function collectReferenceUsage(lines) {
       state.canStartBlock = true;
       continue;
     }
+    if (info.isBlank) {
+      if (current.length > 0) {
+        chunks.push(current.join('\n'));
+        current = [];
+      }
+      canStartDef = true;
+      continue;
+    }
+    if (info.isBlockBoundary) {
+      if (current.length > 0) {
+        chunks.push(current.join('\n'));
+        current = [];
+      }
+      chunks.push(info.visibleText);
+      canStartDef = true;
+      continue;
+    }
+    if (info.matchedListMarker && current.length > 0) {
+      chunks.push(current.join('\n'));
+      current = [];
+    }
     current.push(info.visibleText);
     canStartDef = state.canStartBlock;
   }
@@ -1929,10 +1950,8 @@ export function releaseNotesMatchesNexusTag(markdown, tag) {
   const lines = markdown.replace(/\r\n?/g, '\n').split('\n');
   const nexusRowPattern =
     /^[ \t]*\|?[ \t]*(?:\*\*)?Ferrum Nexus(?:\*\*)?[ \t]*\|[ \t]*([^|\r\n]+?)[ \t]*(?:\||$)/i;
-  const nexusTitleTagPattern = new RegExp(
-    `^\`?Ferrum Nexus\`?(?:[ \\t]*[—–:-])?[ \\t]+\`?${escapeRegExp(tag)}\`?(?![0-9A-Za-z_+-]|\\.[0-9A-Za-z_-])`,
-    'i',
-  );
+  const nexusTitlePrefix = /^`?Ferrum Nexus`?(?:[ \t]*[—–:-])?[ \t]+`?(.*)$/i;
+  const exactTagAtStart = new RegExp(`^${escapeRegExp(tag)}(?![0-9A-Za-z_+-]|\\.[0-9A-Za-z_-])`);
 
   // Extract top-level headings (both ATX and Setext) and top-level non-heading lines.
   const events = [];
@@ -2025,7 +2044,8 @@ export function releaseNotesMatchesNexusTag(markdown, tag) {
 
   for (const ev of events) {
     if (ev.type === 'heading' && ev.level === 1) {
-      return nexusTitleTagPattern.test(ev.text);
+      const prefixMatch = nexusTitlePrefix.exec(ev.text);
+      return Boolean(prefixMatch && exactTagAtStart.test(prefixMatch[1]));
     }
   }
   return false;
