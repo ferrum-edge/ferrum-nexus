@@ -504,6 +504,21 @@ function readWorkspaceVersions(repoRoot, rootManifest) {
           errors.push(`Resolved workspace path "${relLoc || wsPath}" escapes the repository root.`);
           continue;
         }
+        let realLoc;
+        try {
+          realLoc = relative(realRoot, realpathSync(resolve(repoRoot, wsPath)))
+            .split(sep)
+            .join('/');
+        } catch (err) {
+          errors.push(`Unable to resolve workspace path "${relLoc}": ${err.message}`);
+          continue;
+        }
+        if (!realLoc || realLoc === '..' || realLoc.startsWith('../')) {
+          errors.push(
+            `Resolved workspace "${relLoc}" points outside the repository root (${realLoc || wsPath}).`,
+          );
+          continue;
+        }
         locations.push(relLoc);
       }
       if (locations.length !== Object.keys(parsed).length) {
@@ -2051,26 +2066,33 @@ function classifyMarkdownLine(lines, index, state) {
   const info = scanLineHtmlComments(
     line,
     state.comment,
-    (ticks) => paragraphHasClosingCodeSpan(lines, index, ticks, effectiveBqDepth, containerIndent),
+    (ticks) =>
+      !blockBoundary &&
+      paragraphHasClosingCodeSpan(lines, index, ticks, effectiveBqDepth, containerIndent),
     (openParenIdx) =>
-      findMultilineLinkTail(lines, index, openParenIdx, effectiveBqDepth, containerIndent),
+      blockBoundary
+        ? null
+        : findMultilineLinkTail(lines, index, openParenIdx, effectiveBqDepth, containerIndent),
     index,
     (afterColonIdx) =>
-      findMultilineRefDefTitleEnd(
-        lines,
-        index,
-        afterColonIdx,
-        effectiveBqDepth,
-        containerIndent,
-        nestedBqInsideList ? nestedBqPreIndent : 0,
-      ),
+      blockBoundary
+        ? null
+        : findMultilineRefDefTitleEnd(
+            lines,
+            index,
+            afterColonIdx,
+            effectiveBqDepth,
+            containerIndent,
+            nestedBqInsideList ? nestedBqPreIndent : 0,
+          ),
     {
       type2CommentCol,
       canCloseCommentInParagraph: () =>
+        !blockBoundary &&
         paragraphHasClosingHtmlComment(lines, index, effectiveBqDepth, containerIndent),
     },
   );
-  const isType2CommentLine = type2CommentCol !== -1 || blockBoundary;
+  const isType2CommentLine = type2CommentCol !== -1;
   if (state.comment.inComment) {
     state.comment.containerIndent = containerIndent;
     state.comment.blockquoteDepth = effectiveBqDepth;
@@ -2110,33 +2132,36 @@ function classifyMarkdownLine(lines, index, state) {
 function splitRefDefContinuation(line, blockquoteDepth, continuationIndent, nestedBqPreIndent = 0) {
   if (line.trim() === '') return null;
   if (nestedBqPreIndent > 0 && blockquoteDepth > 0) {
-    if (measureLeadingIndent(line) < nestedBqPreIndent) return null;
-    const preSplit = splitContainerPrefix(line, 0, nestedBqPreIndent);
-    if (!preSplit) return null;
-    if (
-      isParagraphInterruptingLine(
-        preSplit.content,
-        blockquoteDepth,
-        continuationIndent,
-        preSplit.startCol,
-      )
-    ) {
-      return null;
+    if (measureLeadingIndent(line) >= nestedBqPreIndent) {
+      const preSplit = splitContainerPrefix(line, 0, nestedBqPreIndent);
+      if (!preSplit) return null;
+      if (
+        isParagraphInterruptingLine(
+          preSplit.content,
+          blockquoteDepth,
+          continuationIndent,
+          preSplit.startCol,
+        )
+      ) {
+        return null;
+      }
+      const bqSplit = splitContainerPrefix(preSplit.content, blockquoteDepth, continuationIndent, {
+        requireExactBq: false,
+        startCol: preSplit.startCol,
+      });
+      if (!bqSplit || bqSplit.content.trim() === '') return null;
+      return {
+        prefix: preSplit.prefix + bqSplit.prefix,
+        content: bqSplit.content,
+        startCol: bqSplit.startCol,
+      };
     }
-    const bqSplit = splitContainerPrefix(preSplit.content, blockquoteDepth, continuationIndent, {
-      requireExactBq: true,
-      startCol: preSplit.startCol,
-    });
-    if (!bqSplit || bqSplit.content.trim() === '') return null;
-    return {
-      prefix: preSplit.prefix + bqSplit.prefix,
-      content: bqSplit.content,
-      startCol: bqSplit.startCol,
-    };
+    if (isParagraphInterruptingLine(line, 0, 0)) return null;
+    return { prefix: '', content: line, startCol: 0 };
   }
   if (isParagraphInterruptingLine(line, blockquoteDepth, continuationIndent)) return null;
   const split = splitContainerPrefix(line, blockquoteDepth, continuationIndent, {
-    requireExactBq: true,
+    requireExactBq: false,
   });
   if (!split || split.content.trim() === '') return null;
   return split;
@@ -4165,7 +4190,6 @@ export function extractChangelogSection(markdown, version) {
   // Pass 2: capture the matching level-2 section (supporting both ATX headings
   // and CommonMark §4.3 Setext headings with `===`/`---` underlines).
   let capturing = false;
-  let skippingHeadingComment = false;
   const captured = [];
   {
     const state = createMarkdownState();
@@ -4191,24 +4215,6 @@ export function extractChangelogSection(markdown, version) {
     for (let i = 0; i < lines.length; i += 1) {
       const line = lines[i];
       const info = classifyMarkdownLine(lines, i, state);
-
-      if (skippingHeadingComment) {
-        const closeIdx = line.indexOf('-->');
-        if (closeIdx === -1) continue;
-        skippingHeadingComment = false;
-        const remainder = line.slice(closeIdx + 3).replace(/^[ \t]+/, '');
-        if (remainder.trim() !== '') {
-          detailsDepth = updateDetailsDepth(remainder, detailsDepth, { isHtmlBlock: false });
-          captured.push({
-            index: i,
-            line: remainder,
-            kind: 'prose',
-            inList: false,
-            blockquoteDepth: 0,
-          });
-        }
-        continue;
-      }
 
       if (
         info.kind === 'fence' ||
@@ -4333,7 +4339,6 @@ export function extractChangelogSection(markdown, version) {
             const headingVersion = extractHeadingVersion(heading, allDefs);
             if (headingVersion === version) {
               capturing = true;
-              skippingHeadingComment = state.comment.inComment;
               continue;
             }
           }

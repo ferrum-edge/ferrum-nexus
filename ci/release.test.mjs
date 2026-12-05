@@ -580,27 +580,29 @@ test('extractChangelogSection supports unbracketed/v-prefixed headings and treat
     ),
     null,
   );
-  // Multiline HTML comment starting on the matched version heading must not leak its closing lines.
+  // CommonMark §4.2: ATX headings are single-line leaf blocks, so an unterminated `<!--` on
+  // a heading does not open a cross-line HTML comment or swallow subsequent release notes.
+  const commentEnd = ['-', '-', '>'].join('');
   assert.equal(
     extractChangelogSection(
-      '## [1.0.1] <!-- internal note\nstill hidden -->\n\n- Visible change\n\n## [1.0.0]\n\nOld.\n',
+      `## [1.0.1] <!-- internal note ${commentEnd}\n\n- Visible change\n\n## [1.0.0]\n\nOld.\n`,
       '1.0.1',
     ),
     '- Visible change',
   );
   assert.equal(
     extractChangelogSection(
-      '## [1.0.1] <!-- internal note\nstill hidden --> Visible tail\n\n## [1.0.0]\n\nOld.\n',
-      '1.0.1',
+      `## [1.2.3] <!-- heading memo\nRead the migration guide before upgrading. <!-- checked ${commentEnd}\n\n## [1.2.2]\n\nOld.\n`,
+      '1.2.3',
     ),
-    'Visible tail',
+    `Read the migration guide before upgrading. <!-- checked ${commentEnd}`,
   );
   assert.equal(
     extractChangelogSection(
-      '## [1.0.1] <!-- internal note\nstill hidden -->\n## [1.0.0]\n\nOld.\n',
+      `## [1.0.1] <!-- internal note\nstill visible ${commentEnd}\n\n- Visible change\n\n## [1.0.0]\n\nOld.\n`,
       '1.0.1',
     ),
-    null,
+    `still visible ${commentEnd}\n\n- Visible change`,
   );
   // Setext level-2 headings (`---` underline) start and terminate sections cleanly,
   // while `---` immediately after a wrapped list item or GFM table stays a thematic break.
@@ -4501,6 +4503,70 @@ test('resolveReleaseNotes and CLI bound oversized release notes to GitHub 125,00
   const extMissing = verifyReleaseTag({ root: checkout, tag: 'v1.2.3' });
   assert.equal(extMissing.ok, false);
   assert.ok(extMissing.errors.some((e) => e.includes('escapes the repository root')));
+
+  // 9. verifyReleaseTag rejects in-tree symlink workspaces pointing outside the checkout (`alias -> ../outside`).
+  if (process.platform !== 'win32') {
+    const symTree = mkdtempSync(join(tmpdir(), 'nexus-release-ext-sym-'));
+    t.after(() => rmSync(symTree, { recursive: true, force: true }));
+    const symCheckout = join(symTree, 'checkout');
+    mkdirSync(join(symCheckout, 'release'), { recursive: true });
+    mkdirSync(join(symTree, 'outside'), { recursive: true });
+    writeFileSync(join(symCheckout, 'release', 'compatibility.env'), 'NEXUS_RELEASE_TAG=v1.2.3\n');
+    writeFileSync(
+      join(symCheckout, 'package.json'),
+      JSON.stringify({ name: 'root-pkg', version: '1.2.3', workspaces: ['alias'] }),
+    );
+    writeFileSync(
+      join(symTree, 'outside', 'package.json'),
+      JSON.stringify({ name: 'outside', version: '1.2.3' }),
+    );
+    symlinkSync(join('..', 'outside'), join(symCheckout, 'alias'));
+    writeFileSync(
+      join(symCheckout, 'package-lock.json'),
+      JSON.stringify({
+        name: 'root-pkg',
+        version: '1.2.3',
+        lockfileVersion: 3,
+        packages: {
+          '': { name: 'root-pkg', version: '1.2.3', workspaces: ['alias'] },
+          alias: { name: 'outside', version: '1.2.3' },
+        },
+      }),
+    );
+    const extSymlink = verifyReleaseTag({ root: symCheckout, tag: 'v1.2.3' });
+    assert.equal(extSymlink.ok, false);
+    assert.ok(extSymlink.errors.some((e) => e.includes('points outside the repository root')));
+  }
+
+  // 10. Wrapped blockquote reference definitions with lazy unquoted continuations are preserved and rewritten.
+  writeFileSync(
+    join(root, 'CHANGELOG.md'),
+    [
+      '> [guide]:',
+      'docs/operations.md',
+      '',
+      '## [1.2.3]',
+      '',
+      'Read the [upgrade guide][guide].',
+      '',
+      '## [1.2.2]',
+      '',
+      'Old.',
+    ].join('\n'),
+  );
+  const wrappedBqRef = resolveReleaseNotes({
+    root,
+    tag: 'v1.2.3',
+    repo: 'ferrum-edge/ferrum-nexus',
+    ref: 'abc123',
+  });
+  assert.equal(wrappedBqRef.source, 'CHANGELOG.md');
+  assert.ok(wrappedBqRef.body.includes('Read the [upgrade guide][guide].'));
+  assert.ok(
+    wrappedBqRef.body.includes(
+      '[guide]:\nhttps://github.com/ferrum-edge/ferrum-nexus/blob/abc123/docs/operations.md',
+    ),
+  );
 });
 
 test('extractChangelogSection preserves lazy continuation lines and their links in container-nested footnotes', (t) => {
