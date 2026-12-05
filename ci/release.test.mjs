@@ -4719,6 +4719,62 @@ test('resolveReleaseNotes and CLI bound oversized release notes to GitHub 125,00
     '[^extra]: [ops]: https://github.com/ferrum-edge/ferrum-nexus/blob/abc123/docs/old-upgrade.md',
   );
   assert.ok(opsIdx !== -1 && extraIdx !== -1 && opsIdx < extraIdx);
+
+  // 15. Dropping an unused ref def directly above a standalone `<img>` prevents it from
+  // starting a CommonMark Type 7 HTML block so following Markdown links still render as links.
+  writeFileSync(join(root, 'README.md'), '# README\n');
+  writeFileSync(
+    join(root, 'CHANGELOG.md'),
+    [
+      '## 1.2.3',
+      '',
+      '[unused]: old.md',
+      '<img src="docs/screenshots/catalog.png" alt="Screenshot">',
+      '[Install](README.md)',
+      '',
+      '## 1.2.2',
+      '',
+      'Old',
+    ].join('\n'),
+  );
+  const droppedAboveImg = resolveReleaseNotes({
+    root,
+    tag: 'v1.2.3',
+    repo: 'ferrum-edge/ferrum-nexus',
+    ref: 'abc123',
+  });
+  assert.equal(droppedAboveImg.source, 'CHANGELOG.md');
+  assert.ok(
+    droppedAboveImg.body.includes(
+      `<img src="https://github.com/ferrum-edge/ferrum-nexus/raw/abc123/docs/screenshots/catalog.png" alt="Screenshot"><!-- ${commentEnd}`,
+    ),
+  );
+  assert.ok(
+    droppedAboveImg.body.includes(
+      '[Install](https://github.com/ferrum-edge/ferrum-nexus/blob/abc123/README.md)',
+    ),
+  );
+
+  // 16. Multiline HTML link attributes inside a list item strip list continuation indentation
+  // before resolving repository-relative targets.
+  writeFileSync(
+    join(root, 'CHANGELOG.md'),
+    ['## 1.2.3', '', '- <a href="READ', '  ME.md">Install</a>', '', '## 1.2.2', '', 'Old'].join(
+      '\n',
+    ),
+  );
+  const wrappedListHref = resolveReleaseNotes({
+    root,
+    tag: 'v1.2.3',
+    repo: 'ferrum-edge/ferrum-nexus',
+    ref: 'abc123',
+  });
+  assert.equal(wrappedListHref.source, 'CHANGELOG.md');
+  assert.ok(
+    wrappedListHref.body.includes(
+      '- <a\n  href="https://github.com/ferrum-edge/ferrum-nexus/blob/abc123/README.md">Install</a>',
+    ),
+  );
 });
 
 test('extractChangelogSection preserves lazy continuation lines and their links in container-nested footnotes', (t) => {

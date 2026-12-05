@@ -4445,6 +4445,21 @@ export function extractChangelogSection(markdown, version) {
 
   if (!capturing) return null;
 
+  function guardStandaloneHtmlAfterDroppedDef(line, bqDepth, listIndent) {
+    const split = splitContainerPrefix(line, bqDepth, listIndent);
+    if (!split) return line;
+    const expanded = expandLeadingTabs(split.content, split.startCol);
+    if (
+      isStandaloneCompleteHtmlTag(expanded) &&
+      !matchHtmlBlockStart(expanded, { allowType7: false })
+    ) {
+      // Prevent a paragraph-continuing Type 7 HTML tag (e.g. `<img>`) from
+      // starting an HTML block once the preceding reference definition is dropped.
+      return `${line.trimEnd()}${['<!--', '-->'].join(' ')}`;
+    }
+    return line;
+  }
+
   function normalizeParagraphLineAfterDroppedDef(entry, droppedEntry) {
     if (
       !entry ||
@@ -4475,10 +4490,29 @@ export function extractChangelogSection(markdown, version) {
       if ((droppedEntry.nestedBqPreIndent ?? 0) > 0) {
         const prePad = ' '.repeat(droppedEntry.nestedBqPreIndent);
         const innerPad = ' '.repeat(droppedEntry.nestedBqInnerIndent ?? 0);
-        return `${prePad}${bqPrefix}${innerPad}${body}`;
+        const reattached = `${prePad}${bqPrefix}${innerPad}${body}`;
+        const innerSplit = splitContainerPrefix(
+          `${bqPrefix}${innerPad}${body}`,
+          droppedEntry.blockquoteDepth,
+          droppedEntry.nestedBqInnerIndent ?? 0,
+        );
+        if (
+          innerSplit &&
+          isStandaloneCompleteHtmlTag(expandLeadingTabs(innerSplit.content, innerSplit.startCol)) &&
+          !matchHtmlBlockStart(expandLeadingTabs(innerSplit.content, innerSplit.startCol), {
+            allowType7: false,
+          })
+        ) {
+          return `${reattached.trimEnd()}${['<!--', '-->'].join(' ')}`;
+        }
+        return reattached;
       }
       const listPad = ' '.repeat(droppedListIndent);
-      return `${bqPrefix}${listPad}${body}`;
+      return guardStandaloneHtmlAfterDroppedDef(
+        `${bqPrefix}${listPad}${body}`,
+        droppedEntry.blockquoteDepth,
+        droppedListIndent,
+      );
     }
     if (
       entry.blockquoteDepth !== droppedEntry.blockquoteDepth ||
@@ -4487,8 +4521,12 @@ export function extractChangelogSection(markdown, version) {
       return entry.line;
     }
     const split = splitContainerPrefix(entry.line, entry.blockquoteDepth, entryListIndent);
-    if (!split || measureLeadingIndent(split.content, split.startCol) < 4) return entry.line;
-    return `${split.prefix}${split.content.replace(/^[ \t]+/, '')}`;
+    if (!split) return entry.line;
+    const dedentedLine =
+      measureLeadingIndent(split.content, split.startCol) >= 4
+        ? `${split.prefix}${split.content.replace(/^[ \t]+/, '')}`
+        : entry.line;
+    return guardStandaloneHtmlAfterDroppedDef(dedentedLine, entry.blockquoteDepth, entryListIndent);
   }
 
   const keptWinningKeysInSection = new Set();
@@ -5206,8 +5244,8 @@ const HTML_URL_ATTRS = {
   a: { href: false },
 };
 
-function stripHtmlBlockquoteContinuations(rawVal, blockquoteDepth) {
-  if (blockquoteDepth <= 0 || !rawVal.includes('\n')) return rawVal;
+function stripHtmlContainerContinuations(rawVal, blockquoteDepth, listIndent = 0) {
+  if ((blockquoteDepth <= 0 && listIndent <= 0) || !rawVal.includes('\n')) return rawVal;
   const parts = rawVal.split('\n');
   for (let p = 1; p < parts.length; p += 1) {
     let rest = parts[p];
@@ -5215,6 +5253,12 @@ function stripHtmlBlockquoteContinuations(rawVal, blockquoteDepth) {
       const m = /^[ \t]*>[ \t]?/.exec(rest);
       if (!m) break;
       rest = rest.slice(m[0].length);
+    }
+    if (listIndent > 0) {
+      const leading = measureLeadingIndent(rest);
+      if (leading > 0) {
+        rest = stripLeadingColumns(rest, Math.min(leading, listIndent));
+      }
     }
     parts[p] = rest;
   }
@@ -5267,7 +5311,7 @@ function rewriteHtmlSrcsetValue(rawValue, quote, ctx) {
   };
 }
 
-function rewriteHtmlTagAttributes(tag, ctx, { blockquoteDepth = 0 } = {}) {
+function rewriteHtmlTagAttributes(tag, ctx, { blockquoteDepth = 0, listIndent = 0 } = {}) {
   if (
     !tag.startsWith('<') ||
     tag.length < 3 ||
@@ -5327,7 +5371,7 @@ function rewriteHtmlTagAttributes(tag, ctx, { blockquoteDepth = 0 } = {}) {
       }
       const rawVal = tag.slice(i + 1, closeQuote);
       if (isUrlAttr) {
-        const cleanedVal = stripHtmlBlockquoteContinuations(rawVal, blockquoteDepth);
+        const cleanedVal = stripHtmlContainerContinuations(rawVal, blockquoteDepth, listIndent);
         if (attrName === 'srcset') {
           const res = rewriteHtmlSrcsetValue(cleanedVal, quote, ctx);
           const finalVal =
@@ -5382,13 +5426,15 @@ function rewriteHtmlTagAttributes(tag, ctx, { blockquoteDepth = 0 } = {}) {
       }
       contPrefix =
         matchedDepth === blockquoteDepth ? afterNl.slice(0, p) : '> '.repeat(blockquoteDepth);
+    } else if (listIndent > 0) {
+      contPrefix = ' '.repeat(listIndent);
     }
     out = out.replace(/^(<[A-Za-z][A-Za-z0-9-]*)[ \t]+/, `$1\n${contPrefix}`);
   }
   return out;
 }
 
-function rewriteHtmlBlockText(blockText, ctx, { blockquoteDepth = 0 } = {}) {
+function rewriteHtmlBlockText(blockText, ctx, { blockquoteDepth = 0, listIndent = 0 } = {}) {
   let out = '';
   let i = 0;
   while (i < blockText.length) {
@@ -5430,7 +5476,7 @@ function rewriteHtmlBlockText(blockText, ctx, { blockquoteDepth = 0 } = {}) {
           out += blockText.slice(i);
           break;
         }
-        out += rewriteHtmlTagAttributes(tag, ctx, { blockquoteDepth });
+        out += rewriteHtmlTagAttributes(tag, ctx, { blockquoteDepth, listIndent });
         i = tagEnd + 1;
         continue;
       }
@@ -5601,7 +5647,12 @@ function containsMarkdownLink(
 function rewriteInlineLinksInText(
   text,
   ctx,
-  { allowBlockquoteContinuation = false, blockquoteDepth = 0, inGfmTableCell = false } = {},
+  {
+    allowBlockquoteContinuation = false,
+    blockquoteDepth = 0,
+    listIndent = 0,
+    inGfmTableCell = false,
+  } = {},
 ) {
   let out = '';
   let i = 0;
@@ -5652,7 +5703,7 @@ function rewriteInlineLinksInText(
         out += rewriteHtmlTagAttributes(
           text.slice(i, htmlTagEnd + 1),
           { ...ctx, inGfmTableCell },
-          { blockquoteDepth },
+          { blockquoteDepth, listIndent },
         );
         i = htmlTagEnd + 1;
         continue;
@@ -5692,6 +5743,7 @@ function rewriteInlineLinksInText(
             const innerLabel = rewriteInlineLinksInText(rawInner, ctx, {
               allowBlockquoteContinuation,
               blockquoteDepth,
+              listIndent,
               inGfmTableCell,
             });
             const rawTarget = text.slice(tail.targetStart, tail.targetEnd);
@@ -5753,7 +5805,9 @@ export function rewriteRelativeLinks(
   const proseBuffer = [];
   const htmlBlockBuffer = [];
   let htmlBlockBqDepth = 0;
+  let htmlBlockListIndent = 0;
   let proseBqDepth = 0;
+  let proseListIndent = 0;
   let gfmTablePhase = 0;
   let tableBqDepth = 0;
   let tableBaseIndent = 0;
@@ -5770,10 +5824,14 @@ export function rewriteRelativeLinks(
   function flushHtmlBlock() {
     if (htmlBlockBuffer.length === 0) return;
     out.push(
-      rewriteHtmlBlockText(htmlBlockBuffer.join('\n'), ctx, { blockquoteDepth: htmlBlockBqDepth }),
+      rewriteHtmlBlockText(htmlBlockBuffer.join('\n'), ctx, {
+        blockquoteDepth: htmlBlockBqDepth,
+        listIndent: htmlBlockListIndent,
+      }),
     );
     htmlBlockBuffer.length = 0;
     htmlBlockBqDepth = 0;
+    htmlBlockListIndent = 0;
   }
 
   function flushProse() {
@@ -5782,10 +5840,12 @@ export function rewriteRelativeLinks(
       rewriteInlineLinksInText(proseBuffer.join('\n'), ctx, {
         allowBlockquoteContinuation: proseBqDepth > 0,
         blockquoteDepth: proseBqDepth,
+        listIndent: proseListIndent,
       }),
     );
     proseBuffer.length = 0;
     proseBqDepth = 0;
+    proseListIndent = 0;
   }
 
   for (let i = 0; i < lines.length; i += 1) {
@@ -5794,11 +5854,17 @@ export function rewriteRelativeLinks(
     if (info.kind === 'html-block' && (!info.isRawHtmlBlock || info.isPreHtmlBlock)) {
       flushProse();
       gfmTablePhase = 0;
-      if (htmlBlockBuffer.length > 0 && info.blockquoteDepth !== htmlBlockBqDepth) {
+      const blockListIndent =
+        info.nestedBqPreIndent > 0 ? info.nestedBqInnerIndent : info.containerBaseIndent;
+      if (
+        htmlBlockBuffer.length > 0 &&
+        (info.blockquoteDepth !== htmlBlockBqDepth || blockListIndent !== htmlBlockListIndent)
+      ) {
         flushHtmlBlock();
       }
       if (htmlBlockBuffer.length === 0) {
         htmlBlockBqDepth = info.blockquoteDepth;
+        htmlBlockListIndent = blockListIndent;
       }
       htmlBlockBuffer.push(line);
       if (!state.htmlBlock) {
@@ -6021,12 +6087,19 @@ export function rewriteRelativeLinks(
       }
     }
 
+    const lineListIndent = info.matchedListMarker
+      ? info.listContentIndent
+      : info.nestedBqPreIndent > 0
+        ? info.nestedBqInnerIndent
+        : info.containerBaseIndent;
     if (proseBuffer.length === 0) {
       proseBqDepth = info.blockquoteDepth;
+      proseListIndent = lineListIndent;
     } else if (info.blockquoteDepth > proseBqDepth) {
       // Entering a deeper blockquote interrupts the enclosing paragraph.
       flushProse();
       proseBqDepth = info.blockquoteDepth;
+      proseListIndent = lineListIndent;
     }
     proseBuffer.push(line);
     canStartDef = state.canStartBlock;
