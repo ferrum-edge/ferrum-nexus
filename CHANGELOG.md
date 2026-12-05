@@ -16,9 +16,10 @@ notes remain at their respective git tags.
   `shared` mode with `incremental` apply, which ledger, declaration and plan
   checks a switch to shared needs before it merges, how to check a live,
   correctly scoped plan before switching to exclusive, and a safe recovery
-  order (stop the deletions and wait for in-flight applies, restore an Edge
+  order (drain older applies and stop the deletions, restore an Edge
   backup with its matching Nexus backup as a point-in-time rollback of the
-  namespace, or of every namespace for a database restore, otherwise repair).
+  namespace, or of every namespace for a database restore, deleting again
+  rows it brings back that were retired since, otherwise repair).
   The provider guide's "Gateway deployment missing" notes the credential
   reissue when consumers were also lost (#790; GitForgeOps side:
   ferrum-edge/ferrum-edge-git-forge-ops#808).

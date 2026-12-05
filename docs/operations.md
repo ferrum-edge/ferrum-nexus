@@ -3777,11 +3777,14 @@ To run both safely:
    enough: shared mode still deletes rows its ledger (`.state/<env>.json`)
    records as applied by that repository once they are no longer declared,
    and overwrites rows it still declares. GitForgeOps's bundled workflow
-   applies as soon as the change merges, so on the branch, before merging,
-   remove any Nexus row from the ledger, check that
-   `gitforgeops export --env <env>` declares none of the Nexus rows, and check
-   that a `gitforgeops plan` (scoped as in step 3) shows no `DELETE`, `MODIFY`
-   or adoption of one (GitForgeOps's `docs/ownership.md`, "Sharing a
+   applies as soon as the change merges, and an apply still running the old
+   configuration can add to the ledger after you checked it. So first let
+   every GitForgeOps apply for that environment finish and merge nothing else
+   that triggers one until the switch has merged. Then, on the branch and
+   against the current ledger, remove any Nexus row from the ledger, check
+   that `gitforgeops export --env <env>` declares none of the Nexus rows, and
+   check that a `gitforgeops plan` (scoped as in step 3) shows no `DELETE`,
+   `MODIFY` or adoption of one (GitForgeOps's `docs/ownership.md`, "Sharing a
    namespace with other tools").
 3. Before switching any environment to `exclusive`, run `gitforgeops plan`
    with the new setting against the gateway and check that no `DELETE`
@@ -3799,13 +3802,11 @@ To run both safely:
 If an exclusive apply already deleted Nexus rows:
 
 1. **Stop the deletions first.** Switch that GitForgeOps environment to
-   `shared` with `incremental` apply (or stop its applies), with the branch
-   checks of step 2 above, and merge the change before repairing. Otherwise
-   the next apply deletes the repaired rows, and the credentials clients
-   reissue, again. Then wait until every GitForgeOps apply for that
-   environment that started before the merge has finished: its runs queue
-   rather than cancel each other, and a run that already checked out the old
-   configuration still applies it.
+   `shared` with `incremental` apply (or stop its applies) as step 2 above
+   describes, older applies drained and the branch checks done, and merge the
+   change before repairing. Otherwise the next apply deletes the repaired
+   rows, and the credentials clients reissue, again. Confirm that the first
+   apply after the merge ran with the shared configuration.
 2. If you have an Edge backup taken before the prune, restoring it keeps
    client credentials working, which no repair can. It is a point-in-time
    rollback, and its scope depends on the method: Edge's
@@ -3817,7 +3818,11 @@ If an exclusive apply already deleted Nexus rows:
    preserved secrets as [§5](#5-backup-and-restore) describes, then reconcile
    every change made since the snapshot across the restored scope (re-run the
    GitForgeOps apply and any other tool's deployment, repeat revocations and
-   rotations) before reopening traffic.
+   rotations) before reopening traffic. The restore also brings back rows
+   retired since the snapshot, such as routes and consumers any tool deleted;
+   GitForgeOps no longer tracks the ones it deleted and leaves them live as
+   unmanaged. Compare the restored inventory, unmanaged rows included, with
+   what should exist, and delete retired rows again.
 3. Otherwise follow steps 4 to 7 of the [cutover checklist](#cutover-checklist):
    reconcile, `POST /api/admin/gateway/repair`, then **Restore gateway
    deployment** for each API. **The repair revokes every credential the
