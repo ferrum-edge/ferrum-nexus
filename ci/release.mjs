@@ -2122,7 +2122,7 @@ function skipHtmlTagWhitespace(text, idx, blockquoteDepth = 0) {
       j += 1;
       if (blockquoteDepth > 0) {
         for (let d = 0; d < blockquoteDepth; d += 1) {
-          const m = /^ {0,3}>[ \t]?/.exec(text.slice(j));
+          const m = /^[ \t]*>[ \t]?/.exec(text.slice(j));
           if (!m) break;
           j += m[0].length;
         }
@@ -3504,6 +3504,8 @@ export function extractChangelogSection(markdown, version) {
             line,
             kind: info.kind,
             inList: state.listStack.length > 0,
+            listIndent:
+              state.listStack.length > 0 ? state.listStack[state.listStack.length - 1] : 0,
             blockquoteDepth: info.blockquoteDepth ?? 0,
           });
         }
@@ -3522,6 +3524,8 @@ export function extractChangelogSection(markdown, version) {
             line,
             kind: info.kind,
             inList: state.listStack.length > 0,
+            listIndent:
+              state.listStack.length > 0 ? state.listStack[state.listStack.length - 1] : 0,
             blockquoteDepth: info.blockquoteDepth ?? 0,
           });
         }
@@ -3642,6 +3646,7 @@ export function extractChangelogSection(markdown, version) {
           line,
           kind: info.kind,
           inList: state.listStack.length > 0,
+          listIndent: state.listStack.length > 0 ? state.listStack[state.listStack.length - 1] : 0,
           blockquoteDepth: info.blockquoteDepth ?? 0,
         });
       }
@@ -3745,6 +3750,7 @@ export function extractChangelogSection(markdown, version) {
       nextIdx += 1;
     }
     if (prevIdx >= 0 && nextIdx < captured.length) {
+      const droppedEntry = captured[idx];
       const prevEntry = captured[prevIdx];
       const nextEntry = captured[nextIdx];
       let hadBlankBetween = false;
@@ -3754,14 +3760,20 @@ export function extractChangelogSection(markdown, version) {
           break;
         }
       }
-      const wouldMergeIndentedCode =
-        prevEntry.kind === 'indented-code' && nextEntry.kind === 'indented-code';
-      const wouldMergeOrAttachList =
-        prevEntry.inList && (nextEntry.inList || nextEntry.kind === 'indented-code');
-      const wouldMergeBlockquotes =
-        prevEntry.blockquoteDepth > 0 && nextEntry.blockquoteDepth > 0 && !hadBlankBetween;
-      if (wouldMergeIndentedCode || wouldMergeOrAttachList || wouldMergeBlockquotes) {
-        bodyLines.push(['<!--', '-->'].join(' '));
+      if (!droppedEntry.inList && droppedEntry.blockquoteDepth === 0) {
+        const wouldMergeIndentedCode =
+          prevEntry.kind === 'indented-code' && nextEntry.kind === 'indented-code';
+        const wouldMergeOrAttachList =
+          prevEntry.inList && (nextEntry.inList || nextEntry.kind === 'indented-code');
+        const wouldMergeBlockquotes =
+          prevEntry.blockquoteDepth > 0 && nextEntry.blockquoteDepth > 0 && !hadBlankBetween;
+        if (wouldMergeIndentedCode || wouldMergeOrAttachList || wouldMergeBlockquotes) {
+          bodyLines.push(['<!--', '-->'].join(' '));
+        }
+      } else if (prevEntry.kind === 'indented-code' && nextEntry.kind === 'indented-code') {
+        const bqPrefix = '> '.repeat(droppedEntry.blockquoteDepth);
+        const listPad = ' '.repeat(droppedEntry.listIndent ?? 0);
+        bodyLines.push(`${bqPrefix}${listPad}${['<!--', '-->'].join(' ')}`);
       }
     }
     idx = runEnd;

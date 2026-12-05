@@ -2943,3 +2943,51 @@ test('rewriteRelativeLinks handles multiline HTML screenshots inside blockquotes
     ),
   );
 });
+
+test('extractChangelogSection preserves list-item continuity across dropped in-list defs and rewriteRelativeLinks handles 4-space-indented nested blockquote HTML screenshots', () => {
+  const commentEnd = ['-', '-', '>'].join('');
+  const root = mkdtempSync(join(tmpdir(), 'nexus-release-inlist-def-nested-bq-'));
+  mkdirSync(join(root, 'images'), { recursive: true });
+  writeFileSync(join(root, 'images', 'demo.png'), 'png');
+
+  // 1. Dropping an unused ref def between two paragraphs of the same list item must NOT insert an unindented comment that splits the list.
+  const listWithInItemDef = [
+    '## [1.2.3] - 2026-12-05',
+    '',
+    '1. Back up the databases.',
+    '',
+    '   [unused]: docs/operations.md',
+    '',
+    '   Verify the backup before upgrading.',
+    '',
+    '1. Run the migration.',
+  ].join('\n');
+  const extracted = extractChangelogSection(listWithInItemDef, '1.2.3');
+  assert.ok(extracted);
+  assert.ok(!extracted.includes('[unused]:'));
+  assert.ok(!extracted.includes(`<!-- ${commentEnd}`));
+  assert.ok(extracted.includes('1. Back up the databases.'));
+  assert.ok(extracted.includes('   Verify the backup before upgrading.'));
+  assert.ok(extracted.includes('1. Run the migration.'));
+
+  // 2. Multiline HTML screenshot inside a 4-space-indented blockquote (`10. >`).
+  const nestedBqScreenshot = [
+    '10. > <img',
+    '    >   src="images/demo.png"',
+    '    >   alt="Screenshot">',
+  ].join('\n');
+  const rewritten = rewriteRelativeLinks(nestedBqScreenshot, {
+    root,
+    repo: 'ferrum-edge/ferrum-nexus',
+    ref: 'abc123',
+    sourceFile: 'CHANGELOG.md',
+  });
+  assert.equal(
+    rewritten,
+    [
+      '10. > <img',
+      '    >   src="https://github.com/ferrum-edge/ferrum-nexus/raw/abc123/images/demo.png"',
+      '    >   alt="Screenshot">',
+    ].join('\n'),
+  );
+});
