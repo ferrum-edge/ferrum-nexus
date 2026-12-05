@@ -6,7 +6,12 @@ import { domainToASCII } from 'node:url';
 import nodemailer from 'nodemailer';
 import addressparser from 'nodemailer/lib/addressparser';
 
-import { parseSenderAddress, sameEnvelopeSender } from './sender-address.js';
+import {
+  foldHeaderField,
+  parseSenderAddress,
+  refoldFromHeader,
+  sameEnvelopeSender,
+} from './sender-address.js';
 
 // 64 + 1 + 189 = 254 octets, the most a 256-octet reverse path leaves for the address.
 const LONGEST_PATH = `${'a'.repeat(64)}@${'b'.repeat(61)}.${'c'.repeat(61)}.${'d'.repeat(60)}.test`;
@@ -16,6 +21,32 @@ const A_LABEL = domainToASCII('\u6e2c'.repeat(23));
 const UTF8_LOCAL_A_LABELS = `\u00e1@${[A_LABEL, A_LABEL, A_LABEL, A_LABEL].join('.')}.test`;
 // `"x\ yyy…"` with 60 `y`: 65 octets as written, 64 once the quoted-pair is resolved.
 const QUOTED_PAIR_64 = `Desk <"x\\ ${'y'.repeat(60)}"@acme.example>`;
+/** A quoted local part whose U+00A0 lands where Nodemailer folds the From: field. */
+const NBSP_AT_FOLD = 'Portal <"ops\u00a0desk"@notifications.account-services.example-company.test>';
+
+/** The header block's lines as sent, From: refolded the way the transport refolds it. */
+async function sentHeaderLines(value: string): Promise<string[]> {
+  const renderer = nodemailer.createTransport({ streamTransport: true, buffer: true });
+  const sender = parseSenderAddress(value);
+  assert.ok(sender, value.slice(0, 40));
+  const info = await renderer.sendMail({
+    from: { name: sender.name, address: sender.address },
+    to: 'reader@example.test',
+    text: 'x',
+  });
+  const message = refoldFromHeader(info.message as Buffer, sender);
+  assert.ok(message, value.slice(0, 40));
+  return (message.toString().split('\r\n\r\n')[0] ?? '').split('\r\n');
+}
+
+/** The From: field's physical lines: up to the next line that starts a field. */
+function fromLines(lines: readonly string[]): string[] {
+  const start = lines.findIndex((line) => line.startsWith('From:'));
+  assert.notEqual(start, -1);
+  let end = start + 1;
+  while (end < lines.length && !/^[\x21-\x39\x3b-\x7e]+:/u.test(lines[end] ?? '')) end += 1;
+  return lines.slice(start, end);
+}
 
 describe('parseSenderAddress', () => {
   for (const [value, name, address] of [
@@ -154,30 +185,78 @@ describe('parseSenderAddress', () => {
     }
   });
 
-  it('keeps every physical From: line Nodemailer writes within 998 octets', async () => {
-    const renderer = nodemailer.createTransport({ streamTransport: true, buffer: true });
+  it('keeps every physical From: line the transport writes within 998 octets', async () => {
     // A comment becomes the display name, and each `"` in it is escaped once
     // quoted. A run of quotes has no fold point, so its line cannot be folded.
     assert.equal(parseSenderAddress(`portal@example.test (${'"'.repeat(520)})`), null);
-    // Names Nodemailer folds (at spaces) or MIME-encodes into short lines are
-    // accepted however long the unfolded header would be.
+    // Names folded at spaces or MIME-encoded into short lines are accepted
+    // however long the unfolded header would be.
     const accepted = [
       `portal@example.test (${'"'.repeat(480)})`,
       `portal@example.test (${'"" '.repeat(220)})`,
       `"${'\u754c'.repeat(340)}" <portal@example.test>`,
     ];
     for (const value of accepted) {
-      const sender = parseSenderAddress(value);
-      assert.ok(sender, value.slice(0, 40));
-      const info = await renderer.sendMail({
-        from: { name: sender.name, address: sender.address },
-        to: 'reader@example.test',
-        text: 'x',
-      });
-      const head = (info.message as Buffer).toString().split(/\r\n\r\n/u)[0] ?? '';
-      for (const line of head.split(/\r?\n/u))
+      for (const line of await sentHeaderLines(value))
         assert.ok(Buffer.byteLength(line) <= 998, line.slice(0, 40));
     }
+  });
+
+  it('folds the From: field only before a space or tab', async () => {
+    const sender = parseSenderAddress(NBSP_AT_FOLD);
+    assert.ok(sender);
+    const renderer = nodemailer.createTransport({ streamTransport: true, buffer: true });
+    const info = await renderer.sendMail({
+      from: { name: sender.name, address: sender.address },
+      to: 'reader@example.test',
+      text: 'x',
+    });
+    // Nodemailer folds before any JavaScript whitespace, so its own From:
+    // field continues on a line that starts with U+00A0, which no reader unfolds.
+    const raw = fromLines((info.message as Buffer).toString().split('\r\n'));
+    assert.ok(
+      raw.slice(1).some((line) => line.startsWith('\u00a0')),
+      raw.join('|'),
+    );
+    // The transport's copy continues only on lines that start with a space or
+    // tab, and removing the CRLFs gives back the one-line field.
+    const sent = fromLines(await sentHeaderLines(NBSP_AT_FOLD));
+    for (const line of sent.slice(1)) assert.match(line, /^[ \t]/u);
+    assert.equal(sent.join(''), raw.join(''));
+    assert.equal(
+      sent.join(''),
+      'From: Portal <"ops\u00a0desk"@notifications.account-services.example-company.test>',
+    );
+
+    assert.deepEqual(foldHeaderField('From: short <a@b.example>'), ['From: short <a@b.example>']);
+    const long = `From: ${'word '.repeat(30)}<a@b.example>`;
+    const folded = foldHeaderField(long);
+    assert.ok(folded.length > 1);
+    assert.equal(folded.join(''), long);
+    for (const line of folded.slice(1)) assert.match(line, /^ \S/u);
+    // A run with no space or tab stays on one line.
+    const run = `From: ${'x'.repeat(200)} <a@b.example>`;
+    assert.deepEqual(foldHeaderField(run), ['From:', ` ${'x'.repeat(200)}`, ' <a@b.example>']);
+  });
+
+  it('refuses to send a From: field that is not the validated mailbox', async () => {
+    const sender = parseSenderAddress('Portal <portal@example.test>');
+    const other = parseSenderAddress('Portal <other@example.test>');
+    assert.ok(sender && other);
+    const renderer = nodemailer.createTransport({ streamTransport: true, buffer: true });
+    const info = await renderer.sendMail({
+      from: { name: other.name, address: other.address },
+      to: 'reader@example.test',
+      text: 'x',
+    });
+    assert.equal(refoldFromHeader(info.message as Buffer, sender), null);
+    assert.ok(refoldFromHeader(info.message as Buffer, other));
+    // No From: field, or two, is refused too.
+    assert.equal(refoldFromHeader(Buffer.from('To: a@b.example\r\n\r\nx'), sender), null);
+    const twice = Buffer.from(
+      'From: Portal <portal@example.test>\r\nFrom: Portal <portal@example.test>\r\n\r\nx',
+    );
+    assert.equal(refoldFromHeader(twice, sender), null);
   });
 
   it('refuses a folded value (CR or LF) as a control character', () => {
@@ -273,6 +352,7 @@ describe('parseSenderAddress', () => {
       'p\u00f6rtal@l\u00b7l.example',
       'portal@\u4f8b\u3048\u3002\u30c6\u30b9\u30c8',
       'Portal <"ops\u00a0desk"@acme.example>',
+      NBSP_AT_FOLD,
       '"ops..desk"@acme.example',
       'Desk <"ops..desk"@acme.example>',
       'Desk <"ops\\"desk"@acme.example>',
@@ -294,12 +374,11 @@ describe('parseSenderAddress', () => {
         text: 'x',
       });
       assert.ok(sameEnvelopeSender(info.envelope.from as string, parsed), value);
-      // Unfold the header first: a long address is folded onto a continuation line.
-      const header =
-        (info.message as Buffer)
-          .toString()
-          .replace(/\r?\n[ \t]+/g, ' ')
-          .match(/^From: (.*)\r?$/m)?.[1] ?? '';
+      // The header as the transport sends it: every continuation line starts
+      // with a space or tab, and unfolding removes only the CRLF.
+      const lines = fromLines(await sentHeaderLines(value));
+      for (const line of lines.slice(1)) assert.match(line, /^[ \t]/u, value);
+      const header = lines.join('').slice('From: '.length);
       const [inHeader] = addressparser(header);
       const headerAddress = inHeader && 'address' in inHeader ? (inHeader.address ?? '') : '';
       assert.ok(sameEnvelopeSender(headerAddress, parsed), `${value} -> ${header}`);

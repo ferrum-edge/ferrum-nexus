@@ -30,9 +30,10 @@ import MimeNode from 'nodemailer/lib/mime-node';
 const LOCAL_ATOM = /^[A-Za-z0-9!#$%&'*+/=?^_`{|}~\u0080-\u{10ffff}-]+$/u;
 /**
  * What a quoted local part may hold once unescaped (RFC 5321 `QcontentSMTP`,
- * RFC 6531 UTF-8): printable ASCII and UTF-8 other than whitespace, except
- * angle brackets, which Nodemailer's SMTP client refuses in `MAIL FROM`. `"`
- * and `\` are sent escaped. Empty content (`""`) is allowed.
+ * RFC 6531 UTF-8): printable ASCII, the space, and UTF-8 (Unicode spaces
+ * included; U+2028 and U+2029 are refused separately), except angle brackets,
+ * which Nodemailer's SMTP client refuses in `MAIL FROM`. `"` and `\` are sent
+ * escaped. Empty content (`""`) is allowed.
  */
 const QUOTED_LOCAL_CONTENT = /^[\x20-\x3b\x3d\x3f-\x7e\u0080-\u{10ffff}]*$/u;
 /**
@@ -375,22 +376,103 @@ export function sameEnvelopeSender(rendered: string, expected: SenderAddress): b
   return domain !== null && domain === expected.envelope.slice(expectedAt + 1);
 }
 
+/** The first line of a header field: its name and a colon (RFC 5322 §2.2). */
+const HEADER_FIELD_START = /^[\x21-\x39\x3b-\x7e]+:/u;
+/** The line length Nodemailer folds header fields at. */
+const FOLD_LINE_LENGTH = 76;
+
 /**
- * The physical `From:` header lines, without CRLF, that Nodemailer writes for
- * this mailbox: the transport renders `from: { name, address }` through the
- * same MIME node, which MIME-encodes a non-ASCII name and folds where it can.
+ * The `From:` field in a header block split at CRLF: the index of its first
+ * line and of the line after it, or `null` unless there is exactly one. A
+ * field runs to the next line that starts another field, so a continuation is
+ * counted even when it does not start with whitespace (see {@link foldHeaderField}).
  */
-function renderedFromLines(name: string, address: string): string[] {
+function fromFieldSpan(lines: readonly string[]): { start: number; end: number } | null {
+  const starts = lines.flatMap((line, index) => (/^From:/iu.test(line) ? [index] : []));
+  const [start] = starts;
+  if (starts.length !== 1 || start === undefined) return null;
+  let end = start + 1;
+  while (end < lines.length && !HEADER_FIELD_START.test(lines[end] ?? '')) end += 1;
+  return { start, end };
+}
+
+/**
+ * The `From:` field, unfolded onto one line, that Nodemailer writes for this
+ * mailbox: the transport renders `from: { name, address }` through the same
+ * MIME node, which MIME-encodes a non-ASCII name. Nodemailer folds before any
+ * JavaScript whitespace, U+00A0 in a quoted local part included, so its fold
+ * is removed here; the transport folds the field again with
+ * {@link foldHeaderField}.
+ */
+function renderedFromField(name: string, address: string): string | null {
   const node = new MimeNode('text/plain');
   // The pinned MIME node formats an address object itself; the published
   // types only list string values.
   node.setHeader('From', { name, address } as unknown as string);
   const lines = node.buildHeaders().split('\r\n');
-  const start = lines.findIndex((line) => /^From:/iu.test(line));
-  if (start === -1) return [];
-  let end = start + 1;
-  while (end < lines.length && /^[ \t]/u.test(lines[end] ?? '')) end += 1;
-  return lines.slice(start, end);
+  const span = fromFieldSpan(lines);
+  return span === null ? null : lines.slice(span.start, span.end).join('');
+}
+
+/**
+ * Fold one unfolded header field into physical lines, without CRLF, breaking
+ * only before a space or tab (RFC 5322 §2.2.3: a continuation line starts
+ * with WSP, and unfolding removes just the CRLF). Lines are kept near
+ * {@link FOLD_LINE_LENGTH} where a space allows it; a longer run without one
+ * stays on one line.
+ */
+export function foldHeaderField(field: string): string[] {
+  const lines: string[] = [];
+  let rest = field;
+  while (rest.length > FOLD_LINE_LENGTH) {
+    // A line must hold more than whitespace, so never break before its first
+    // other character.
+    const first = rest.search(/[^ \t]/u);
+    if (first === -1) break;
+    let cut = -1;
+    for (let index = FOLD_LINE_LENGTH; index > first; index -= 1) {
+      if (rest[index] === ' ' || rest[index] === '\t') {
+        cut = index;
+        break;
+      }
+    }
+    if (cut === -1) {
+      const next = rest.slice(FOLD_LINE_LENGTH + 1).search(/[ \t]/u);
+      if (next === -1) break;
+      cut = FOLD_LINE_LENGTH + 1 + next;
+    }
+    lines.push(rest.slice(0, cut));
+    rest = rest.slice(cut);
+  }
+  lines.push(rest);
+  return lines;
+}
+
+/**
+ * The compiled message with its `From:` field folded only at spaces and tabs,
+ * or `null` when the field is not the validated mailbox. Nodemailer folds the
+ * field before any JavaScript whitespace, so a U+00A0 in a quoted local part
+ * could start a continuation line, which no reader unfolds (RFC 5322 §2.2.3).
+ * The field, unfolded, must be the one Nodemailer renders for `sender`, must
+ * name the same mailbox when read back, and each folded line must fit 998
+ * octets.
+ */
+export function refoldFromHeader(message: Buffer, sender: SenderAddress): Buffer | null {
+  const headerEnd = message.indexOf('\r\n\r\n');
+  if (headerEnd === -1) return null;
+  const lines = message.subarray(0, headerEnd).toString('utf8').split('\r\n');
+  const span = fromFieldSpan(lines);
+  if (span === null) return null;
+  const field = lines.slice(span.start, span.end).join('');
+  if (field !== renderedFromField(sender.name, sender.address)) return null;
+  const parsed = addressparser(field.slice(field.indexOf(':') + 1));
+  const [only] = parsed;
+  if (parsed.length !== 1 || only === undefined || !('address' in only)) return null;
+  if (!sameEnvelopeSender(only.address ?? '', sender)) return null;
+  const folded = foldHeaderField(field);
+  if (folded.some((line) => Buffer.byteLength(line) > MAX_HEADER_LINE_OCTETS)) return null;
+  lines.splice(span.start, span.end - span.start, ...folded);
+  return Buffer.concat([Buffer.from(lines.join('\r\n'), 'utf8'), message.subarray(headerEnd)]);
 }
 
 /**
@@ -482,10 +564,12 @@ export function parseSenderAddress(raw: string): SenderAddress | null {
   const name = only.name ?? '';
   const address = `${local}@${domain}`;
   // Every physical `From:` line the transport writes must fit RFC 5322's
-  // 998-octet limit, or every message would exceed it. Nodemailer encodes and
-  // folds the name, so only its own rendering says how long the lines are.
-  const lines = renderedFromLines(name, address);
-  if (lines.length === 0) return null;
+  // 998-octet limit, or every message would exceed it. Nodemailer encodes the
+  // name, so only its rendering, folded as the transport folds it, says how
+  // long the lines are.
+  const field = renderedFromField(name, address);
+  if (field === null) return null;
+  const lines = foldHeaderField(field);
   if (lines.some((line) => Buffer.byteLength(line) > MAX_HEADER_LINE_OCTETS)) return null;
   return { name, address, envelope };
 }

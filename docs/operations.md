@@ -1040,8 +1040,10 @@ or `IPv6:` address literals are accepted. Limits:
   settings field (a character outside the Basic Multilingual Plane, such as an
   emoji, counts as two). These are input limits of its own, separate from
   SMTP's. Each line of the `From:` header Nexus writes from it must fit 998
-  octets. Long names fold at spaces and non-ASCII names are MIME-encoded, so
-  only a long run without a space, such as many `"` in a row, can exceed it.
+  octets. Nexus folds that header only at spaces and tabs (never at a Unicode
+  space such as U+00A0, which stays as written), and non-ASCII names are
+  MIME-encoded, so only a long run without a space, such as many `"` in a row,
+  can exceed it.
 
 Startup and `npm run migrate` refuse any other non-blank `NEXUS_EMAIL_FROM`,
 and the settings API refuses any other From address with

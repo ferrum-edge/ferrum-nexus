@@ -42,6 +42,7 @@ import { memoizeByRevision } from '../lib/revision-memo.js';
 import {
   parseSenderAddress,
   reversePathProblem,
+  refoldFromHeader,
   sameEnvelopeSender,
   SENDER_ADDRESS_RULE,
 } from '../lib/sender-address.js';
@@ -387,6 +388,14 @@ export function createSmtpTransport(
       if (!Buffer.isBuffer(compiled.message)) {
         throw new Error('SMTP MIME renderer returned no buffer');
       }
+      // Nodemailer folds the `From:` field before any JavaScript whitespace,
+      // so a U+00A0 in a quoted local part could start a continuation line
+      // that no reader unfolds. Fold it again at spaces and tabs only, after
+      // checking that it names the validated mailbox.
+      const message = refoldFromHeader(compiled.message, sender);
+      if (message === null) {
+        throw invalidSenderError('the rendered From header does not name the configured mailbox');
+      }
       phase = 'before-data';
       connection = new SMTPConnection({
         host: settings.host ?? '',
@@ -424,7 +433,7 @@ export function createSmtpTransport(
         const send = (): void => {
           try {
             checkDeadline();
-            source = Readable.from([compiled.message]);
+            source = Readable.from([message]);
             source.once('resume', () => {
               if (smtp._currentDataStream) phase = 'data-in-flight';
             });

@@ -482,6 +482,53 @@ describe('real SMTP transport compatibility', { timeout: 30_000 }, () => {
     }
   });
 
+  it('folds the From: header only at a space or tab, keeping a quoted U+00A0', async () => {
+    // Long enough that the U+00A0 lands where Nodemailer folds the header.
+    const from_address =
+      'Portal <"ops\u00a0desk"@notifications.account-services.example-company.test>';
+    const field = `From: ${from_address}`;
+    const header = (message: string): string[] => {
+      const lines = (message.split('\r\n\r\n')[0] ?? '').split('\r\n');
+      const start = lines.findIndex((line) => line.startsWith('From:'));
+      let end = start + 1;
+      while (end < lines.length && !/^[\x21-\x39\x3b-\x7e]+:/u.test(lines[end] ?? '')) end += 1;
+      return lines.slice(start, end);
+    };
+    try {
+      const saved = await harness.authed(admin, {
+        method: 'PUT',
+        url: '/api/admin/settings',
+        payload: { smtp: { from_address } },
+      });
+      assert.equal(saved.statusCode, 200, saved.body);
+      relay.messages.length = 0;
+      const probe = await harness.authed(admin, {
+        method: 'POST',
+        url: '/api/admin/settings/smtp-test',
+        payload: { to_email: 'reader@example.test' },
+      });
+      assert.deepEqual(probe.json<SmtpTestResponse>(), { ok: true, error: null });
+      const queued = await harness.services.email.enqueue({
+        to: 'reader@example.test',
+        templateKey: 'password_reset',
+        vars: { reset_url: 'http://127.0.0.1:5173/reset-password?token=fold-reset' },
+      });
+      await harness.tick();
+      assert.equal((await harness.store.emailOutbox.findById(queued.entry.id))?.status, 'sent');
+      // Both the probe and the queued reset: each continuation line starts with
+      // a space or tab (RFC 5322 §2.2.3), so unfolding gives back the sender.
+      assert.equal(relay.messages.length, 2);
+      for (const message of relay.messages) {
+        const lines = header(message);
+        assert.ok(lines.length > 1, lines.join('|'));
+        for (const line of lines.slice(1)) assert.match(line, /^[ \t]/u, lines.join('|'));
+        assert.equal(lines.join(''), field);
+      }
+    } finally {
+      await harness.store.settings.delete('smtp');
+    }
+  });
+
   for (const [label, offer] of [
     ['does not mention it', false],
     ['only mentions it in its greeting and in another keyword', 'mentioned'],
