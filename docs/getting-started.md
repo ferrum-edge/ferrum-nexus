@@ -112,9 +112,10 @@ Three settings need explaining:
 
 - **`FERRUM_NAMESPACE` must be the same on the gateway and the portal.** The
   Admin API accepts writes into any namespace, but a gateway's proxy listener
-  routes only its own (`ferrum` when unset). If the two differ, publishing
-  still succeeds and the catalog still shows an invoke URL, but every call
-  answers `404`. This walkthrough uses `nexus` on both sides;
+  routes only its own (`ferrum` when unset), so a route written into another
+  namespace would answer every call with `404`. Nexus checks this before it
+  writes: on a mismatch it refuses to publish with
+  `409 EDGE_NAMESPACE_UNSERVED`. This walkthrough uses `nexus` on both sides;
   [step 3](#3-set-up-ferrum-nexus) shows how the portal reports a mismatch.
 - **`--add-host=host.docker.internal:host-gateway`** lets the container reach
   services on your host by that name. Docker Desktop provides it anyway; plain
@@ -311,8 +312,8 @@ curl -s http://127.0.0.1:8787/api/health -b admin.txt | jq '.edge | {status, rea
 ```
 
 `configured` is the portal's `FERRUM_NAMESPACE`. `active` is `null` because
-the gateway names its namespace only to an admin token that covers it, and the
-portal's token is scoped to the portal's own namespace. Read the gateway's
+the portal's admin token is scoped to the portal's own namespace, and the
+gateway does not name a namespace outside that scope to it. Read the gateway's
 namespace from the container you started in step 2:
 
 ```bash
