@@ -1636,10 +1636,21 @@ function classifyMarkdownLine(lines, index, state) {
   // GFM footnote definitions (`[^id]: ...`) allow 4-space-indented continuation
   // paragraphs without turning them into indented code blocks.
   let isFootnoteDefStart = false;
-  if (relIndent <= 3 && FOOTNOTE_DEF_START_PATTERN.test(content)) {
-    isFootnoteDefStart = true;
-    if (!nestedBqInsideList && !matchedListMarker) {
-      state.listStack.push(baseIndent + 4);
+  let isEmptyFootnoteDefStart = false;
+  if (relIndent <= 3) {
+    const fnMatch = FOOTNOTE_DEF_START_PATTERN.exec(content);
+    if (fnMatch) {
+      isFootnoteDefStart = true;
+      isEmptyFootnoteDefStart = fnMatch[2].trim() === '';
+      if (nestedBqInsideList) {
+        state.nestedBqListStack.push(baseIndent + 4);
+      } else if (!matchedListMarker) {
+        state.listStack.push(baseIndent + 4);
+      } else {
+        state.listStack.push(
+          (state.listStack.length > 0 ? state.listStack[state.listStack.length - 1] : 0) + 4,
+        );
+      }
     }
   }
 
@@ -1763,6 +1774,7 @@ function classifyMarkdownLine(lines, index, state) {
   state.canStartBlock =
     (info.kind === 'comment' && !isInlineComment) ||
     (matchedListMarker && content.trim() === '') ||
+    isEmptyFootnoteDefStart ||
     blockBoundary ||
     isSetextUnderline;
   return {
@@ -2099,12 +2111,35 @@ function findAutolinkEnd(text, startIdx) {
   return -1;
 }
 
+function skipHtmlTagWhitespace(text, idx, blockquoteDepth = 0) {
+  let j = idx;
+  while (j < text.length) {
+    if (text[j] === ' ' || text[j] === '\t' || text[j] === '\r') {
+      j += 1;
+      continue;
+    }
+    if (text[j] === '\n') {
+      j += 1;
+      if (blockquoteDepth > 0) {
+        for (let d = 0; d < blockquoteDepth; d += 1) {
+          const m = /^ {0,3}>[ \t]?/.exec(text.slice(j));
+          if (!m) break;
+          j += m[0].length;
+        }
+      }
+      continue;
+    }
+    break;
+  }
+  return j;
+}
+
 /**
  * Return the index of the closing `>` if `text` starts with a CommonMark §6.6
  * inline raw HTML tag (open tag, closing tag, processing instruction,
  * declaration, or CDATA — excluding `<!--` comments) at `startIdx`, or `-1`.
  */
-function findInlineHtmlTagEnd(text, startIdx) {
+function findInlineHtmlTagEnd(text, startIdx, { blockquoteDepth = 0 } = {}) {
   if (text[startIdx] !== '<' || text.startsWith('<!--', startIdx)) return -1;
   const next = text[startIdx + 1];
   if (!next) return -1;
@@ -2128,12 +2163,7 @@ function findInlineHtmlTagEnd(text, startIdx) {
     if (i >= text.length || !/[A-Za-z]/.test(text[i])) return -1;
     i += 1;
     while (i < text.length && /[A-Za-z0-9-]/.test(text[i])) i += 1;
-    while (
-      i < text.length &&
-      (text[i] === ' ' || text[i] === '\t' || text[i] === '\r' || text[i] === '\n')
-    ) {
-      i += 1;
-    }
+    i = skipHtmlTagWhitespace(text, i, blockquoteDepth);
     return text[i] === '>' ? i : -1;
   }
 
@@ -2143,12 +2173,7 @@ function findInlineHtmlTagEnd(text, startIdx) {
 
   while (i < text.length) {
     const wsStart = i;
-    while (
-      i < text.length &&
-      (text[i] === ' ' || text[i] === '\t' || text[i] === '\r' || text[i] === '\n')
-    ) {
-      i += 1;
-    }
+    i = skipHtmlTagWhitespace(text, i, blockquoteDepth);
     const sawWs = i > wsStart;
 
     if (text[i] === '>') return i;
@@ -2160,20 +2185,10 @@ function findInlineHtmlTagEnd(text, startIdx) {
     while (i < text.length && /[A-Za-z0-9_.:-]/.test(text[i])) i += 1;
 
     const afterName = i;
-    while (
-      i < text.length &&
-      (text[i] === ' ' || text[i] === '\t' || text[i] === '\r' || text[i] === '\n')
-    ) {
-      i += 1;
-    }
+    i = skipHtmlTagWhitespace(text, i, blockquoteDepth);
     if (text[i] === '=') {
       i += 1;
-      while (
-        i < text.length &&
-        (text[i] === ' ' || text[i] === '\t' || text[i] === '\r' || text[i] === '\n')
-      ) {
-        i += 1;
-      }
+      i = skipHtmlTagWhitespace(text, i, blockquoteDepth);
       if (text[i] === '"' || text[i] === "'") {
         const quote = text[i];
         const closeQuote = text.indexOf(quote, i + 1);
@@ -4304,7 +4319,7 @@ function rewriteHtmlSrcsetValue(rawValue, quote, ctx) {
   };
 }
 
-function rewriteHtmlTagAttributes(tag, ctx) {
+function rewriteHtmlTagAttributes(tag, ctx, { blockquoteDepth = 0 } = {}) {
   if (
     !tag.startsWith('<') ||
     tag.length < 3 ||
@@ -4324,7 +4339,7 @@ function rewriteHtmlTagAttributes(tag, ctx) {
   let i = nameMatch[0].length;
   while (i < tag.length) {
     const wsStart = i;
-    while (i < tag.length && /[ \t\r\n]/.test(tag[i])) i += 1;
+    i = skipHtmlTagWhitespace(tag, i, blockquoteDepth);
     out += tag.slice(wsStart, i);
     if (i >= tag.length) break;
     if (tag[i] === '>' || (tag[i] === '/' && tag[i + 1] === '>')) {
@@ -4343,13 +4358,13 @@ function rewriteHtmlTagAttributes(tag, ctx) {
     out += tag.slice(attrStart, i);
 
     const eqWsStart = i;
-    while (i < tag.length && /[ \t\r\n]/.test(tag[i])) i += 1;
+    i = skipHtmlTagWhitespace(tag, i, blockquoteDepth);
     if (tag[i] !== '=') {
       out += tag.slice(eqWsStart, i);
       continue;
     }
     i += 1;
-    while (i < tag.length && /[ \t\r\n]/.test(tag[i])) i += 1;
+    i = skipHtmlTagWhitespace(tag, i, blockquoteDepth);
     out += tag.slice(eqWsStart, i);
 
     const isUrlAttr = Object.prototype.hasOwnProperty.call(attrMap, attrName);
@@ -4395,7 +4410,7 @@ function rewriteHtmlTagAttributes(tag, ctx) {
   return out;
 }
 
-function rewriteHtmlBlockText(blockText, ctx) {
+function rewriteHtmlBlockText(blockText, ctx, { blockquoteDepth = 0 } = {}) {
   let out = '';
   let i = 0;
   while (i < blockText.length) {
@@ -4410,7 +4425,7 @@ function rewriteHtmlBlockText(blockText, ctx) {
       break;
     }
     if (blockText[i] === '<') {
-      const tagEnd = findInlineHtmlTagEnd(blockText, i);
+      const tagEnd = findInlineHtmlTagEnd(blockText, i, { blockquoteDepth });
       if (tagEnd !== -1) {
         const tag = blockText.slice(i, tagEnd + 1);
         const rawTextTag = /^<(script|style|textarea)(?:[ \t\r\n/>]|$)/i.exec(tag);
@@ -4422,8 +4437,7 @@ function rewriteHtmlBlockText(blockText, ctx) {
           while (searchPos < blockText.length) {
             const idx = lowerBlock.indexOf(closePrefix, searchPos);
             if (idx === -1) break;
-            let k = idx + closePrefix.length;
-            while (k < blockText.length && /[ \t\r\n]/.test(blockText[k])) k += 1;
+            const k = skipHtmlTagWhitespace(blockText, idx + closePrefix.length, blockquoteDepth);
             if (blockText[k] === '>') {
               closeEndPos = k + 1;
               break;
@@ -4438,7 +4452,7 @@ function rewriteHtmlBlockText(blockText, ctx) {
           out += blockText.slice(i);
           break;
         }
-        out += rewriteHtmlTagAttributes(tag, ctx);
+        out += rewriteHtmlTagAttributes(tag, ctx, { blockquoteDepth });
         i = tagEnd + 1;
         continue;
       }
@@ -4449,7 +4463,11 @@ function rewriteHtmlBlockText(blockText, ctx) {
   return out;
 }
 
-function rewriteInlineLinksInText(text, ctx, { allowBlockquoteContinuation = false } = {}) {
+function rewriteInlineLinksInText(
+  text,
+  ctx,
+  { allowBlockquoteContinuation = false, blockquoteDepth = 0 } = {},
+) {
   let out = '';
   let i = 0;
 
@@ -4494,9 +4512,9 @@ function rewriteInlineLinksInText(text, ctx, { allowBlockquoteContinuation = fal
         i = autolinkEnd + 1;
         continue;
       }
-      const htmlTagEnd = findInlineHtmlTagEnd(text, i);
+      const htmlTagEnd = findInlineHtmlTagEnd(text, i, { blockquoteDepth });
       if (htmlTagEnd !== -1) {
-        out += rewriteHtmlTagAttributes(text.slice(i, htmlTagEnd + 1), ctx);
+        out += rewriteHtmlTagAttributes(text.slice(i, htmlTagEnd + 1), ctx, { blockquoteDepth });
         i = htmlTagEnd + 1;
         continue;
       }
@@ -4524,6 +4542,7 @@ function rewriteInlineLinksInText(text, ctx, { allowBlockquoteContinuation = fal
         if (tail) {
           const innerLabel = rewriteInlineLinksInText(text.slice(i + 1, closeBracket), ctx, {
             allowBlockquoteContinuation,
+            blockquoteDepth,
           });
           const rawTarget = text.slice(tail.targetStart, tail.targetEnd);
           const rewritten = rewriteRelativeTarget(rawTarget, { ...ctx, isImage });
@@ -4577,7 +4596,8 @@ export function rewriteRelativeLinks(
   const out = [];
   const proseBuffer = [];
   const htmlBlockBuffer = [];
-  let proseInBlockquote = false;
+  let htmlBlockBqDepth = 0;
+  let proseBqDepth = 0;
   let gfmTablePhase = 0;
   let tableBqDepth = 0;
   let tableBaseIndent = 0;
@@ -4592,19 +4612,23 @@ export function rewriteRelativeLinks(
 
   function flushHtmlBlock() {
     if (htmlBlockBuffer.length === 0) return;
-    out.push(rewriteHtmlBlockText(htmlBlockBuffer.join('\n'), ctx));
+    out.push(
+      rewriteHtmlBlockText(htmlBlockBuffer.join('\n'), ctx, { blockquoteDepth: htmlBlockBqDepth }),
+    );
     htmlBlockBuffer.length = 0;
+    htmlBlockBqDepth = 0;
   }
 
   function flushProse() {
     if (proseBuffer.length === 0) return;
     out.push(
       rewriteInlineLinksInText(proseBuffer.join('\n'), ctx, {
-        allowBlockquoteContinuation: proseInBlockquote,
+        allowBlockquoteContinuation: proseBqDepth > 0,
+        blockquoteDepth: proseBqDepth,
       }),
     );
     proseBuffer.length = 0;
-    proseInBlockquote = false;
+    proseBqDepth = 0;
   }
 
   for (let i = 0; i < lines.length; i += 1) {
@@ -4613,6 +4637,12 @@ export function rewriteRelativeLinks(
     if (info.kind === 'html-block' && !info.isRawHtmlBlock) {
       flushProse();
       gfmTablePhase = 0;
+      if (htmlBlockBuffer.length > 0 && info.blockquoteDepth !== htmlBlockBqDepth) {
+        flushHtmlBlock();
+      }
+      if (htmlBlockBuffer.length === 0) {
+        htmlBlockBqDepth = info.blockquoteDepth;
+      }
       htmlBlockBuffer.push(line);
       canStartDef = true;
       continue;
@@ -4714,10 +4744,10 @@ export function rewriteRelativeLinks(
           }
         }
         if (proseBuffer.length === 0) {
-          proseInBlockquote = info.blockquoteDepth > 0;
-        } else if (!proseInBlockquote && info.blockquoteDepth > 0) {
+          proseBqDepth = info.blockquoteDepth;
+        } else if (info.blockquoteDepth > proseBqDepth) {
           flushProse();
-          proseInBlockquote = true;
+          proseBqDepth = info.blockquoteDepth;
         }
         proseBuffer.push(line);
         canStartDef = false;
@@ -4732,7 +4762,7 @@ export function rewriteRelativeLinks(
       }
 
       if (!info.startedInsideComment) {
-        if (proseBuffer.length === 0) proseInBlockquote = info.blockquoteDepth > 0;
+        if (proseBuffer.length === 0) proseBqDepth = info.blockquoteDepth;
         if (info.unclosedCommentIdx !== -1) {
           proseBuffer.push(line.slice(0, info.unclosedCommentIdx));
           flushProse();
@@ -4782,6 +4812,7 @@ export function rewriteRelativeLinks(
       out.push(
         rewriteInlineLinksInText(line, ctx, {
           allowBlockquoteContinuation: info.blockquoteDepth > 0,
+          blockquoteDepth: info.blockquoteDepth,
         }),
       );
       canStartDef = true;
@@ -4831,11 +4862,11 @@ export function rewriteRelativeLinks(
     }
 
     if (proseBuffer.length === 0) {
-      proseInBlockquote = info.blockquoteDepth > 0;
-    } else if (!proseInBlockquote && info.blockquoteDepth > 0) {
-      // Entering a blockquote interrupts a non-quoted paragraph.
+      proseBqDepth = info.blockquoteDepth;
+    } else if (info.blockquoteDepth > proseBqDepth) {
+      // Entering a deeper blockquote interrupts the enclosing paragraph.
       flushProse();
-      proseInBlockquote = true;
+      proseBqDepth = info.blockquoteDepth;
     }
     proseBuffer.push(line);
     canStartDef = state.canStartBlock;

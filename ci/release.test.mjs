@@ -2878,3 +2878,68 @@ test('rewriteRelativeLinks quotes rewritten unquoted HTML attrs, encodes pipes i
     ),
   );
 });
+
+test('rewriteRelativeLinks handles multiline HTML screenshots inside blockquotes and link defs starting a footnote body', () => {
+  const root = mkdtempSync(join(tmpdir(), 'nexus-release-bq-html-fn-def-'));
+  mkdirSync(join(root, 'docs', 'screenshots'), { recursive: true });
+  writeFileSync(join(root, 'docs', 'screenshots', 'catalog.png'), 'png');
+  writeFileSync(join(root, 'docs', 'operations.md'), '# Operations\n');
+
+  writeFileSync(
+    join(root, 'CHANGELOG.md'),
+    [
+      '## [1.2.3] - 2026-12-05',
+      '',
+      'See the migration note.[^migration]',
+      '',
+      '> <img',
+      '>   src="docs/screenshots/catalog.png"',
+      '>   alt="Catalog">',
+      '',
+      '> <p align="center">',
+      '>   <img',
+      '>     src="docs/screenshots/catalog.png"',
+      '>     alt="Centered"',
+      '>   />',
+      '> </p>',
+      '',
+      '> Inline screenshot: <img',
+      '>   src="docs/screenshots/catalog.png"',
+      '>   width="600">',
+      '',
+      '## [1.2.2] - 2026-11-01',
+      '',
+      '[^migration]:',
+      '    [guide]: docs/operations.md',
+      '    See [the guide][guide].',
+    ].join('\n'),
+  );
+
+  const resolved = resolveReleaseNotes({
+    root,
+    tag: 'v1.2.3',
+    repo: 'ferrum-edge/ferrum-nexus',
+    ref: 'abc123',
+  });
+  assert.equal(resolved.source, 'CHANGELOG.md');
+  assert.ok(
+    resolved.body.includes(
+      '> <img\n>   src="https://github.com/ferrum-edge/ferrum-nexus/raw/abc123/docs/screenshots/catalog.png"\n>   alt="Catalog">',
+    ),
+  );
+  assert.ok(
+    resolved.body.includes(
+      '> <p align="center">\n>   <img\n>     src="https://github.com/ferrum-edge/ferrum-nexus/raw/abc123/docs/screenshots/catalog.png"\n>     alt="Centered"\n>   />\n> </p>',
+    ),
+  );
+  assert.ok(
+    resolved.body.includes(
+      '> Inline screenshot: <img\n>   src="https://github.com/ferrum-edge/ferrum-nexus/raw/abc123/docs/screenshots/catalog.png"\n>   width="600">',
+    ),
+  );
+  assert.ok(
+    resolved.body.includes(
+      '[^migration]:\n    [guide]: https://github.com/ferrum-edge/ferrum-nexus/blob/abc123/docs/operations.md\n    See [the guide][guide].',
+    ),
+  );
+});

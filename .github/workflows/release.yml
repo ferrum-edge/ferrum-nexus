@@ -23,7 +23,7 @@ permissions:
 
 concurrency:
   group: >-
-    release-${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', inputs.tag) || github.ref }}
+    ${{ github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && format('release-invalid-dispatch-{0}', github.run_id) || format('release-{0}', github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', inputs.tag) || github.ref) }}
   cancel-in-progress: false
 
 jobs:
