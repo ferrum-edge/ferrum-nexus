@@ -1924,3 +1924,39 @@ test('resolveReleaseNotes and releaseNotesMatchesNexusTag handle quoted-list mul
     true,
   );
 });
+
+test('resolveReleaseNotes treats unclosed inline <!-- as literal text and preserves plain ref destinations with escaped >', () => {
+  const root = mkdtempSync(join(tmpdir(), 'nexus-release-inline-comment-ref-'));
+  mkdirSync(join(root, 'docs'), { recursive: true });
+  writeFileSync(join(root, 'docs', 'operations.md'), '# Operations\n');
+  writeFileSync(
+    join(root, 'CHANGELOG.md'),
+    [
+      '## [1.2.3] - 2026-12-05',
+      '',
+      'Show the marker <!-- in a template and see [Guide][install].',
+      '',
+      '## [1.2.2] - 2026-11-01',
+      '',
+      'Old notes must not appear.',
+      '',
+      '[install]: docs/operations.md?filter=size\\>10',
+    ].join('\n'),
+  );
+
+  const resolved = resolveReleaseNotes({
+    root,
+    tag: 'v1.2.3',
+    repo: 'ferrum-edge/ferrum-nexus',
+    ref: 'abc123',
+  });
+  assert.equal(resolved.source, 'CHANGELOG.md');
+  assert.equal(
+    resolved.body,
+    [
+      'Show the marker <!-- in a template and see [Guide][install].',
+      '',
+      '[install]: https://github.com/ferrum-edge/ferrum-nexus/blob/abc123/docs/operations.md?filter=size%3E10',
+    ].join('\n'),
+  );
+});

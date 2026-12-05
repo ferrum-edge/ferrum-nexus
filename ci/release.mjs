@@ -589,27 +589,61 @@ function findClosingCodeSpan(text, startIdx, tickCount) {
   return -1;
 }
 
-function parseSingleLineRefDefTail(line, startIdx) {
-  let j = startIdx;
-  while (j < line.length && (line[j] === ' ' || line[j] === '\t')) j += 1;
-  if (j >= line.length) return -1;
+/**
+ * Parse a CommonMark §6.3 link destination at the start of `text` (after optional
+ * leading spaces/tabs). Supports both `<...>` angle-bracketed destinations and
+ * plain destinations (including escaped or unescaped `<`/`>` after the first
+ * character and balanced parentheses). Returns `{ leadingWs, dest, rest }` or `null`.
+ */
+function parseRefDefDestination(text) {
+  let j = 0;
+  while (j < text.length && (text[j] === ' ' || text[j] === '\t')) j += 1;
+  const destStart = j;
+  if (j >= text.length) return null;
 
-  if (line[j] === '<') {
+  if (text[j] === '<') {
     j += 1;
-    while (j < line.length && line[j] !== '>') {
-      if (line[j] === '\\' && j + 1 < line.length) {
+    while (j < text.length && text[j] !== '>') {
+      if (text[j] === '<' || text[j] === '\r' || text[j] === '\n') return null;
+      if (text[j] === '\\' && j + 1 < text.length) {
         j += 2;
         continue;
       }
       j += 1;
     }
-    if (j >= line.length || line[j] !== '>') return -1;
+    if (j >= text.length || text[j] !== '>') return null;
     j += 1;
   } else {
-    const destStart = j;
-    while (j < line.length && line[j] !== ' ' && line[j] !== '\t') j += 1;
-    if (j === destStart) return -1;
+    let parenDepth = 0;
+    while (j < text.length) {
+      const code = text.charCodeAt(j);
+      if (code <= 0x20 || code === 0x7f) break;
+      if (text[j] === '\\' && j + 1 < text.length) {
+        j += 2;
+        continue;
+      }
+      if (text[j] === '(') {
+        parenDepth += 1;
+      } else if (text[j] === ')') {
+        if (parenDepth === 0) return null;
+        parenDepth -= 1;
+      }
+      j += 1;
+    }
+    if (j === destStart || parenDepth !== 0) return null;
   }
+
+  return {
+    leadingWs: text.slice(0, destStart),
+    dest: text.slice(destStart, j),
+    rest: text.slice(j),
+  };
+}
+
+function parseSingleLineRefDefTail(line, startIdx) {
+  const parsed = parseRefDefDestination(line.slice(startIdx));
+  if (!parsed) return -1;
+  let j = startIdx + parsed.leadingWs.length + parsed.dest.length;
 
   const wsStart = j;
   while (j < line.length && (line[j] === ' ' || line[j] === '\t')) j += 1;
@@ -647,6 +681,7 @@ function scanLineHtmlComments(
   findLinkTail = null,
   lineIndex = -1,
   findRefDefTitleEnd = null,
+  { type2CommentCol = -1, canCloseCommentInParagraph = null } = {},
 ) {
   const startedInside = state.inComment;
   let visible = '';
@@ -774,8 +809,21 @@ function scanLineHtmlComments(
     }
 
     if (line.startsWith('<!--', i)) {
-      state.inComment = true;
-      unclosedCommentIdx = i;
+      const closesOnThisLine = line.indexOf('-->', i + 4) !== -1;
+      const startsType2Block = type2CommentCol !== -1 && i === type2CommentCol;
+      if (
+        closesOnThisLine ||
+        startsType2Block ||
+        (canCloseCommentInParagraph && canCloseCommentInParagraph())
+      ) {
+        state.inComment = true;
+        unclosedCommentIdx = i;
+        i += 4;
+        continue;
+      }
+      // CommonMark §6.6: an unclosed mid-paragraph `<!--` that has no closing
+      // `-->` before the paragraph ends is literal text, not a multi-block comment.
+      visible += '<!--';
       i += 4;
       continue;
     }
@@ -1091,6 +1139,19 @@ function findMultilineLinkTail(lines, index, openParenIdx, blockquoteDepth, base
   return null;
 }
 
+function paragraphHasClosingHtmlComment(lines, currentIndex, blockquoteDepth, baseListIndent) {
+  for (let j = currentIndex + 1; j < lines.length; j += 1) {
+    const nextLine = lines[j];
+    if (isParagraphInterruptingLine(nextLine, blockquoteDepth, baseListIndent)) {
+      return false;
+    }
+    if (nextLine.includes('-->')) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function findMultilineRefDefTitleEnd(
   lines,
   index,
@@ -1099,10 +1160,15 @@ function findMultilineRefDefTitleEnd(
   baseListIndent,
   nestedBqPreIndent = 0,
 ) {
-  const rest = lines[index].slice(afterColonIdx);
-  const destMatch = /^([ \t]*)(<(?:\\.|[^\\>\r\n])+>|[^\s<>]+)([ \t]+)(["'(])/.exec(rest);
-  if (!destMatch) return null;
-  const openerIdx = afterColonIdx + destMatch[1].length + destMatch[2].length + destMatch[3].length;
+  const parsedDest = parseRefDefDestination(lines[index].slice(afterColonIdx));
+  if (!parsedDest) return null;
+  const titleStartMatch = /^([ \t]+)(["'(])/.exec(parsedDest.rest);
+  if (!titleStartMatch) return null;
+  const openerIdx =
+    afterColonIdx +
+    parsedDest.leadingWs.length +
+    parsedDest.dest.length +
+    titleStartMatch[1].length;
   const titleRes = consumeReferenceTitle(
     lines,
     index,
@@ -1169,7 +1235,31 @@ function classifyMarkdownLine(lines, index, state) {
       commentRest.trim() !== '' &&
       measureLeadingIndent(commentRest) < state.comment.containerIndent;
     if (!leftBlockquote && !dedentedOutOfList) {
-      const info = scanLineHtmlComments(line, state.comment);
+      const activeCommentBq = state.comment.blockquoteDepth;
+      const activeCommentIndent = state.comment.containerIndent;
+      const activeCommentPreBq = state.comment.preBqIndent;
+      const info = scanLineHtmlComments(
+        line,
+        state.comment,
+        (ticks) =>
+          paragraphHasClosingCodeSpan(lines, index, ticks, activeCommentBq, activeCommentIndent),
+        (openParenIdx) =>
+          findMultilineLinkTail(lines, index, openParenIdx, activeCommentBq, activeCommentIndent),
+        index,
+        (afterColonIdx) =>
+          findMultilineRefDefTitleEnd(
+            lines,
+            index,
+            afterColonIdx,
+            activeCommentBq,
+            activeCommentIndent,
+            activeCommentPreBq,
+          ),
+        {
+          canCloseCommentInParagraph: () =>
+            paragraphHasClosingHtmlComment(lines, index, activeCommentBq, activeCommentIndent),
+        },
+      );
       state.inIndentedCode = false;
       if (!state.comment.inComment) {
         state.comment.containerIndent = 0;
@@ -1590,6 +1680,10 @@ function classifyMarkdownLine(lines, index, state) {
     state.comment.codeSpanTicks = 0;
   }
 
+  const type2CommentCol =
+    /^ {0,3}<!--/.test(content) && line.endsWith(content)
+      ? line.length - content.length + content.indexOf('<!--')
+      : -1;
   const info = scanLineHtmlComments(
     line,
     state.comment,
@@ -1606,6 +1700,11 @@ function classifyMarkdownLine(lines, index, state) {
         containerIndent,
         nestedBqInsideList ? nestedBqPreIndent : 0,
       ),
+    {
+      type2CommentCol,
+      canCloseCommentInParagraph: () =>
+        paragraphHasClosingHtmlComment(lines, index, effectiveBqDepth, containerIndent),
+    },
   );
   if (state.comment.inComment) {
     state.comment.containerIndent = containerIndent;
@@ -1836,15 +1935,16 @@ function parseReferenceDefinition(
     dedentedLines.push(destLineContent);
   }
 
-  const destMatch = /^([ \t]*)(<(?:\\.|[^\\>\r\n])+>|[^\s<>]+)(.*)$/.exec(destLineContent);
-  if (!destMatch) return null;
-  const afterDest = destMatch[3];
+  const parsedDest = parseRefDefDestination(destLineContent);
+  if (!parsedDest) return null;
+  const afterDest = parsedDest.rest;
   let endIndex = destLineIdx;
 
   if (afterDest.trim() !== '') {
     const titleStartMatch = /^([ \t]+)(["'(])/.exec(afterDest);
     if (!titleStartMatch) return null;
-    const openerIdx = destMatch[1].length + destMatch[2].length + titleStartMatch[1].length;
+    const openerIdx =
+      parsedDest.leadingWs.length + parsedDest.dest.length + titleStartMatch[1].length;
     const titleRes = consumeReferenceTitle(
       lines,
       destLineIdx,
@@ -3430,20 +3530,18 @@ export function rewriteRelativeLinks(
       }
       if (def.destLineIdx === def.headerEndLineIdx) {
         const afterColon = def.headerSplit.content.slice(def.headerContentUpToColon.length);
-        const destMatch = /^([ \t]*)(<(?:\\.|[^\\>\r\n])+>|[^\s<>]+)(.*)$/.exec(afterColon);
+        const parsedDest = parseRefDefDestination(afterColon);
         out.push(
-          destMatch
-            ? `${def.headerSplit.prefix}${def.headerContentUpToColon}${destMatch[1]}${rewriteRelativeTarget(destMatch[2], defCtx)}${destMatch[3]}`
+          parsedDest
+            ? `${def.headerSplit.prefix}${def.headerContentUpToColon}${parsedDest.leadingWs}${rewriteRelativeTarget(parsedDest.dest, defCtx)}${parsedDest.rest}`
             : lines[def.destLineIdx],
         );
       } else {
         const nextSplit = def.destSplit;
-        const nextDest = nextSplit
-          ? /^([ \t]*)(<(?:\\.|[^\\>\r\n])+>|[^\s<>]+)(.*)$/.exec(nextSplit.content)
-          : null;
+        const nextDest = nextSplit ? parseRefDefDestination(nextSplit.content) : null;
         out.push(
           nextDest
-            ? `${nextSplit.prefix}${nextDest[1]}${rewriteRelativeTarget(nextDest[2], defCtx)}${nextDest[3]}`
+            ? `${nextSplit.prefix}${nextDest.leadingWs}${rewriteRelativeTarget(nextDest.dest, defCtx)}${nextDest.rest}`
             : lines[def.destLineIdx],
         );
       }
