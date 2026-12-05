@@ -34,8 +34,8 @@ without the web UI. The matching UI steps are noted as you go.
 
 - **Node.js `^22.22.2 || ^24.15.0 || >=26.0.0`**. Node 23 and 25 are not supported.
 - **Build tools for `npm install`**: Python 3, plus `make` on Linux and macOS or
-  the Visual Studio C++ Build Tools on Windows. There is an install without them
-  (see below).
+  Build Tools for Visual Studio 2022 on Windows. There is an install without
+  them (see below).
 - **To run from source: Linux, macOS or Windows, on x64 or arm64.** On a glibc
   Linux, SQLite's prebuilt binary also needs glibc 2.34 and the `libstdc++` of
   GCC 11 or later; musl Linux (Alpine) has its own. On older Linux, use the
@@ -60,9 +60,13 @@ fails without its build tools:
   `make`, with `Error: not found: make`. On Debian or Ubuntu,
   `sudo apt-get install python3 make` provides both. On macOS, the Xcode Command
   Line Tools (`xcode-select --install`) do.
-- **Windows**: Python 3 and the Visual Studio C++ Build Tools. node-gyp looks
-  for both before it reads the package's build file, so Python alone is not
-  enough. See
+- **Windows**: Python 3 and Build Tools for Visual Studio 2022 with the
+  **Desktop development with C++** workload. node-gyp looks for both before it
+  reads the package's build file, so Python alone is not enough. The node-gyp
+  in the npm bundled with Node 22.22.2 recognises Visual Studio 2017 to 2022
+  only; the one bundled with Node 24.15.0 also accepts Visual Studio 2026. With
+  only the 2026 tools on Node 22, use the install without build tools below.
+  See
   [node-gyp's installation notes](https://github.com/nodejs/node-gyp#on-windows).
 
 To skip the build tools, install the way the Docker image does, with two
