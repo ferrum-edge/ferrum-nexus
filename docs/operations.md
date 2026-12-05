@@ -1025,7 +1025,9 @@ address literals are accepted. Limits:
 - A quoted local part may not contain angle brackets or whitespace other than a
   space.
 - A UTF-8 local part, quoted or not, works only through a relay that offers
-  SMTPUTF8.
+  SMTPUTF8, and a relay may refuse other valid but unusual senders, such as an
+  empty quoted local part (`""@example.com`). **Send test email** shows whether
+  yours accepts the sender.
 - The whole value, display name and comments included, is at most 998
   characters in `NEXUS_EMAIL_FROM` (one header line) and 320 in the settings
   field.
