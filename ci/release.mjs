@@ -588,10 +588,56 @@ function findClosingCodeSpan(text, startIdx, tickCount) {
   return -1;
 }
 
+function parseSingleLineRefDefTail(line, startIdx) {
+  let j = startIdx;
+  while (j < line.length && (line[j] === ' ' || line[j] === '\t')) j += 1;
+  if (j >= line.length) return -1;
+
+  if (line[j] === '<') {
+    j += 1;
+    while (j < line.length && line[j] !== '>') {
+      if (line[j] === '\\' && j + 1 < line.length) {
+        j += 2;
+        continue;
+      }
+      j += 1;
+    }
+    if (j >= line.length || line[j] !== '>') return -1;
+    j += 1;
+  } else {
+    const destStart = j;
+    while (j < line.length && line[j] !== ' ' && line[j] !== '\t') j += 1;
+    if (j === destStart) return -1;
+  }
+
+  const wsStart = j;
+  while (j < line.length && (line[j] === ' ' || line[j] === '\t')) j += 1;
+  if (j === line.length) return j;
+  if (j === wsStart) return -1;
+
+  const opener = line[j];
+  if (opener !== '"' && opener !== "'" && opener !== '(') return -1;
+  const closer = opener === '(' ? ')' : opener;
+  j += 1;
+  while (j < line.length && line[j] !== closer) {
+    if (line[j] === '\\' && j + 1 < line.length) {
+      j += 2;
+      continue;
+    }
+    if (opener === '(' && line[j] === '(') return -1;
+    j += 1;
+  }
+  if (j >= line.length || line[j] !== closer) return -1;
+  j += 1;
+  while (j < line.length && (line[j] === ' ' || line[j] === '\t')) j += 1;
+  return j === line.length ? j : -1;
+}
+
 /**
  * Scan a prose line for HTML comments (`<!-- ... -->`) while skipping inline
- * code spans (`` `...` ``), including CommonMark §6.1 multiline code spans
- * within a paragraph, updating `state.inComment` and `state.codeSpanTicks`.
+ * code spans (`` `...` ``), autolinks, inline link destinations/titles, and
+ * single-line reference definition titles, updating `state.inComment` and
+ * `state.codeSpanTicks`.
  */
 function scanLineHtmlComments(line, state, canCloseCodeSpanOnLaterLine = null) {
   const startedInside = state.inComment;
@@ -655,6 +701,33 @@ function scanLineHtmlComments(line, state, canCloseCodeSpanOnLaterLine = null) {
       visible += '`'.repeat(ticks);
       i += ticks;
       continue;
+    }
+
+    if (line[i] === ']' && line[i + 1] === '(') {
+      const tail = parseInlineLinkTail(line, i + 1);
+      if (tail) {
+        visible += line.slice(i, tail.closeIdx + 1);
+        i = tail.closeIdx + 1;
+        continue;
+      }
+    }
+
+    if (line[i] === ']' && line[i + 1] === ':' && /^ {0,3}(?:> ?)*\[/.test(line.slice(0, i + 1))) {
+      const refEnd = parseSingleLineRefDefTail(line, i + 2);
+      if (refEnd !== -1) {
+        visible += line.slice(i, refEnd);
+        i = refEnd;
+        continue;
+      }
+    }
+
+    if (line[i] === '<' && !line.startsWith('<!--', i)) {
+      const autolinkEnd = findAutolinkEnd(line, i);
+      if (autolinkEnd !== -1) {
+        visible += line.slice(i, autolinkEnd + 1);
+        i = autolinkEnd + 1;
+        continue;
+      }
     }
 
     if (line.startsWith('<!--', i)) {
@@ -1654,9 +1727,15 @@ function parseReferenceDefinition(
 function hasVisibleMarkdownContent(lines) {
   const state = createMarkdownState();
   for (let i = 0; i < lines.length; i += 1) {
-    const { kind, visibleText } = classifyMarkdownLine(lines, i, state);
-    if (kind === 'fence' || kind === 'indented-code' || kind === 'html-block') return true;
-    if (visibleText.trim() !== '') return true;
+    const info = classifyMarkdownLine(lines, i, state);
+    if (info.kind === 'fence' || info.kind === 'indented-code' || info.kind === 'html-block') {
+      return true;
+    }
+    let text = stripReferenceUsageLinePrefix(info.visibleText, info);
+    if (info.matchedListMarker) {
+      text = text.replace(/^(?:[ \t]*(?:[-+*]|\d{1,9}[.)])(?:[ \t]+|$))+/, '');
+    }
+    if (text.trim() !== '') return true;
   }
   return false;
 }
@@ -1863,10 +1942,44 @@ function stripReferenceUsageLinePrefix(text, info) {
   return out;
 }
 
+function splitGfmTableRowSegments(line) {
+  const parts = [];
+  let start = 0;
+  for (let i = 0; i < line.length; i += 1) {
+    if (line[i] === '\\' && i + 1 < line.length) {
+      i += 1;
+      continue;
+    }
+    if (line[i] === '|') {
+      parts.push(line.slice(start, i));
+      start = i + 1;
+    }
+  }
+  parts.push(line.slice(start));
+  return parts;
+}
+
+function stripContainerForTableCheck(line, bqDepth, baseIndent) {
+  let rest = line;
+  if (bqDepth > 0) {
+    const bq = stripBlockquoteMarkers(rest, bqDepth);
+    if (bq.depth !== bqDepth) return null;
+    rest = bq.rest;
+  }
+  if (baseIndent > 0) {
+    if (measureLeadingIndent(rest) < baseIndent) return null;
+    rest = stripLeadingColumns(rest, baseIndent);
+  }
+  return rest;
+}
+
 function collectReferenceUsage(lines) {
   const chunks = [];
   let current = [];
   let currentBqDepth = 0;
+  let gfmTablePhase = 0;
+  let tableBqDepth = 0;
+  let tableBaseIndent = 0;
   const state = createMarkdownState();
   let canStartDef = true;
 
@@ -1882,10 +1995,12 @@ function collectReferenceUsage(lines) {
     const info = classifyMarkdownLine(lines, i, state);
     if (info.kind === 'fence' || info.kind === 'indented-code' || info.kind === 'html-block') {
       flushCurrent();
+      gfmTablePhase = 0;
       canStartDef = true;
       continue;
     }
     if (info.kind === 'comment') {
+      gfmTablePhase = 0;
       if (info.startedInsideComment) {
         flushCurrent();
       }
@@ -1905,6 +2020,7 @@ function collectReferenceUsage(lines) {
     const def = parseReferenceDefinition(lines, i, canStartDef, info);
     if (def) {
       flushCurrent();
+      gfmTablePhase = 0;
       i = def.endIndex;
       canStartDef = true;
       state.canStartBlock = true;
@@ -1912,15 +2028,40 @@ function collectReferenceUsage(lines) {
     }
     if (info.isBlank) {
       flushCurrent();
+      gfmTablePhase = 0;
       canStartDef = true;
       continue;
     }
     if (info.isBlockBoundary) {
       flushCurrent();
+      gfmTablePhase = 0;
       chunks.push(stripReferenceUsageLinePrefix(info.visibleText, info));
       canStartDef = true;
       continue;
     }
+
+    if (gfmTablePhase === 1) {
+      gfmTablePhase = 2;
+      state.comment.codeSpanTicks = 0;
+      canStartDef = false;
+      continue;
+    }
+    if (gfmTablePhase === 2) {
+      const strippedRow =
+        !info.matchedListMarker && !info.isFootnoteDefStart && info.blockquoteDepth === tableBqDepth
+          ? stripContainerForTableCheck(info.visibleText, tableBqDepth, tableBaseIndent)
+          : null;
+      if (strippedRow !== null) {
+        for (const cell of splitGfmTableRowSegments(strippedRow)) {
+          if (cell.trim() !== '') chunks.push(cell);
+        }
+        state.comment.codeSpanTicks = 0;
+        canStartDef = false;
+        continue;
+      }
+      gfmTablePhase = 0;
+    }
+
     if (
       info.matchedListMarker ||
       info.isFootnoteDefStart ||
@@ -1928,6 +2069,25 @@ function collectReferenceUsage(lines) {
     ) {
       flushCurrent();
     }
+
+    if (current.length === 0 && i + 1 < lines.length && !info.isFootnoteDefStart) {
+      const rowBq = info.blockquoteDepth;
+      const rowBase = info.matchedListMarker ? info.listContentIndent : info.containerBaseIndent;
+      const headerCandidate = stripReferenceUsageLinePrefix(info.visibleText, info);
+      const delimCandidate = stripContainerForTableCheck(lines[i + 1], rowBq, rowBase);
+      if (delimCandidate !== null && isGfmTableStart(headerCandidate, delimCandidate)) {
+        for (const cell of splitGfmTableRowSegments(headerCandidate)) {
+          if (cell.trim() !== '') chunks.push(cell);
+        }
+        gfmTablePhase = 1;
+        tableBqDepth = rowBq;
+        tableBaseIndent = rowBase;
+        state.comment.codeSpanTicks = 0;
+        canStartDef = false;
+        continue;
+      }
+    }
+
     if (current.length === 0) currentBqDepth = info.blockquoteDepth;
     current.push(stripReferenceUsageLinePrefix(info.visibleText, info));
     canStartDef = state.canStartBlock;
@@ -2866,8 +3026,17 @@ export function rewriteRelativeLinks(
   const out = [];
   const proseBuffer = [];
   let proseInBlockquote = false;
+  let gfmTablePhase = 0;
+  let tableBqDepth = 0;
+  let tableBaseIndent = 0;
   const state = createMarkdownState();
   let canStartDef = true;
+
+  function rewriteGfmTableRow(rawLine) {
+    return splitGfmTableRowSegments(rawLine)
+      .map((cell) => rewriteInlineLinksInText(cell, ctx))
+      .join('|');
+  }
 
   function flushProse() {
     if (proseBuffer.length === 0) return;
@@ -2885,12 +3054,14 @@ export function rewriteRelativeLinks(
     const info = classifyMarkdownLine(lines, i, state);
     if (info.kind === 'fence' || info.kind === 'indented-code' || info.kind === 'html-block') {
       flushProse();
+      gfmTablePhase = 0;
       out.push(line);
       canStartDef = true;
       continue;
     }
 
     if (info.kind === 'comment') {
+      gfmTablePhase = 0;
       if (info.visibleText.trim() === '') {
         flushProse();
         out.push(line);
@@ -2938,6 +3109,7 @@ export function rewriteRelativeLinks(
     const def = parseReferenceDefinition(lines, i, canStartDef, info);
     if (def) {
       flushProse();
+      gfmTablePhase = 0;
       const isImageDef = refUsage.imageLabels.has(def.key);
       const defCtx = { ...ctx, isImage: isImageDef };
       for (let j = i; j < def.destLineIdx; j += 1) {
@@ -2972,6 +3144,7 @@ export function rewriteRelativeLinks(
 
     if (info.isBlank) {
       flushProse();
+      gfmTablePhase = 0;
       out.push(line);
       canStartDef = true;
       continue;
@@ -2979,6 +3152,7 @@ export function rewriteRelativeLinks(
 
     if (info.isBlockBoundary) {
       flushProse();
+      gfmTablePhase = 0;
       out.push(
         rewriteInlineLinksInText(line, ctx, {
           allowBlockquoteContinuation: info.blockquoteDepth > 0,
@@ -2988,8 +3162,45 @@ export function rewriteRelativeLinks(
       continue;
     }
 
+    if (gfmTablePhase === 1) {
+      out.push(line);
+      gfmTablePhase = 2;
+      state.comment.codeSpanTicks = 0;
+      canStartDef = false;
+      continue;
+    }
+    if (gfmTablePhase === 2) {
+      const strippedRow =
+        !info.matchedListMarker && !info.isFootnoteDefStart && info.blockquoteDepth === tableBqDepth
+          ? stripContainerForTableCheck(line, tableBqDepth, tableBaseIndent)
+          : null;
+      if (strippedRow !== null) {
+        out.push(rewriteGfmTableRow(line));
+        state.comment.codeSpanTicks = 0;
+        canStartDef = false;
+        continue;
+      }
+      gfmTablePhase = 0;
+    }
+
     if (info.matchedListMarker || info.isFootnoteDefStart) {
       flushProse();
+    }
+
+    if (proseBuffer.length === 0 && i + 1 < lines.length && !info.isFootnoteDefStart) {
+      const rowBq = info.blockquoteDepth;
+      const rowBase = info.matchedListMarker ? info.listContentIndent : info.containerBaseIndent;
+      const headerCandidate = stripReferenceUsageLinePrefix(line, info);
+      const delimCandidate = stripContainerForTableCheck(lines[i + 1], rowBq, rowBase);
+      if (delimCandidate !== null && isGfmTableStart(headerCandidate, delimCandidate)) {
+        out.push(rewriteGfmTableRow(line));
+        gfmTablePhase = 1;
+        tableBqDepth = rowBq;
+        tableBaseIndent = rowBase;
+        state.comment.codeSpanTicks = 0;
+        canStartDef = false;
+        continue;
+      }
     }
 
     if (proseBuffer.length === 0) {

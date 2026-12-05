@@ -350,20 +350,28 @@ jobs:
                 current_latest_created_at=$(jq -r '.created_at // empty' <<< "$latest_json")
                 is_latest_flag=$(node ci/release.mjs is-latest --tag "$TAG" --current-latest "$current_latest")
                 if [ "$is_latest_flag" = true ]; then
-                  # Prefer atomic `legacy` so a concurrently published newer release
-                  # is never demoted, and switch to explicit `true` only when this
-                  # higher SemVer tag has an older git timestamp than `current_latest`
-                  # (where `legacy` date-first ordering would leave Latest behind).
-                  tag_older_than_latest=$(node -e '
+                  # GitHub's `legacy` mode is atomic against concurrent out-of-band
+                  # releases, but orders by tag/commit timestamp first and SemVer
+                  # second. Fail closed before creating the release if this tag's
+                  # Git timestamp is older than `current_latest` (or unparseable)
+                  # rather than silently leaving Latest behind or issuing a
+                  # non-atomic `make_latest=true`.
+                  tag_ts_status=$(node -e '
                     const tagMs = Date.parse(process.argv[1]);
                     const latestMs = Date.parse(process.argv[2]);
-                    process.stdout.write(Number.isFinite(tagMs) && Number.isFinite(latestMs) && tagMs < latestMs ? "true" : "false");
+                    if (!Number.isFinite(tagMs) || !Number.isFinite(latestMs)) {
+                      process.stdout.write("unknown");
+                    } else if (tagMs < latestMs) {
+                      process.stdout.write("older");
+                    } else {
+                      process.stdout.write("ok");
+                    }
                   ' "$tag_created_at" "$current_latest_created_at")
-                  if [ "$tag_older_than_latest" = true ]; then
-                    make_latest=true
-                  else
-                    make_latest=legacy
+                  if [ "$tag_ts_status" != ok ]; then
+                    echo "::error::Tag $TAG timestamp ($tag_created_at) is not >= current Latest release $current_latest timestamp ($current_latest_created_at) (status: $tag_ts_status); re-tag with a current annotated tag (git tag -a $TAG $COMMIT_SHA) so GitHub can atomically promote Latest."
+                    exit 1
                   fi
+                  make_latest=legacy
                 else
                   make_latest=false
                 fi

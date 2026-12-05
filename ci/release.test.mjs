@@ -1673,3 +1673,71 @@ test('extractChangelogSection preserves reference definitions for links wrapped 
   assert.match(extracted, /\[list quote\]: SECURITY\.md/);
   assert.doesNotMatch(extracted, /\[unused\]/);
 });
+
+test('extractChangelogSection and rewriteRelativeLinks handle comment markers in link titles, comment-only containers, and backticks across GFM table cells', () => {
+  const commentEnd = ['-', '-', '>'].join('');
+
+  // Link titles containing `<!--` must not open HTML comment state and swallow subsequent releases.
+  const titleChangelog = [
+    '## [1.2.3] - 2026-12-05',
+    '',
+    'See [guide](docs/operations.md "Marker is <!--") and [ref][ref-comment].',
+    '',
+    '## [1.2.2] - 2026-11-01',
+    '',
+    'Older 1.2.2 notes must not bleed into 1.2.3.',
+    '',
+    '[ref-comment]: docs/getting-started.md "Also contains <!--"',
+  ].join('\n');
+  const titleSection = extractChangelogSection(titleChangelog, '1.2.3');
+  assert.ok(titleSection);
+  assert.match(titleSection, /\[guide\]\(docs\/operations\.md "Marker is <!--"\)/);
+  assert.match(titleSection, /\[ref-comment\]: docs\/getting-started\.md "Also contains <!--"/);
+  assert.doesNotMatch(titleSection, /Older 1\.2\.2 notes/);
+
+  // Comment-only blockquote / list sections must return null so fallback sources apply.
+  const commentOnlyQuote = [
+    '## [1.2.3] - 2026-12-05',
+    '',
+    `> <!-- Add release notes here ${commentEnd}`,
+    '',
+    '## [1.2.2] - 2026-11-01',
+    '',
+    '- Real notes.',
+  ].join('\n');
+  assert.equal(extractChangelogSection(commentOnlyQuote, '1.2.3'), null);
+  assert.equal(extractChangelogSection(commentOnlyQuote, '1.2.2'), '- Real notes.');
+
+  const commentOnlyList = ['## [1.2.3] - 2026-12-05', '', `- <!-- placeholder ${commentEnd}`].join(
+    '\n',
+  );
+  assert.equal(extractChangelogSection(commentOnlyList, '1.2.3'), null);
+
+  // Backticks in separate GFM table cells must not span across cell boundaries and skip links.
+  const tableChangelog = [
+    '## [1.2.3] - 2026-12-05',
+    '',
+    '| Left | Link | Right |',
+    '| --- | --- | --- |',
+    '| literal ` | [guide](docs/operations.md) and [ops][ops-ref] | ` trailing |',
+    '',
+    '[ops-ref]: docs/getting-started.md',
+  ].join('\n');
+  const tableSection = extractChangelogSection(tableChangelog, '1.2.3');
+  assert.ok(tableSection);
+  assert.match(tableSection, /\[ops-ref\]: docs\/getting-started\.md/);
+
+  const rewrittenTable = rewriteRelativeLinks(tableSection, {
+    repo: 'ferrum-edge/ferrum-nexus',
+    ref: 'abc123',
+    sourceFile: 'CHANGELOG.md',
+  });
+  assert.match(
+    rewrittenTable,
+    /\| literal ` \| \[guide\]\(https:\/\/github\.com\/ferrum-edge\/ferrum-nexus\/blob\/abc123\/docs\/operations\.md\) and \[ops\]\[ops-ref\] \| ` trailing \|/,
+  );
+  assert.match(
+    rewrittenTable,
+    /\[ops-ref\]: https:\/\/github\.com\/ferrum-edge\/ferrum-nexus\/blob\/abc123\/docs\/getting-started\.md/,
+  );
+});
