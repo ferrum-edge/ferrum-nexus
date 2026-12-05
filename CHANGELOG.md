@@ -7,6 +7,18 @@ notes remain at their respective git tags.
 
 ## [Unreleased]
 
+### Documentation
+
+- `docs/operations.md` §13 gains "Sharing the namespace with GitForgeOps". A
+  GitForgeOps environment in `exclusive` mode that owns the portal's namespace
+  deletes every published API and client consumer Nexus created, and the repair
+  then revokes every client credential. The section says to use GitForgeOps
+  `shared` mode, how to check a plan before switching to exclusive, and a safe
+  recovery order (stop the deletions, prefer an Edge backup, then repair). The
+  provider guide's "Gateway deployment missing" notes the credential reissue
+  when consumers were also lost (#790; GitForgeOps side:
+  ferrum-edge/ferrum-edge-git-forge-ops#808).
+
 ## [1.0.0] - 2026-12-04
 
 `v1.0.0` is the first stable release of Ferrum Nexus, paired with published

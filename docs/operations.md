@@ -3735,6 +3735,60 @@ If the old Edge database still exists, restoring it is usually better: it keeps
 credentials working, which no repair can. Reconciliation passes never change
 the gateway, so you can run one at any time to decide.
 
+### Sharing the namespace with GitForgeOps
+
+Nexus provisions into the gateway's proxy namespace, so a gateway that is also
+managed with [GitForgeOps](https://github.com/ferrum-edge/ferrum-edge-git-forge-ops)
+has that tool's resources in the same `FERRUM_NAMESPACE`. GitForgeOps decides
+what it may delete per environment with `ownership.mode`:
+
+- **`shared`** deletes only rows its own repository applied. The proxies,
+  plugins and consumers Nexus creates are reported as unmanaged and left
+  alone. **Use `shared` for the namespace Nexus provisions into.**
+- **`exclusive`** prunes every row in its `ownership.namespaces` that its
+  repository does not declare. That includes the proxy and auth plugin of
+  every API Nexus published and the consumer of every account and application.
+  The `provisioned-by: ferrum-nexus` label ([attribution](#gateway-resource-attribution))
+  does not exempt them, and GitForgeOps's large-prune guard (25% of the
+  namespace by default) does not stop a few Nexus rows next to a larger
+  repository.
+
+After an exclusive apply prunes Nexus rows, the published APIs answer `404`
+at once. The portal keeps showing them as published until the next
+reconciliation pass ([The signal](#the-signal)) reports them orphaned. Issuing
+credentials or approving access for an affected account fails with
+`502 EDGE_ERROR`. Every later exclusive apply deletes again whatever you
+restore.
+
+To run both safely:
+
+1. Give the GitForgeOps environment that manages this gateway
+   `ownership.mode: shared` for the Nexus namespace. An `exclusive` environment
+   must not list that namespace in `ownership.namespaces`.
+2. Never declare in the GitForgeOps repository a resource Nexus created (the
+   live row carries `provisioned-by: ferrum-nexus`). GitForgeOps would
+   overwrite it with the repository's version.
+3. Before switching any environment to `exclusive`, run `gitforgeops plan` and
+   check that no `DELETE` removes a Nexus row. GitForgeOps releases that
+   include ferrum-edge/ferrum-edge-git-forge-ops#808 mark such lines
+   `[provisioned-by: ferrum-nexus]` and print a warning. GitForgeOps 1.0.1 lists
+   them without an owner, so compare the ids with the live rows' labels.
+
+If an exclusive apply already deleted Nexus rows:
+
+1. **Stop the deletions first.** Switch that GitForgeOps environment to
+   `shared` (or stop its applies) and merge the change before repairing.
+   Otherwise the next apply deletes the repaired rows, and the credentials
+   clients reissue, again.
+2. If you have an Edge backup taken before the prune, restoring it is better
+   than a repair: it keeps client credentials working, which no repair can
+   ([§5](#5-backup-and-restore)).
+3. Otherwise follow steps 4 to 7 of the [cutover checklist](#cutover-checklist):
+   reconcile, `POST /api/admin/gateway/repair`, then **Restore gateway
+   deployment** for each API. **The repair revokes every credential the
+   deleted consumers held** (`credentials_requiring_reissue` in its response),
+   so every affected account holder and application must issue new credentials.
+
 ### Keeping this from being a surprise
 
 - Back up the Nexus and Edge databases together ([§5](#5-backup-and-restore)).
@@ -3742,6 +3796,9 @@ the gateway, so you can run one at any time to decide.
 - Use a separate `FERRUM_NAMESPACE` per environment, so a misdirected
   `FERRUM_ADMIN_URL` finds an empty namespace instead of another environment's
   consumers.
+- If GitForgeOps also manages the gateway, keep the Nexus namespace in a
+  `shared` GitForgeOps environment
+  ([Sharing the namespace with GitForgeOps](#sharing-the-namespace-with-gitforgeops)).
 - Alert on `edge.reconciliation.status == "orphaned"` and on the
   `The gateway no longer holds references the portal stored` log line.
 
