@@ -4064,3 +4064,133 @@ test('extractChangelogSection preserves block separation across dropped blockquo
   assert.equal(bomChangelog.source, 'CHANGELOG.md');
   assert.equal(bomChangelog.body, 'Back up the database before upgrading.');
 });
+
+test('extractChangelogSection and rewriteRelativeLinks expand tabs against original column in containers', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'nexus-release-tabs-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root, 'docs'), { recursive: true });
+  writeFileSync(join(root, 'docs', 'operations.md'), '# Operations\n');
+  writeFileSync(join(root, 'docs', 'getting-started.md'), '# Getting Started\n');
+
+  // 1. Exact repro: `  \t[upgrade]: ...` inside `- Database migration` (baseIndent=2, tab at col 2 -> 2 relative cols <= 3)
+  // is shadowed by the earlier `[upgrade]: docs/operations.md`, so the winning definition must win over the duplicate.
+  writeFileSync(
+    join(root, 'CHANGELOG.md'),
+    [
+      '# Changelog',
+      '',
+      '[upgrade]: docs/operations.md',
+      '',
+      '## [2.0.0]',
+      '',
+      '- Database migration',
+      '',
+      '  \t[upgrade]: docs/getting-started.md',
+      '',
+      '- Read the [upgrade] guide before deploying.',
+    ].join('\n'),
+  );
+  const shadowed = resolveReleaseNotes({
+    root,
+    tag: 'v2.0.0',
+    repo: 'ferrum-edge/ferrum-nexus',
+    ref: 'abc123',
+  });
+  assert.equal(shadowed.source, 'CHANGELOG.md');
+  const winIdx = shadowed.body.indexOf(
+    '[upgrade]: https://github.com/ferrum-edge/ferrum-nexus/blob/abc123/docs/operations.md',
+  );
+  assert.ok(winIdx !== -1, `Expected winning commit-pinned [upgrade] in:\n${shadowed.body}`);
+  const dupIdx = shadowed.body.indexOf('docs/getting-started.md');
+  assert.ok(
+    dupIdx === -1 || winIdx < dupIdx,
+    `Winning [upgrade] must precede any shadowed duplicate:\n${shadowed.body}`,
+  );
+
+  // 2. Standalone tab-indented ref defs in list/blockquote containers rewrite cleanly without
+  // double-counting straddling tabs, while 4+ relative column lines stay untouched as indented code.
+  writeFileSync(
+    join(root, 'CHANGELOG.md'),
+    [
+      '## [2.0.0]',
+      '',
+      '- Migration items',
+      '',
+      '  \t[list-tab]: docs/operations.md',
+      '',
+      '\t[straddle-tab]: docs/getting-started.md',
+      '',
+      '  \t  [list-code]: docs/operations.md',
+      '',
+      '> Quote items',
+      '>',
+      '> \t[bq-space-tab]: docs/operations.md',
+      '>',
+      '>\t[bq-straddle]: docs/getting-started.md',
+      '>',
+      '>\t\t[bq-code]: docs/operations.md',
+      '',
+      'See [list-tab], [straddle-tab], [bq-space-tab], and [bq-straddle].',
+    ].join('\n'),
+  );
+  const rewritten = resolveReleaseNotes({
+    root,
+    tag: 'v2.0.0',
+    repo: 'ferrum-edge/ferrum-nexus',
+    ref: 'abc123',
+  });
+  assert.equal(rewritten.source, 'CHANGELOG.md');
+  assert.ok(
+    rewritten.body.includes(
+      '  \t[list-tab]: https://github.com/ferrum-edge/ferrum-nexus/blob/abc123/docs/operations.md',
+    ),
+  );
+  assert.ok(
+    rewritten.body.includes(
+      '    [straddle-tab]: https://github.com/ferrum-edge/ferrum-nexus/blob/abc123/docs/getting-started.md',
+    ),
+  );
+  assert.ok(!rewritten.body.includes('\t  [straddle-tab]:'));
+  assert.ok(rewritten.body.includes('  \t  [list-code]: docs/operations.md'));
+  assert.ok(
+    rewritten.body.includes(
+      '> \t[bq-space-tab]: https://github.com/ferrum-edge/ferrum-nexus/blob/abc123/docs/operations.md',
+    ),
+  );
+  assert.ok(
+    rewritten.body.includes(
+      '>   [bq-straddle]: https://github.com/ferrum-edge/ferrum-nexus/blob/abc123/docs/getting-started.md',
+    ),
+  );
+  assert.ok(rewritten.body.includes('>\t\t[bq-code]: docs/operations.md'));
+
+  // 3. External tab-indented ref def exported from another section's list item expands its
+  // leading tab against column 2 so emitting it at column 0 does not turn it into indented code.
+  writeFileSync(
+    join(root, 'CHANGELOG.md'),
+    [
+      '## [2.1.0]',
+      '',
+      '- Shared links',
+      '',
+      '  \t[ext-guide]: docs/operations.md',
+      '',
+      '## [2.0.0]',
+      '',
+      'Read the [ext-guide] before deploying.',
+    ].join('\n'),
+  );
+  const exported = resolveReleaseNotes({
+    root,
+    tag: 'v2.0.0',
+    repo: 'ferrum-edge/ferrum-nexus',
+    ref: 'abc123',
+  });
+  assert.equal(exported.source, 'CHANGELOG.md');
+  assert.ok(
+    exported.body.includes(
+      '  [ext-guide]: https://github.com/ferrum-edge/ferrum-nexus/blob/abc123/docs/operations.md',
+    ),
+  );
+  assert.ok(!exported.body.includes('\t[ext-guide]:'));
+});

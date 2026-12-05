@@ -966,29 +966,70 @@ function scanLineHtmlComments(
   };
 }
 
-function measureLeadingIndent(line) {
-  let col = 0;
+function measureLeadingIndent(line, startCol = 0) {
+  let col = startCol;
   for (let i = 0; i < line.length; i += 1) {
     const ch = line[i];
     if (ch === ' ') col += 1;
     else if (ch === '\t') col += 4 - (col % 4);
     else break;
   }
-  return col;
+  return col - startCol;
 }
 
-function stripLeadingColumns(str, colsToStrip) {
-  let col = 0;
+function expandLeadingTabs(str, startCol = 0) {
+  if (!/^[ \t]*\t/.test(str)) return str;
+  let col = startCol;
   let i = 0;
-  while (i < str.length && col < colsToStrip) {
+  let expanded = '';
+  while (i < str.length && (str[i] === ' ' || str[i] === '\t')) {
+    if (str[i] === '\t') {
+      const tabWidth = 4 - (col % 4);
+      expanded += ' '.repeat(tabWidth);
+      col += tabWidth;
+    } else {
+      expanded += ' ';
+      col += 1;
+    }
+    i += 1;
+  }
+  return expanded + str.slice(i);
+}
+
+/**
+ * Measure leading spaces/tabs in `str` starting from column `startCol` per
+ * CommonMark §2.2. Returns `{ idx, cols, endCol }` if the leading indent is
+ * at most 3 columns, or `null` if it reaches 4+ columns.
+ */
+function matchLeadingIndentUpTo3(str, startCol = 0) {
+  let col = startCol;
+  let idx = 0;
+  while (idx < str.length && (str[idx] === ' ' || str[idx] === '\t')) {
+    const step = str[idx] === '\t' ? 4 - (col % 4) : 1;
+    if (col - startCol + step > 3) return null;
+    col += step;
+    idx += 1;
+  }
+  return { idx, cols: col - startCol, endCol: col };
+}
+
+function stripLeadingColumns(str, colsToStrip, startCol = 0) {
+  let col = startCol;
+  const targetCol = startCol + colsToStrip;
+  let i = 0;
+  let remainder = '';
+  while (i < str.length && col < targetCol) {
     const ch = str[i];
     if (ch === ' ') {
       col += 1;
       i += 1;
     } else if (ch === '\t') {
       const nextCol = col + (4 - (col % 4));
-      if (nextCol > colsToStrip) {
-        return ' '.repeat(nextCol - colsToStrip) + str.slice(i + 1);
+      if (nextCol > targetCol) {
+        remainder = ' '.repeat(nextCol - targetCol);
+        col = nextCol;
+        i += 1;
+        break;
       }
       col = nextCol;
       i += 1;
@@ -996,7 +1037,7 @@ function stripLeadingColumns(str, colsToStrip) {
       break;
     }
   }
-  return str.slice(i);
+  return remainder + expandLeadingTabs(str.slice(i), col);
 }
 
 function stripBlockquoteMarkers(line, maxDepth = Infinity, startCol = 0) {
@@ -1010,7 +1051,9 @@ function stripBlockquoteMarkers(line, maxDepth = Infinity, startCol = 0) {
     col += match[1].length + 1;
     if (match[2] === '\t') {
       const tabWidth = 4 - (col % 4);
-      col += tabWidth;
+      // 1 column of the tab is consumed as the optional space after `>`; the
+      // remaining `tabWidth - 1` virtual spaces start at column `col + 1`.
+      col += 1;
       rest = `${' '.repeat(tabWidth - 1)}${match[3]}`;
     } else if (match[2] === ' ') {
       col += 1;
@@ -1021,26 +1064,13 @@ function stripBlockquoteMarkers(line, maxDepth = Infinity, startCol = 0) {
   }
   // Expand leading tabs in `rest` against the exact column offset `col` after
   // stripping the blockquote marker(s), per CommonMark §2.2 tab stop rules.
-  if (depth > 0 && /^[ \t]*\t/.test(rest)) {
-    let i = 0;
-    let expanded = '';
-    while (i < rest.length && (rest[i] === ' ' || rest[i] === '\t')) {
-      if (rest[i] === '\t') {
-        const tabWidth = 4 - (col % 4);
-        expanded += ' '.repeat(tabWidth);
-        col += tabWidth;
-      } else {
-        expanded += ' ';
-        col += 1;
-      }
-      i += 1;
-    }
-    rest = expanded + rest.slice(i);
+  if (depth > 0) {
+    rest = expandLeadingTabs(rest, col);
   }
   return { depth, rest, endCol: col };
 }
 
-function matchListItemMarker(str, leadingIndent) {
+function matchListItemMarker(str, leadingIndent, colOffset = 0) {
   if (/^(?:[-*_][ \t]*){3,}$/.test(str)) return null;
   const match = /^((?:[-+*]|\d{1,9}[.)]))(?:([ \t]+)(.*)|$)/.exec(str);
   if (!match) return null;
@@ -1048,7 +1078,7 @@ function matchListItemMarker(str, leadingIndent) {
   const afterWs = match[2] ?? '';
   const rest = match[3] ?? '';
   let wsWidth = 0;
-  let col = leadingIndent + markerLen;
+  let col = colOffset + leadingIndent + markerLen;
   for (let i = 0; i < afterWs.length; i += 1) {
     if (afterWs[i] === '\t') {
       const step = 4 - (col % 4);
@@ -1072,41 +1102,95 @@ function matchListItemMarker(str, leadingIndent) {
   return { contentIndent: leadingIndent + markerLen + wsWidth, remainingRest: rest };
 }
 
-function splitContainerPrefix(line, blockquoteDepth, baseIndent, { requireExactBq = true } = {}) {
+function splitContainerPrefix(
+  line,
+  blockquoteDepth,
+  baseIndent,
+  { requireExactBq = true, startCol = 0 } = {},
+) {
   let pos = 0;
+  let col = startCol;
+  let prefix = '';
+  let virtualSpaces = 0;
   let depth = 0;
+
   while (depth < blockquoteDepth) {
-    const match = /^ {0,3}>([ \t]?)/.exec(line.slice(pos));
-    if (!match) {
+    let indentCols = virtualSpaces;
+    let p = pos;
+    let c = col;
+    let ok = true;
+    while (p < line.length && (line[p] === ' ' || line[p] === '\t')) {
+      const step = line[p] === '\t' ? 4 - (c % 4) : 1;
+      if (indentCols + step > 3) {
+        ok = false;
+        break;
+      }
+      indentCols += step;
+      c += step;
+      p += 1;
+    }
+    if (!ok || line[p] !== '>') {
       if (requireExactBq) return null;
       break;
     }
-    pos += match[0].length;
+    prefix += ' '.repeat(virtualSpaces) + line.slice(pos, p + 1);
+    col = c + 1;
+    pos = p + 1;
+    virtualSpaces = 0;
     depth += 1;
+
+    if (line[pos] === ' ') {
+      prefix += ' ';
+      col += 1;
+      pos += 1;
+    } else if (line[pos] === '\t') {
+      const tabWidth = 4 - (col % 4);
+      prefix += ' ';
+      col += tabWidth;
+      pos += 1;
+      virtualSpaces = tabWidth - 1;
+    }
   }
 
-  let col = 0;
-  while (pos < line.length && col < baseIndent) {
+  let strippedCols = 0;
+  if (virtualSpaces > 0 && baseIndent > 0) {
+    const take = Math.min(virtualSpaces, baseIndent);
+    prefix += ' '.repeat(take);
+    strippedCols += take;
+    virtualSpaces -= take;
+  }
+  while (pos < line.length && strippedCols < baseIndent) {
     const ch = line[pos];
     if (ch === ' ') {
+      prefix += ' ';
+      strippedCols += 1;
       col += 1;
       pos += 1;
     } else if (ch === '\t') {
-      const nextCol = col + (4 - (col % 4));
-      if (nextCol > baseIndent) {
-        return {
-          prefix: line.slice(0, pos + 1),
-          content: ' '.repeat(nextCol - baseIndent) + line.slice(pos + 1),
-        };
+      const tabWidth = 4 - (col % 4);
+      if (strippedCols + tabWidth > baseIndent) {
+        const take = baseIndent - strippedCols;
+        prefix += ' '.repeat(take);
+        virtualSpaces += tabWidth - take;
+        strippedCols = baseIndent;
+        col += tabWidth;
+        pos += 1;
+        break;
       }
-      col = nextCol;
+      prefix += '\t';
+      strippedCols += tabWidth;
+      col += tabWidth;
       pos += 1;
     } else {
       break;
     }
   }
 
-  return { prefix: line.slice(0, pos), content: line.slice(pos) };
+  return {
+    prefix,
+    content: ' '.repeat(virtualSpaces) + line.slice(pos),
+    startCol: col - virtualSpaces,
+  };
 }
 
 const HTML_BLOCK_TYPE6_START =
@@ -1214,20 +1298,20 @@ function canListItemInterruptParagraph(probe, listMatch) {
   return !ordMatch || Number(ordMatch[1]) === 1;
 }
 
-function isParagraphInterruptingLine(line, blockquoteDepth, baseListIndent) {
-  const { depth, rest } = stripBlockquoteMarkers(line);
+function isParagraphInterruptingLine(line, blockquoteDepth, baseListIndent, startCol = 0) {
+  const { depth, rest, endCol } = stripBlockquoteMarkers(line, Infinity, startCol);
   if (depth > blockquoteDepth) return true;
   if (rest.trim() === '') return true;
-  const leadingIndent = measureLeadingIndent(rest);
+  const leadingIndent = measureLeadingIndent(rest, endCol);
   const stripCols = Math.min(leadingIndent, baseListIndent);
-  const stripped = stripLeadingColumns(rest, stripCols);
+  const stripped = stripLeadingColumns(rest, stripCols, endCol);
   if (/^ {0,3}(?:`{3,}|~{3,})/.test(stripped)) return true;
   if (/^ {0,3}#{1,6}(?:[ \t]|$)/.test(stripped)) return true;
   if (isThematicBreak(stripped)) return true;
   if (matchHtmlBlockStart(stripped, { allowType7: false })) return true;
   const relIndent = leadingIndent - stripCols;
   const probe = stripped.replace(/^[ \t]+/, '');
-  const listMatch = relIndent <= 3 ? matchListItemMarker(probe, leadingIndent) : null;
+  const listMatch = relIndent <= 3 ? matchListItemMarker(probe, leadingIndent, endCol) : null;
   if (listMatch && canListItemInterruptParagraph(probe, listMatch)) {
     return true;
   }
@@ -1374,6 +1458,7 @@ function classifyMarkdownLine(lines, index, state) {
     const { depth: commentBqDepth, rest: commentRest } = stripBlockquoteMarkers(
       commentLineAfterPreBq,
       state.comment.blockquoteDepth,
+      state.comment.preBqIndent,
     );
     const leftBlockquote = !commentPreBqOk || commentBqDepth < state.comment.blockquoteDepth;
     const dedentedOutOfList =
@@ -1444,6 +1529,7 @@ function classifyMarkdownLine(lines, index, state) {
     const { depth: htmlBqDepth, rest: htmlRest } = stripBlockquoteMarkers(
       htmlLineAfterPreBq,
       state.htmlBlock.blockquoteDepth,
+      htmlPreBqIndent,
     );
     state.comment.codeSpanTicks = 0;
     if (htmlRest.trim() === '') {
@@ -1518,6 +1604,7 @@ function classifyMarkdownLine(lines, index, state) {
     const { depth: fenceBqDepth, rest: fenceRest } = stripBlockquoteMarkers(
       fenceLineAfterPreBq,
       state.fence.blockquoteDepth,
+      state.fence.preBqIndent,
     );
     state.comment.codeSpanTicks = 0;
     if (fenceRest.trim() === '') {
@@ -1600,6 +1687,7 @@ function classifyMarkdownLine(lines, index, state) {
   let enteredBlockquote = false;
   const prevNestedBqDepth = state.nestedBqDepth;
   const rawLeadingIndent = measureLeadingIndent(line);
+  let restStartCol = 0;
   if (
     state.blockquoteDepth === 0 &&
     state.listStack.length > 0 &&
@@ -1614,12 +1702,13 @@ function classifyMarkdownLine(lines, index, state) {
     }
     const listBase = state.listStack[state.listStack.length - 1];
     const afterList = stripLeadingColumns(line, listBase);
-    const innerBq = stripBlockquoteMarkers(afterList);
+    const innerBq = stripBlockquoteMarkers(afterList, Infinity, listBase);
     if (innerBq.depth > 0) {
       nestedBqInsideList = true;
       nestedBqPreIndent = listBase;
       bqDepth = innerBq.depth;
       rest = innerBq.rest;
+      restStartCol = innerBq.endCol;
       if (bqDepth !== prevNestedBqDepth) {
         state.nestedBqListStack.length = 0;
         if (bqDepth > prevNestedBqDepth) {
@@ -1637,6 +1726,7 @@ function classifyMarkdownLine(lines, index, state) {
     const strippedTop = stripBlockquoteMarkers(line);
     bqDepth = strippedTop.depth;
     rest = strippedTop.rest;
+    restStartCol = strippedTop.endCol;
 
     if (bqDepth !== state.blockquoteDepth) {
       if (bqDepth > state.blockquoteDepth) {
@@ -1671,7 +1761,7 @@ function classifyMarkdownLine(lines, index, state) {
     };
   }
 
-  const leadingIndent = measureLeadingIndent(rest);
+  const leadingIndent = measureLeadingIndent(rest, restStartCol);
   const activeListStack = nestedBqInsideList ? state.nestedBqListStack : state.listStack;
   let poppedListItem = false;
   while (
@@ -1704,14 +1794,14 @@ function classifyMarkdownLine(lines, index, state) {
   // Strip active list-container indentation and peel any nested list markers on
   // this line (e.g. `- ```bash` or `- - item`) before testing for fences.
   let currentIndent = leadingIndent;
-  let content = stripLeadingColumns(rest, baseIndent);
+  let content = stripLeadingColumns(rest, baseIndent, restStartCol);
   let matchedListMarker = false;
 
   let extraNestedBqDepth = 0;
   if (relIndent <= 3) {
     let probe = content.replace(/^[ \t]+/, '');
     while (true) {
-      const listMatch = matchListItemMarker(probe, currentIndent);
+      const listMatch = matchListItemMarker(probe, currentIndent, restStartCol);
       if (!listMatch) break;
       // CommonMark §5.2: an empty list item (e.g. a single-dash Setext underline `-`)
       // or an ordered list not starting at 1 cannot interrupt a paragraph (but sibling
@@ -1728,7 +1818,7 @@ function classifyMarkdownLine(lines, index, state) {
       state.comment.codeSpanTicks = 0;
       activeListStack.push(listMatch.contentIndent);
       content = listMatch.remainingRest;
-      const nextExtra = measureLeadingIndent(content);
+      const nextExtra = measureLeadingIndent(content, restStartCol + listMatch.contentIndent);
       currentIndent = listMatch.contentIndent + nextExtra;
       if (nextExtra >= 4 || content.trim() === '') break;
       probe = content.replace(/^[ \t]+/, '');
@@ -1737,7 +1827,8 @@ function classifyMarkdownLine(lines, index, state) {
     // Peel any blockquote(s) and nested list markers opening on the same line
     // after a list marker (e.g. `- > ```md`, `- > - [ref]: url`, `> - > [ref]: url`).
     if (matchedListMarker && content.trim() !== '') {
-      let innerBq = stripBlockquoteMarkers(content);
+      let innerColOffset = restStartCol + currentIndent;
+      let innerBq = stripBlockquoteMarkers(content, Infinity, innerColOffset);
       while (innerBq.depth > 0) {
         enteredBlockquote = true;
         if (!nestedBqInsideList && state.blockquoteDepth === 0) {
@@ -1750,24 +1841,32 @@ function classifyMarkdownLine(lines, index, state) {
           extraNestedBqDepth += innerBq.depth;
         }
         content = innerBq.rest;
+        innerColOffset = innerBq.endCol;
 
-        let innerIndent = measureLeadingIndent(content);
+        let innerIndent = measureLeadingIndent(content, innerColOffset);
         if (innerIndent <= 3 && content.trim() !== '') {
           let innerProbe = content.replace(/^[ \t]+/, '');
           while (true) {
-            const innerListMatch = matchListItemMarker(innerProbe, innerIndent);
+            const innerListMatch = matchListItemMarker(innerProbe, innerIndent, innerColOffset);
             if (!innerListMatch) break;
             if (nestedBqInsideList && extraNestedBqDepth === 0) {
               state.nestedBqListStack.push(innerListMatch.contentIndent);
             }
             content = innerListMatch.remainingRest;
-            const innerExtra = measureLeadingIndent(content);
+            const innerExtra = measureLeadingIndent(
+              content,
+              innerColOffset + innerListMatch.contentIndent,
+            );
             innerIndent = innerListMatch.contentIndent + innerExtra;
             if (innerExtra >= 4 || content.trim() === '') break;
             innerProbe = content.replace(/^[ \t]+/, '');
           }
         }
-        innerBq = content.trim() !== '' ? stripBlockquoteMarkers(content) : { depth: 0, rest: '' };
+        innerColOffset += innerIndent;
+        innerBq =
+          content.trim() !== ''
+            ? stripBlockquoteMarkers(content, Infinity, innerColOffset)
+            : { depth: 0, rest: '', endCol: innerColOffset };
       }
     }
   }
@@ -1879,9 +1978,10 @@ function classifyMarkdownLine(lines, index, state) {
     state.comment.codeSpanTicks = 0;
   }
 
+  const trimmedCommentStart = /^ {0,3}(<!--.*)$/.exec(content);
   const type2CommentCol =
-    /^ {0,3}<!--/.test(content) && line.endsWith(content)
-      ? line.length - content.length + content.indexOf('<!--')
+    trimmedCommentStart && line.endsWith(trimmedCommentStart[1])
+      ? line.length - trimmedCommentStart[1].length
       : -1;
   const info = scanLineHtmlComments(
     line,
@@ -1946,14 +2046,26 @@ function splitRefDefContinuation(line, blockquoteDepth, continuationIndent, nest
     if (measureLeadingIndent(line) < nestedBqPreIndent) return null;
     const preSplit = splitContainerPrefix(line, 0, nestedBqPreIndent);
     if (!preSplit) return null;
-    if (isParagraphInterruptingLine(preSplit.content, blockquoteDepth, continuationIndent)) {
+    if (
+      isParagraphInterruptingLine(
+        preSplit.content,
+        blockquoteDepth,
+        continuationIndent,
+        preSplit.startCol,
+      )
+    ) {
       return null;
     }
     const bqSplit = splitContainerPrefix(preSplit.content, blockquoteDepth, continuationIndent, {
       requireExactBq: true,
+      startCol: preSplit.startCol,
     });
     if (!bqSplit || bqSplit.content.trim() === '') return null;
-    return { prefix: preSplit.prefix + bqSplit.prefix, content: bqSplit.content };
+    return {
+      prefix: preSplit.prefix + bqSplit.prefix,
+      content: bqSplit.content,
+      startCol: bqSplit.startCol,
+    };
   }
   if (isParagraphInterruptingLine(line, blockquoteDepth, continuationIndent)) return null;
   const split = splitContainerPrefix(line, blockquoteDepth, continuationIndent, {
@@ -2012,7 +2124,7 @@ function consumeReferenceTitle(
     );
     if (!nextSplit) return null;
     content = nextSplit.content;
-    extraDedentedLines.push(content);
+    extraDedentedLines.push(expandLeadingTabs(content, nextSplit.startCol ?? 0));
     k = 0;
   }
 }
@@ -2032,19 +2144,27 @@ function isParagraphInterruptedByGfmTable(
       if (measureLeadingIndent(rawLine) < nestedBqPreIndent) return null;
       const preSplit = splitContainerPrefix(rawLine, 0, nestedBqPreIndent);
       if (!preSplit) return null;
-      if (isParagraphInterruptingLine(preSplit.content, blockquoteDepth, continuationIndent)) {
+      if (
+        isParagraphInterruptingLine(
+          preSplit.content,
+          blockquoteDepth,
+          continuationIndent,
+          preSplit.startCol,
+        )
+      ) {
         return null;
       }
       const bqSplit = splitContainerPrefix(preSplit.content, blockquoteDepth, continuationIndent, {
         requireExactBq: true,
+        startCol: preSplit.startCol,
       });
-      return bqSplit ? bqSplit.content : null;
+      return bqSplit ? expandLeadingTabs(bqSplit.content, bqSplit.startCol) : null;
     }
     if (isParagraphInterruptingLine(rawLine, blockquoteDepth, continuationIndent)) return null;
     const split = splitContainerPrefix(rawLine, blockquoteDepth, continuationIndent, {
       requireExactBq: true,
     });
-    return split ? split.content : null;
+    return split ? expandLeadingTabs(split.content, split.startCol) : null;
   }
 
   for (let j = startIdx; j + 1 < lines.length; j += 1) {
@@ -2087,18 +2207,24 @@ function parseReferenceDefinition(
   let continuationIndent = containerBaseIndent;
   if (matchedListMarker && lineContent !== null && lineContentPrefix !== null) {
     // A new list item always begins a fresh block inside the item.
-    firstSplit = { prefix: lineContentPrefix, content: lineContent };
+    firstSplit = { prefix: lineContentPrefix, content: lineContent, startCol: listContentIndent };
     continuationIndent = listContentIndent;
   } else {
     if (!canStartDef && !enteredBlockquote && !isFootnoteDefStart) return null;
     if (nestedBqPreIndent > 0 && blockquoteDepth > 0) {
       const preSplit = splitContainerPrefix(lines[index], 0, nestedBqPreIndent);
       const bqSplit = preSplit
-        ? splitContainerPrefix(preSplit.content, blockquoteDepth, nestedBqInnerIndent)
+        ? splitContainerPrefix(preSplit.content, blockquoteDepth, nestedBqInnerIndent, {
+            startCol: preSplit.startCol,
+          })
         : null;
       firstSplit =
         preSplit && bqSplit
-          ? { prefix: preSplit.prefix + bqSplit.prefix, content: bqSplit.content }
+          ? {
+              prefix: preSplit.prefix + bqSplit.prefix,
+              content: bqSplit.content,
+              startCol: bqSplit.startCol,
+            }
           : null;
       continuationIndent = nestedBqInnerIndent;
     } else {
@@ -2111,19 +2237,26 @@ function parseReferenceDefinition(
     // A GFM footnote definition starts a fresh block immediately after `[^id]:`
     // and may begin with a link reference definition on the same opening line
     // (e.g. `[^migration]: [guide]: docs/operations.md`).
-    const fnHeadMatch = /^( {0,3}\[\^[^\s[\]]+\]:[ \t]*)(.*)$/.exec(firstSplit.content);
+    const fnIndent = matchLeadingIndentUpTo3(firstSplit.content, firstSplit.startCol ?? 0);
+    if (!fnIndent) return null;
+    const fnHeadMatch = /^(\[\^[^\s[\]]+\]:[ \t]*)(.*)$/.exec(
+      firstSplit.content.slice(fnIndent.idx),
+    );
     if (!fnHeadMatch) return null;
     firstSplit = {
-      prefix: firstSplit.prefix + fnHeadMatch[1],
+      prefix: firstSplit.prefix + firstSplit.content.slice(0, fnIndent.idx) + fnHeadMatch[1],
       content: fnHeadMatch[2],
+      startCol: 0,
     };
     continuationIndent = listContentIndent;
   }
 
-  const openBracketMatch = /^( {0,3})\[/.exec(firstSplit.content);
-  if (!openBracketMatch) return null;
+  const openIndent = matchLeadingIndentUpTo3(firstSplit.content, firstSplit.startCol ?? 0);
+  if (!openIndent || firstSplit.content[openIndent.idx] !== '[') return null;
   // GFM footnote definitions (`[^id]: ...`) are not link reference definitions.
-  if (firstSplit.content[openBracketMatch[0].length] === '^') return null;
+  if (firstSplit.content[openIndent.idx + 1] === '^') return null;
+
+  const firstDedentedContent = expandLeadingTabs(firstSplit.content, firstSplit.startCol ?? 0);
 
   // In cmark-gfm, when a GFM table interrupts an open paragraph (or uses the
   // candidate line itself as a 1-column table header), cmark-gfm closes the
@@ -2132,7 +2265,7 @@ function parseReferenceDefinition(
     isParagraphInterruptedByGfmTable(
       lines,
       index,
-      firstSplit.content,
+      firstDedentedContent,
       blockquoteDepth,
       continuationIndent,
       nestedBqPreIndent,
@@ -2143,9 +2276,9 @@ function parseReferenceDefinition(
 
   let headerEndLineIdx = index;
   let headerSplit = firstSplit;
-  let k = openBracketMatch[0].length;
+  let k = openIndent.idx + 1;
   const labelParts = [];
-  const dedentedLines = [firstSplit.content];
+  const dedentedLines = [firstDedentedContent];
   let restRaw = null;
   let headerContentUpToColon = null;
   let labelCharCount = 0;
@@ -2193,7 +2326,7 @@ function parseReferenceDefinition(
     );
     if (!nextLabelSplit) return null;
     headerSplit = nextLabelSplit;
-    dedentedLines.push(headerSplit.content);
+    dedentedLines.push(expandLeadingTabs(headerSplit.content, headerSplit.startCol ?? 0));
     k = 0;
   }
 
@@ -2215,7 +2348,7 @@ function parseReferenceDefinition(
     destLineIdx = headerEndLineIdx + 1;
     destLineContent = nextSplit.content;
     destSplit = nextSplit;
-    dedentedLines.push(destLineContent);
+    dedentedLines.push(expandLeadingTabs(destLineContent, nextSplit.startCol ?? 0));
   }
 
   const parsedDest = parseRefDefDestination(destLineContent);
@@ -2261,7 +2394,10 @@ function parseReferenceDefinition(
         );
         if (titleRes) {
           endIndex = titleRes.endIndex;
-          dedentedLines.push(titleSplit.content, ...titleRes.extraDedentedLines);
+          dedentedLines.push(
+            expandLeadingTabs(titleSplit.content, titleSplit.startCol ?? 0),
+            ...titleRes.extraDedentedLines,
+          );
         }
       }
     }
@@ -3087,7 +3223,7 @@ function stripFootnoteContainerLine(
   if (nestedBqPreIndent > 0 && blockquoteDepth > 0) {
     if (rawLine.trim() === '' || measureLeadingIndent(rawLine) < nestedBqPreIndent) return null;
     const afterPre = stripLeadingColumns(rawLine, nestedBqPreIndent);
-    const bq = stripBlockquoteMarkers(afterPre, blockquoteDepth);
+    const bq = stripBlockquoteMarkers(afterPre, blockquoteDepth, nestedBqPreIndent);
     if (bq.depth < blockquoteDepth) return null;
     return bq.rest;
   }
@@ -3097,8 +3233,8 @@ function stripFootnoteContainerLine(
     let rest = bq.rest;
     if (containerBaseIndent > 0) {
       if (rest.trim() === '') return '';
-      if (measureLeadingIndent(rest) < containerBaseIndent) return null;
-      rest = stripLeadingColumns(rest, containerBaseIndent);
+      if (measureLeadingIndent(rest, bq.endCol) < containerBaseIndent) return null;
+      rest = stripLeadingColumns(rest, containerBaseIndent, bq.endCol);
     }
     return rest;
   }
@@ -4130,7 +4266,7 @@ export function extractChangelogSection(markdown, version) {
       return entry.line;
     }
     const split = splitContainerPrefix(entry.line, entry.blockquoteDepth, entryListIndent);
-    if (!split || measureLeadingIndent(split.content) < 4) return entry.line;
+    if (!split || measureLeadingIndent(split.content, split.startCol) < 4) return entry.line;
     return `${split.prefix}${split.content.replace(/^[ \t]+/, '')}`;
   }
 
