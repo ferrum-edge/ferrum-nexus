@@ -1920,18 +1920,22 @@ docker run -d --rm --name nexus -p 127.0.0.1:8787:8787 \
   -v nexus-data:/app/data \
   ferrum-nexus
 
-# First run only: wait up to a minute for the portal to answer, then read the
-# generated bootstrap token from the log.
-for _ in $(seq 60); do
-  curl -sf --max-time 2 http://127.0.0.1:8787/api/health >/dev/null && break
+# First run only: wait for the portal to answer (about a minute at most), then
+# read the generated bootstrap token from the log.
+deadline=$((SECONDS + 60))
+until curl -sf --max-time 2 http://127.0.0.1:8787/api/health >/dev/null; do
+  if [ "$SECONDS" -ge "$deadline" ] || ! docker container inspect nexus >/dev/null 2>&1; then
+    echo 'Nexus did not start: run the same docker run without -d to see why.' >&2
+    break
+  fi
   sleep 1
 done
 docker logs nexus 2>&1 | grep -A8 'FIRST-RUN BOOTSTRAP'
 ```
 
-If `docker logs` reports no such container, Nexus refused to start and `--rm`
-removed it. Run the same `docker run` without `-d` to see the error in the
-terminal, correct `nexus.env`, and start it again.
+If the block prints `Nexus did not start`, Nexus refused to start and `--rm`
+removed the container with its log. Run the same `docker run` without `-d` to
+see the error in the terminal, correct `nexus.env`, and start it again.
 
 For a gateway on another host, skip the two network commands and drop
 `--network ferrum-nexus`. Joining the network changes how Nexus reaches the
