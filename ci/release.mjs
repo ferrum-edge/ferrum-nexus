@@ -228,7 +228,7 @@ export function highestStableTag(tags) {
   for (const raw of tags) {
     const tag = typeof raw === 'string' ? raw.trim() : '';
     if (!tag) continue;
-    if (!/^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(tag)) continue;
+    if (!/^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:\+.*)?$/.test(tag)) continue;
     if (highest === null || compareReleaseTags(tag, highest) > 0) {
       highest = tag;
     }
@@ -810,11 +810,68 @@ const HTML_BLOCK_TYPE6_START =
   /^ {0,3}<\/?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h1|h2|h3|h4|h5|h6|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?:[ \t]|\/?>|$)/i;
 
 /**
- * Match CommonMark §4.6 HTML block start conditions for types 1, 3, 4, 5, and 6
+ * Return true if `line` is a CommonMark §4.6 Type 7 standalone complete HTML
+ * open or closing tag followed only by optional spaces/tabs. Uses a linear-time
+ * character scanner (no nested quantifiers) and rejects autolinks (`<https://...>`).
+ */
+function isStandaloneCompleteHtmlTag(line) {
+  const s = line.replace(/^ {0,3}/, '');
+  if (!s.startsWith('<') || s.startsWith('<!--') || s.startsWith('<?') || s.startsWith('<!')) {
+    return false;
+  }
+  if (s[1] === '/') {
+    return /^<\/[A-Za-z][A-Za-z0-9-]*[ \t]*>[ \t]*$/.test(s);
+  }
+  const tagNameMatch = /^<([A-Za-z][A-Za-z0-9-]*)/.exec(s);
+  if (!tagNameMatch) return false;
+  let i = tagNameMatch[0].length;
+
+  while (i < s.length) {
+    const wsStart = i;
+    while (i < s.length && (s[i] === ' ' || s[i] === '\t')) i += 1;
+    const sawWs = i > wsStart;
+
+    if (s[i] === '>') {
+      return /^[ \t]*$/.test(s.slice(i + 1));
+    }
+    if (s[i] === '/' && s[i + 1] === '>') {
+      return /^[ \t]*$/.test(s.slice(i + 2));
+    }
+    if (!sawWs) return false;
+
+    const attrNameMatch = /^[A-Za-z_:][A-Za-z0-9_.:-]*/.exec(s.slice(i));
+    if (!attrNameMatch) return false;
+    i += attrNameMatch[0].length;
+
+    const afterName = i;
+    while (i < s.length && (s[i] === ' ' || s[i] === '\t')) i += 1;
+    if (s[i] === '=') {
+      i += 1;
+      while (i < s.length && (s[i] === ' ' || s[i] === '\t')) i += 1;
+      if (s[i] === '"' || s[i] === "'") {
+        const quote = s[i];
+        const closeIdx = s.indexOf(quote, i + 1);
+        if (closeIdx === -1) return false;
+        i = closeIdx + 1;
+      } else {
+        const valStart = i;
+        while (i < s.length && !/[\s"'=<>`]/.test(s[i])) i += 1;
+        if (i === valStart) return false;
+      }
+    } else {
+      i = afterName;
+    }
+  }
+  return false;
+}
+
+/**
+ * Match CommonMark §4.6 HTML block start conditions for types 1, 3, 4, 5, 6,
+ * and (when `allowType7` is true, i.e. not interrupting a paragraph) type 7
  * (type 2 `<!--` is handled by `scanLineHtmlComments`).
  * Returns `{ endPattern: RegExp | null }` (`null` means ends on blank line) or `null`.
  */
-function matchHtmlBlockStart(line) {
+function matchHtmlBlockStart(line, { allowType7 = false } = {}) {
   const type1 = /^ {0,3}<(pre|script|style|textarea)(?:[ \t>]|$)/i.exec(line);
   if (type1) {
     return { endPattern: new RegExp(`<\\/${type1[1]}>`, 'i') };
@@ -829,6 +886,9 @@ function matchHtmlBlockStart(line) {
     return { endPattern: /\]\]>/ };
   }
   if (HTML_BLOCK_TYPE6_START.test(line)) {
+    return { endPattern: null };
+  }
+  if (allowType7 && isStandaloneCompleteHtmlTag(line)) {
     return { endPattern: null };
   }
   return null;
@@ -1143,7 +1203,9 @@ function classifyMarkdownLine(lines, index, state) {
     };
   }
 
-  const htmlStart = matchHtmlBlockStart(content);
+  const htmlStart = matchHtmlBlockStart(content, {
+    allowType7: state.canStartBlock || matchedListMarker,
+  });
   if (htmlStart) {
     state.comment.codeSpanTicks = 0;
     if (htmlStart.endPattern && htmlStart.endPattern.test(content)) {
@@ -1184,6 +1246,7 @@ function classifyMarkdownLine(lines, index, state) {
     blockquoteDepth: state.blockquoteDepth,
     containerBaseIndent: baseIndent,
     matchedListMarker,
+    isBlockBoundary: blockBoundary,
     listContentIndent: containerIndent,
     lineContent: matchedListMarker ? content : null,
     lineContentPrefix:
@@ -1192,8 +1255,6 @@ function classifyMarkdownLine(lines, index, state) {
         : null,
   };
 }
-
-const REF_DEF_HEADER = /^ {0,3}\[((?:\\.|[^\\\]])+)\]:[ \t]*(.*)$/;
 
 /**
  * Consume a CommonMark §4.7 single-line or multiline link title starting at
@@ -1248,9 +1309,9 @@ function consumeReferenceTitle(
 
 /**
  * Parse a CommonMark §4.7 link reference definition starting at `lines[index]`,
- * accounting for any enclosing blockquote/list container indentation (including
- * definitions starting on the same line as a list item marker, e.g. `- [ref]: ...`)
- * and single-line or multiline link titles.
+ * accounting for enclosing blockquote/list container indentation (including
+ * definitions starting on the same line as a list item marker, e.g. `- [ref]: ...`),
+ * multiline labels (`[release\n  guide]: ...`), and single-line or multiline titles.
  */
 function parseReferenceDefinition(
   lines,
@@ -1276,21 +1337,81 @@ function parseReferenceDefinition(
     firstSplit = splitContainerPrefix(lines[index], blockquoteDepth, containerBaseIndent);
   }
   if (!firstSplit) return null;
-  const first = REF_DEF_HEADER.exec(firstSplit.content);
-  if (!first) return null;
-  const label = first[1];
-  const restRaw = first[2];
-  let destLineIdx = index;
-  let destLineContent = restRaw;
-  const dedentedLines = [firstSplit.content];
 
+  const openBracketMatch = /^( {0,3})\[/.exec(firstSplit.content);
+  if (!openBracketMatch) return null;
+
+  let headerEndLineIdx = index;
+  let headerSplit = firstSplit;
+  let k = openBracketMatch[0].length;
+  const labelParts = [];
+  const dedentedLines = [firstSplit.content];
+  let restRaw = null;
+  let headerContentUpToColon = null;
+  let labelCharCount = 0;
+
+  while (true) {
+    const cur = headerSplit.content;
+    let part = '';
+    let closed = false;
+    while (k < cur.length) {
+      const ch = cur[k];
+      if (ch === '\\' && k + 1 < cur.length) {
+        part += cur.slice(k, k + 2);
+        labelCharCount += 2;
+        k += 2;
+        if (labelCharCount > 999) return null;
+        continue;
+      }
+      if (ch === '[') return null;
+      if (ch === ']') {
+        if (cur[k + 1] !== ':') return null;
+        labelParts.push(part);
+        headerContentUpToColon = cur.slice(0, k + 2);
+        restRaw = cur.slice(k + 2);
+        closed = true;
+        break;
+      }
+      part += ch;
+      labelCharCount += 1;
+      if (labelCharCount > 999) return null;
+      k += 1;
+    }
+    if (closed) break;
+
+    labelParts.push(part);
+    labelCharCount += 1;
+    if (labelCharCount > 999) return null;
+
+    headerEndLineIdx += 1;
+    if (headerEndLineIdx >= lines.length || lines[headerEndLineIdx].trim() === '') return null;
+    const nextLabelSplit = splitContainerPrefix(
+      lines[headerEndLineIdx],
+      blockquoteDepth,
+      continuationIndent,
+      { requireExactBq: false },
+    );
+    if (!nextLabelSplit || nextLabelSplit.content.trim() === '') return null;
+    headerSplit = nextLabelSplit;
+    dedentedLines.push(headerSplit.content);
+    k = 0;
+  }
+
+  const label = labelParts.join('\n');
+  if (label.trim() === '') return null;
+
+  let destLineIdx = headerEndLineIdx;
+  let destLineContent = restRaw;
   if (restRaw.trim() === '') {
-    if (index + 1 >= lines.length) return null;
-    const nextSplit = splitContainerPrefix(lines[index + 1], blockquoteDepth, continuationIndent, {
-      requireExactBq: false,
-    });
+    if (headerEndLineIdx + 1 >= lines.length) return null;
+    const nextSplit = splitContainerPrefix(
+      lines[headerEndLineIdx + 1],
+      blockquoteDepth,
+      continuationIndent,
+      { requireExactBq: false },
+    );
     if (!nextSplit || nextSplit.content.trim() === '') return null;
-    destLineIdx = index + 1;
+    destLineIdx = headerEndLineIdx + 1;
     destLineContent = nextSplit.content;
     dedentedLines.push(destLineContent);
   }
@@ -1345,6 +1466,10 @@ function parseReferenceDefinition(
     key: normalizeLabel(label),
     lines: dedentedLines,
     firstSplit,
+    headerEndLineIdx,
+    headerSplit,
+    headerContentUpToColon,
+    destLineIdx,
     continuationIndent,
     endIndex,
   };
@@ -2075,20 +2200,18 @@ export function rewriteRelativeLinks(
       flushProse();
       const isImageDef = refUsage.imageLabels.has(def.key);
       const defCtx = { ...ctx, isImage: isImageDef };
-      const firstSplit = def.firstSplit;
-      const firstMatch = /^( {0,3}\[(?:\\.|[^\\\]])+\]:[ \t]*)(.*)$/.exec(firstSplit.content);
-      if (firstMatch[2].trim() !== '') {
-        const targetMatch = /^(<[^>\r\n]+>|[^\s<>]+)(.*)$/.exec(firstMatch[2]);
+      for (let j = i; j < def.destLineIdx; j += 1) {
+        out.push(lines[j]);
+      }
+      if (def.destLineIdx === def.headerEndLineIdx) {
+        const afterColon = def.headerSplit.content.slice(def.headerContentUpToColon.length);
+        const destMatch = /^([ \t]*)(<[^>\r\n]+>|[^\s<>]+)(.*)$/.exec(afterColon);
         out.push(
-          `${firstSplit.prefix}${firstMatch[1]}${rewriteRelativeTarget(targetMatch[1], defCtx)}${targetMatch[2]}`,
+          `${def.headerSplit.prefix}${def.headerContentUpToColon}${destMatch[1]}${rewriteRelativeTarget(destMatch[2], defCtx)}${destMatch[3]}`,
         );
-        for (let j = i + 1; j <= def.endIndex; j += 1) {
-          out.push(lines[j]);
-        }
       } else {
-        out.push(lines[i]);
         const nextSplit = splitContainerPrefix(
-          lines[i + 1],
+          lines[def.destLineIdx],
           info.blockquoteDepth,
           def.continuationIndent,
           { requireExactBq: false },
@@ -2097,9 +2220,9 @@ export function rewriteRelativeLinks(
         out.push(
           `${nextSplit.prefix}${nextDest[1]}${rewriteRelativeTarget(nextDest[2], defCtx)}${nextDest[3]}`,
         );
-        for (let j = i + 2; j <= def.endIndex; j += 1) {
-          out.push(lines[j]);
-        }
+      }
+      for (let j = def.destLineIdx + 1; j <= def.endIndex; j += 1) {
+        out.push(lines[j]);
       }
       i = def.endIndex;
       canStartDef = true;
@@ -2112,6 +2235,21 @@ export function rewriteRelativeLinks(
       out.push(line);
       canStartDef = true;
       continue;
+    }
+
+    if (info.isBlockBoundary) {
+      flushProse();
+      out.push(
+        rewriteInlineLinksInText(line, ctx, {
+          allowBlockquoteContinuation: info.blockquoteDepth > 0,
+        }),
+      );
+      canStartDef = true;
+      continue;
+    }
+
+    if (info.matchedListMarker) {
+      flushProse();
     }
 
     if (proseBuffer.length === 0) {

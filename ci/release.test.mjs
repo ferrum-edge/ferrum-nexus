@@ -111,16 +111,10 @@ test('shouldMarkLatest prevents older stable releases or prereleases from demoti
   );
 
   assert.equal(
-    highestStableTag([
-      'v1.2.0',
-      'v1.10.0',
-      'v2.0.0-rc.1',
-      'v9.9.9+build.1',
-      'legacy-tag',
-      'v1.3.0',
-    ]),
+    highestStableTag(['v1.2.0', 'v1.10.0', 'v2.0.0-rc.1', 'legacy-tag', 'v1.3.0']),
     'v1.10.0',
   );
+  assert.equal(highestStableTag(['v1.2.0', 'v1.3.0+build.1']), 'v1.3.0+build.1');
   assert.equal(highestStableTag(['v2.0.0-rc.1', 'not-a-tag']), null);
   assert.equal(
     execFileSync(process.execPath, [CLI_PATH, 'highest-stable'], {
@@ -381,7 +375,7 @@ test('extractChangelogSection preserves inline-code labels, paragraph continuati
     '',
     '   ## [1.2.3] - 2026-12-05',
     '',
-    'Summary for `v1.2.3` mentioning `<!--` in inline code, with [guide][Guide   Link], [Docs][], [release `guide`], [Esc][release\\]guide], [Tight][tight], [Multi][multi], [MultiTitle][multi-title], [NestedExt][nested-ext], and `[1.2.3]`.',
+    'Summary for `v1.2.3` mentioning `<!--` in inline code, with [guide][Guide   Link], [Docs][], [release `guide`], [Esc][release\\]guide], [Tight][tight], [Multi][multi], [MultiTitle][multi-title], [Wrapped][wrapped label], [NestedExt][nested-ext], and `[1.2.3]`.',
     '[example]: docs/a.md',
     '',
     'Also mentions multiline `<!--',
@@ -408,6 +402,9 @@ test('extractChangelogSection preserves inline-code labels, paragraph continuati
     '',
     'value = 1',
     '</pre>',
+    '',
+    '<img src="docs/ferrum_nexus.png" alt="Logo">',
+    '## Heading inside Type 7 HTML block must not truncate',
     '',
     '### Added',
     '',
@@ -451,6 +448,8 @@ test('extractChangelogSection preserves inline-code labels, paragraph continuati
     '  https://example.com/multi',
     '[multi-title]: docs/operations.md "Upgrade',
     'guide for Nexus"',
+    '[wrapped',
+    '  label]: docs/getting-started.md',
     '[comment-ref]: https://example.com/comment-ref',
     '[unreleased]: https://github.com/ferrum-edge/ferrum-nexus/compare/v1.2.3...HEAD',
     '[1.2.3]: https://github.com/ferrum-edge/ferrum-nexus/releases/tag/v1.2.3',
@@ -493,7 +492,9 @@ test('extractChangelogSection preserves inline-code labels, paragraph continuati
   assert.match(extracted, /\[tight\]:https:\/\/example\.com\/tight/);
   assert.match(extracted, /\[multi\]:\n {2}https:\/\/example\.com\/multi/);
   assert.match(extracted, /\[multi-title\]: docs\/operations\.md "Upgrade\nguide for Nexus"/);
+  assert.match(extracted, /\[wrapped\n {2}label\]: docs\/getting-started\.md/);
   assert.match(extracted, /## Sample configuration inside HTML block must not truncate/);
+  assert.match(extracted, /## Heading inside Type 7 HTML block must not truncate/);
   assert.doesNotMatch(extracted, /\[unreleased\]:/);
   assert.doesNotMatch(extracted, /\[1\.2\.3\]:/);
 
@@ -684,6 +685,8 @@ test('rewriteRelativeLinks skips indented code and escaped brackets, handles tit
     'Intervening [between](README.md) paragraph link.',
     '',
     'Paragraph three with another stray ` backtick.',
+    '### Upgrade without blank line',
+    'See [post-heading](docs/operations.md) and `npm run migrate`.',
     '',
     '- Upgrades',
     '  - Restart the server using [nested guide][nested-def].',
@@ -716,6 +719,8 @@ test('rewriteRelativeLinks skips indented code and escaped brackets, handles tit
     '  SECURITY.md',
     '[multi-title]: docs/operations.md "Upgrade',
     'guide for Nexus"',
+    '[wrapped',
+    '  label]: docs/getting-started.md',
   ].join('\n');
 
   const rewritten = rewriteRelativeLinks(input, {
@@ -818,6 +823,10 @@ test('rewriteRelativeLinks skips indented code and escaped brackets, handles tit
   );
   assert.match(
     rewritten,
+    /### Upgrade without blank line\nSee \[post-heading\]\(https:\/\/github\.com\/ferrum-edge\/ferrum-nexus\/blob\/abc123\/docs\/operations\.md\) and `npm run migrate`\./,
+  );
+  assert.match(
+    rewritten,
     / {4}See \[migration guide\]\(https:\/\/github\.com\/ferrum-edge\/ferrum-nexus\/blob\/abc123\/docs\/operations\.md#schema-and-upgrades\)\./,
   );
   assert.match(
@@ -846,6 +855,10 @@ test('rewriteRelativeLinks skips indented code and escaped brackets, handles tit
   assert.match(
     rewritten,
     /\[multi-title\]: https:\/\/github\.com\/ferrum-edge\/ferrum-nexus\/blob\/abc123\/docs\/operations\.md "Upgrade\nguide for Nexus"/,
+  );
+  assert.match(
+    rewritten,
+    /\[wrapped\n {2}label\]: https:\/\/github\.com\/ferrum-edge\/ferrum-nexus\/blob\/abc123\/docs\/getting-started\.md/,
   );
 
   const fromDocs = rewriteRelativeLinks(

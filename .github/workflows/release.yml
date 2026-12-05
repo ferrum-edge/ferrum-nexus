@@ -324,6 +324,7 @@ jobs:
             exit 1
           fi
 
+          mark_latest=false
           create_args=(
             --repo "$GITHUB_REPOSITORY"
             --verify-tag
@@ -337,11 +338,13 @@ jobs:
             if current_latest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq '.tag_name' 2>"$latest_err"); then
               is_latest_flag=$(node ci/release.mjs is-latest --tag "$TAG" --current-latest "$current_latest")
               if [ "$is_latest_flag" = true ]; then
+                mark_latest=true
                 create_args+=(--latest)
               else
                 create_args+=(--latest=false)
               fi
             elif grep -q 'HTTP 404' "$latest_err"; then
+              mark_latest=true
               create_args+=(--latest)
             else
               cat "$latest_err" >&2
@@ -355,6 +358,24 @@ jobs:
           fi
 
           if release_url=$(gh release create "$TAG" "${create_args[@]}" 2>"$create_err"); then
+            # If an out-of-band publisher created a newer stable release between
+            # our pre-check and `gh release create --latest`, restore Latest to it.
+            if [ "$mark_latest" = true ]; then
+              for attempt in 1 2 3; do
+                stable_tags=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+                  --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name')
+                highest_tag=$(printf '%s\n' "$stable_tags" | node ci/release.mjs highest-stable)
+                latest_after=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq '.tag_name')
+                if [ -z "$highest_tag" ] || [ "$latest_after" != "$TAG" ] || [ "$highest_tag" = "$TAG" ]; then
+                  break
+                fi
+                if [ "$(node ci/release.mjs is-latest --tag "$TAG" --current-latest "$highest_tag")" = true ]; then
+                  break
+                fi
+                echo "Restoring GitHub Latest release to concurrent newer stable tag $highest_tag (attempt $attempt)."
+                gh release edit "$highest_tag" --repo "$GITHUB_REPOSITORY" --latest >/dev/null
+              done
+            fi
             echo "Created GitHub Release: $release_url"
             printf 'Published GitHub Release for `%s` (notes: `%s`): %s\n' \
               "$TAG" "$NOTES_SOURCE" "$release_url" >> "$GITHUB_STEP_SUMMARY"
