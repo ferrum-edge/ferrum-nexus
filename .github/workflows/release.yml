@@ -263,7 +263,6 @@ jobs:
           set -euo pipefail
           title="Ferrum Nexus $TAG"
           notes_file="$RUNNER_TEMP/release-notes.md"
-          view_err="$RUNNER_TEMP/release-view.err"
           create_err="$RUNNER_TEMP/release-create.err"
 
           # Verify the live remote tag still resolves to the verified commit
@@ -293,7 +292,7 @@ jobs:
           fi
 
           # Check the published-release endpoint directly first so a same-tag
-          # draft cannot race `gh release view` and fail an already-published rerun.
+          # draft cannot interfere with an already-published rerun.
           # Already-published releases are left untouched (including GitHub's Latest
           # pointer, so a rerun never overrides a manual Latest selection).
           pub_err="$RUNNER_TEMP/release-pub.err"
@@ -307,20 +306,14 @@ jobs:
             exit 1
           fi
 
-          if existing=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json url,isDraft 2>"$view_err"); then
-            is_draft=$(jq -r '.isDraft' <<< "$existing")
-            existing_url=$(jq -r '.url' <<< "$existing")
-            if [ "$is_draft" != true ]; then
-              echo "::notice::GitHub Release for $TAG already exists at $existing_url; skipping creation."
-              printf 'GitHub Release for `%s` already published: %s\n' "$TAG" "$existing_url" >> "$GITHUB_STEP_SUMMARY"
-              exit 0
-            fi
-            echo "::error::A draft GitHub Release for $TAG already exists at $existing_url; publish or delete the draft before re-running."
-            exit 1
-          fi
-
-          if ! grep -qi 'release not found' "$view_err"; then
-            cat "$view_err" >&2
+          # Query drafts explicitly via the REST releases endpoint (requiring a
+          # successful response under `set -euo pipefail`) so a transient draft
+          # lookup error can never be masked as "not found".
+          draft_url=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq '.[]' \
+            | jq -rs --arg tag "$TAG" '[.[] | select(.draft == true and .tag_name == $tag) | .html_url] | first // empty')
+          if [ -n "$draft_url" ]; then
+            echo "::error::A draft GitHub Release for $TAG already exists at $draft_url; publish or delete the draft before re-running."
             exit 1
           fi
 

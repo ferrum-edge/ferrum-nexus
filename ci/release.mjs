@@ -936,7 +936,14 @@ function isBlockBoundaryLine(line) {
 
 function createMarkdownState() {
   return {
-    fence: { inFence: false, char: '', len: 0, containerIndent: 0, blockquoteDepth: 0 },
+    fence: {
+      inFence: false,
+      char: '',
+      len: 0,
+      containerIndent: 0,
+      blockquoteDepth: 0,
+      preBqIndent: 0,
+    },
     htmlBlock: null,
     comment: { inComment: false, codeSpanTicks: 0, containerIndent: 0, blockquoteDepth: 0 },
     inIndentedCode: false,
@@ -1039,15 +1046,24 @@ function classifyMarkdownLine(lines, index, state) {
   }
 
   if (state.fence.inFence) {
-    // Only strip up to the fence's owning blockquote depth so a literal `> ``` `
-    // inside a top-level or shallower fenced block is never treated as a closer.
+    // Only strip up to the fence's owning blockquote depth (and any enclosing
+    // list indent before `>`) so a literal `> ``` ` inside a top-level or
+    // shallower fenced block is never treated as a closer.
+    const fenceLineAfterPreBq =
+      state.fence.preBqIndent > 0 && measureLeadingIndent(line) >= state.fence.preBqIndent
+        ? stripLeadingColumns(line, state.fence.preBqIndent)
+        : line;
+    const preBqOk =
+      state.fence.preBqIndent === 0 ||
+      line.trim() === '' ||
+      measureLeadingIndent(line) >= state.fence.preBqIndent;
     const { depth: fenceBqDepth, rest: fenceRest } = stripBlockquoteMarkers(
-      line,
+      fenceLineAfterPreBq,
       state.fence.blockquoteDepth,
     );
     state.comment.codeSpanTicks = 0;
     if (fenceRest.trim() === '') {
-      if (fenceBqDepth >= state.fence.blockquoteDepth) {
+      if (preBqOk && fenceBqDepth >= state.fence.blockquoteDepth) {
         return {
           kind: 'fence',
           visibleText: line,
@@ -1060,13 +1076,15 @@ function classifyMarkdownLine(lines, index, state) {
         };
       }
       // Left the blockquote that owned this fence; close the fence.
+      const hadPreBqIndent = state.fence.preBqIndent > 0;
       state.fence.inFence = false;
       state.fence.char = '';
       state.fence.len = 0;
       state.fence.containerIndent = 0;
       state.fence.blockquoteDepth = 0;
+      state.fence.preBqIndent = 0;
       state.blockquoteDepth = fenceBqDepth;
-      state.listStack.length = 0;
+      if (!hadPreBqIndent) state.listStack.length = 0;
       state.inIndentedCode = false;
       state.canStartBlock = true;
       return {
@@ -1074,14 +1092,16 @@ function classifyMarkdownLine(lines, index, state) {
         visibleText: line,
         startedInsideComment: false,
         unclosedCommentIdx: -1,
-        inContainer: fenceBqDepth > 0,
+        inContainer: fenceBqDepth > 0 || state.listStack.length > 0,
         blockquoteDepth: fenceBqDepth,
-        containerBaseIndent: 0,
+        containerBaseIndent:
+          state.listStack.length > 0 ? state.listStack[state.listStack.length - 1] : 0,
       };
     }
 
     const fenceLeadingIndent = measureLeadingIndent(fenceRest);
     if (
+      preBqOk &&
       fenceBqDepth >= state.fence.blockquoteDepth &&
       fenceLeadingIndent >= state.fence.containerIndent
     ) {
@@ -1108,19 +1128,55 @@ function classifyMarkdownLine(lines, index, state) {
     state.fence.len = 0;
     state.fence.containerIndent = 0;
     state.fence.blockquoteDepth = 0;
+    state.fence.preBqIndent = 0;
     state.canStartBlock = true;
   }
 
-  const { depth: bqDepth, rest } = stripBlockquoteMarkers(line);
-
-  if (bqDepth !== state.blockquoteDepth) {
-    if (bqDepth > state.blockquoteDepth || rest.trim() === '') {
-      state.comment.codeSpanTicks = 0;
+  // If we are inside a top-level list (`state.listStack.length > 0 && state.blockquoteDepth === 0`)
+  // and this non-blank line is indented at least to the enclosing list item before any `>` marker,
+  // treat that `>` as a nested blockquote inside the list item without clearing `state.listStack`.
+  let bqDepth = 0;
+  let rest = line;
+  let nestedBqInsideList = false;
+  let nestedBqPreIndent = 0;
+  const rawLeadingIndent = measureLeadingIndent(line);
+  if (
+    state.blockquoteDepth === 0 &&
+    state.listStack.length > 0 &&
+    line.trim() !== '' &&
+    rawLeadingIndent >= state.listStack[0]
+  ) {
+    while (
+      state.listStack.length > 0 &&
+      rawLeadingIndent < state.listStack[state.listStack.length - 1]
+    ) {
+      state.listStack.pop();
     }
-    state.blockquoteDepth = bqDepth;
-    state.listStack.length = 0;
-    state.inIndentedCode = false;
-    state.canStartBlock = true;
+    const listBase = state.listStack[state.listStack.length - 1];
+    const afterList = stripLeadingColumns(line, listBase);
+    const innerBq = stripBlockquoteMarkers(afterList);
+    if (innerBq.depth > 0) {
+      nestedBqInsideList = true;
+      nestedBqPreIndent = listBase;
+      bqDepth = innerBq.depth;
+      rest = innerBq.rest;
+    }
+  }
+
+  if (!nestedBqInsideList) {
+    const strippedTop = stripBlockquoteMarkers(line);
+    bqDepth = strippedTop.depth;
+    rest = strippedTop.rest;
+
+    if (bqDepth !== state.blockquoteDepth) {
+      if (bqDepth > state.blockquoteDepth || rest.trim() === '') {
+        state.comment.codeSpanTicks = 0;
+      }
+      state.blockquoteDepth = bqDepth;
+      state.listStack.length = 0;
+      state.inIndentedCode = false;
+      state.canStartBlock = true;
+    }
   }
 
   if (rest.trim() === '') {
@@ -1131,8 +1187,8 @@ function classifyMarkdownLine(lines, index, state) {
       visibleText: line,
       startedInsideComment: false,
       unclosedCommentIdx: -1,
-      inContainer: state.blockquoteDepth > 0 || state.listStack.length > 0,
-      blockquoteDepth: state.blockquoteDepth,
+      inContainer: bqDepth > 0 || state.blockquoteDepth > 0 || state.listStack.length > 0,
+      blockquoteDepth: nestedBqInsideList ? bqDepth : state.blockquoteDepth,
       containerBaseIndent:
         state.listStack.length > 0 ? state.listStack[state.listStack.length - 1] : 0,
       isBlank: true,
@@ -1140,14 +1196,20 @@ function classifyMarkdownLine(lines, index, state) {
   }
 
   const leadingIndent = measureLeadingIndent(rest);
-  while (
-    state.listStack.length > 0 &&
-    leadingIndent < state.listStack[state.listStack.length - 1]
-  ) {
-    state.listStack.pop();
+  if (!nestedBqInsideList) {
+    while (
+      state.listStack.length > 0 &&
+      leadingIndent < state.listStack[state.listStack.length - 1]
+    ) {
+      state.listStack.pop();
+    }
   }
 
-  const baseIndent = state.listStack.length > 0 ? state.listStack[state.listStack.length - 1] : 0;
+  const baseIndent = nestedBqInsideList
+    ? 0
+    : state.listStack.length > 0
+      ? state.listStack[state.listStack.length - 1]
+      : 0;
   const relIndent = leadingIndent - baseIndent;
 
   if ((state.canStartBlock || state.inIndentedCode) && relIndent >= 4) {
@@ -1159,9 +1221,9 @@ function classifyMarkdownLine(lines, index, state) {
       visibleText: line,
       startedInsideComment: false,
       unclosedCommentIdx: -1,
-      inContainer: state.blockquoteDepth > 0 || state.listStack.length > 0,
-      blockquoteDepth: state.blockquoteDepth,
-      containerBaseIndent: baseIndent,
+      inContainer: bqDepth > 0 || state.blockquoteDepth > 0 || state.listStack.length > 0,
+      blockquoteDepth: nestedBqInsideList ? bqDepth : state.blockquoteDepth,
+      containerBaseIndent: nestedBqInsideList ? nestedBqPreIndent : baseIndent,
     };
   }
   state.inIndentedCode = false;
@@ -1172,7 +1234,7 @@ function classifyMarkdownLine(lines, index, state) {
   let content = stripLeadingColumns(rest, baseIndent);
   let matchedListMarker = false;
 
-  if (relIndent <= 3) {
+  if (!nestedBqInsideList && relIndent <= 3) {
     let probe = content.replace(/^[ \t]+/, '');
     while (true) {
       const listMatch = matchListItemMarker(probe, currentIndent);
@@ -1188,9 +1250,24 @@ function classifyMarkdownLine(lines, index, state) {
     }
   }
 
-  const containerIndent =
-    state.listStack.length > 0 ? state.listStack[state.listStack.length - 1] : 0;
-  const inContainer = state.blockquoteDepth > 0 || state.listStack.length > 0;
+  // GFM footnote definitions (`[^id]: ...`) allow 4-space-indented continuation
+  // paragraphs without turning them into indented code blocks.
+  if (
+    !nestedBqInsideList &&
+    !matchedListMarker &&
+    relIndent <= 3 &&
+    /^ {0,3}\[\^[^\s\]]+\]:/.test(content)
+  ) {
+    state.listStack.push(baseIndent + 4);
+  }
+
+  const containerIndent = nestedBqInsideList
+    ? 0
+    : state.listStack.length > 0
+      ? state.listStack[state.listStack.length - 1]
+      : 0;
+  const effectiveBqDepth = nestedBqInsideList ? bqDepth : state.blockquoteDepth;
+  const inContainer = effectiveBqDepth > 0 || state.listStack.length > 0;
 
   if (matchedListMarker && content.trim() !== '' && measureLeadingIndent(content) >= 4) {
     state.comment.codeSpanTicks = 0;
@@ -1202,7 +1279,7 @@ function classifyMarkdownLine(lines, index, state) {
       startedInsideComment: false,
       unclosedCommentIdx: -1,
       inContainer,
-      blockquoteDepth: state.blockquoteDepth,
+      blockquoteDepth: effectiveBqDepth,
       containerBaseIndent: baseIndent,
     };
   }
@@ -1210,7 +1287,8 @@ function classifyMarkdownLine(lines, index, state) {
   if (updateFenceState(content, state.fence)) {
     state.comment.codeSpanTicks = 0;
     state.fence.containerIndent = containerIndent;
-    state.fence.blockquoteDepth = state.blockquoteDepth;
+    state.fence.blockquoteDepth = effectiveBqDepth;
+    state.fence.preBqIndent = nestedBqInsideList ? nestedBqPreIndent : 0;
     state.canStartBlock = false;
     return {
       kind: 'fence',
@@ -1218,8 +1296,8 @@ function classifyMarkdownLine(lines, index, state) {
       startedInsideComment: false,
       unclosedCommentIdx: -1,
       inContainer,
-      blockquoteDepth: state.blockquoteDepth,
-      containerBaseIndent: baseIndent,
+      blockquoteDepth: effectiveBqDepth,
+      containerBaseIndent: nestedBqInsideList ? nestedBqPreIndent : baseIndent,
     };
   }
 
@@ -1234,8 +1312,8 @@ function classifyMarkdownLine(lines, index, state) {
     } else {
       state.htmlBlock = {
         endPattern: htmlStart.endPattern,
-        containerIndent,
-        blockquoteDepth: state.blockquoteDepth,
+        containerIndent: nestedBqInsideList ? nestedBqPreIndent : containerIndent,
+        blockquoteDepth: effectiveBqDepth,
       };
       state.canStartBlock = false;
     }
@@ -1245,8 +1323,8 @@ function classifyMarkdownLine(lines, index, state) {
       startedInsideComment: false,
       unclosedCommentIdx: -1,
       inContainer,
-      blockquoteDepth: state.blockquoteDepth,
-      containerBaseIndent: baseIndent,
+      blockquoteDepth: effectiveBqDepth,
+      containerBaseIndent: nestedBqInsideList ? nestedBqPreIndent : baseIndent,
     };
   }
 
@@ -1256,19 +1334,19 @@ function classifyMarkdownLine(lines, index, state) {
   }
 
   const info = scanLineHtmlComments(line, state.comment, (ticks) =>
-    paragraphHasClosingCodeSpan(lines, index, ticks, state.blockquoteDepth, containerIndent),
+    paragraphHasClosingCodeSpan(lines, index, ticks, effectiveBqDepth, containerIndent),
   );
   if (state.comment.inComment) {
-    state.comment.containerIndent = containerIndent;
-    state.comment.blockquoteDepth = state.blockquoteDepth;
+    state.comment.containerIndent = nestedBqInsideList ? nestedBqPreIndent : containerIndent;
+    state.comment.blockquoteDepth = effectiveBqDepth;
   }
   state.canStartBlock =
     info.kind === 'comment' || (matchedListMarker && content.trim() === '') || blockBoundary;
   return {
     ...info,
     inContainer,
-    blockquoteDepth: state.blockquoteDepth,
-    containerBaseIndent: baseIndent,
+    blockquoteDepth: effectiveBqDepth,
+    containerBaseIndent: nestedBqInsideList ? nestedBqPreIndent : baseIndent,
     matchedListMarker,
     isBlockBoundary: blockBoundary,
     listContentIndent: containerIndent,
@@ -1364,6 +1442,8 @@ function parseReferenceDefinition(
 
   const openBracketMatch = /^( {0,3})\[/.exec(firstSplit.content);
   if (!openBracketMatch) return null;
+  // GFM footnote definitions (`[^id]: ...`) are not link reference definitions.
+  if (firstSplit.content[openBracketMatch[0].length] === '^') return null;
 
   let headerEndLineIdx = index;
   let headerSplit = firstSplit;
@@ -1618,7 +1698,7 @@ function collectReferencedLabelsInChunk(text, referenced, usage = null) {
             continue;
           }
         }
-        if (inner) {
+        if (inner && !inner.startsWith('^')) {
           const norm = normalizeLabel(inner);
           referenced.add(norm);
           if (usage) (isImg ? usage.imageLabels : usage.linkLabels).add(norm);
@@ -2195,7 +2275,7 @@ function skipInlineWhitespace(text, idx, allowBlockquoteContinuation = false) {
       j += 1;
       if (allowBlockquoteContinuation) {
         while (j < text.length) {
-          const m = /^ {0,3}>[ \t]?/.exec(text.slice(j));
+          const m = /^[ \t]*>[ \t]?/.exec(text.slice(j));
           if (!m) break;
           j += m[0].length;
         }

@@ -608,6 +608,46 @@ test('extractChangelogSection supports unbracketed/v-prefixed headings and treat
   const listCommentBody = extractChangelogSection(listCommentChangelog, '1.2.3');
   assert.doesNotMatch(listCommentBody ?? '', /Older release notes/);
   assert.equal(extractChangelogSection(listCommentChangelog, '1.2.2'), 'Older release notes.');
+
+  // A blockquote inside a list item must not clear the enclosing list item before a nested heading.
+  const bqInListChangelog = [
+    '# Changelog',
+    '',
+    '## [1.2.3]',
+    '',
+    '- Upgrade steps:',
+    '  > Back up both databases first.',
+    '',
+    '  ## Restarting the server',
+    '',
+    '  Restart Nexus after running migrations.',
+    '',
+    'See upgrade footnote[^upgrade].',
+    '',
+    '[^upgrade]: **Required.**',
+    '    Back up databases before upgrading; see [ops](docs/operations.md).',
+    '',
+    '## [1.2.2]',
+    '',
+    'Older release notes.',
+  ].join('\n');
+  const bqInListBody = extractChangelogSection(bqInListChangelog, '1.2.3');
+  assert.match(bqInListBody, /## Restarting the server/);
+  assert.match(bqInListBody, /Restart Nexus after running migrations\./);
+  assert.match(
+    bqInListBody,
+    /\[\^upgrade\]: \*\*Required\.\*\*\n {4}Back up databases before upgrading; see \[ops\]\(docs\/operations\.md\)\./,
+  );
+  assert.doesNotMatch(bqInListBody, /Older release notes/);
+
+  const bqInListRewritten = rewriteRelativeLinks(bqInListBody, {
+    repo: 'ferrum-edge/ferrum-nexus',
+    ref: 'abc123',
+  });
+  assert.match(
+    bqInListRewritten,
+    /\[\^upgrade\]: \*\*Required\.\*\*\n {4}Back up databases before upgrading; see \[ops\]\(https:\/\/github\.com\/ferrum-edge\/ferrum-nexus\/blob\/abc123\/docs\/operations\.md\)\./,
+  );
 });
 
 test('releaseNotesMatchesNexusTag checks Nexus table row or anchored first H1 title only', () => {
