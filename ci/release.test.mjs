@@ -4008,3 +4008,59 @@ test('extractChangelogSection keeps 4-space lazy blockquote continuations as quo
   assert.equal(nullRes.ok, false);
   assert.ok(nullRes.errors.some((e) => e.includes('package-lock.json must contain a JSON object')));
 });
+
+test('extractChangelogSection preserves block separation across dropped blockquote defs, preserves nested-blockquote list prefixes, and strips leading UTF-8 BOMs', (t) => {
+  const commentEnd = ['-', '-', '>'].join('');
+
+  // 1. Dropping a top-level blockquote ref def between a list item and an indented code block keeps them separated.
+  const listBqCodeMd = [
+    '## [1.2.3]',
+    '',
+    '- Back up the database.',
+    '',
+    '> [unused]: docs/operations.md',
+    '',
+    '    npm run migrate',
+  ].join('\n');
+  const listBqCodeOut = extractChangelogSection(listBqCodeMd, '1.2.3');
+  assert.ok(listBqCodeOut);
+  assert.ok(!listBqCodeOut.includes('[unused]:'));
+  assert.ok(
+    listBqCodeOut.indexOf('- Back up the database.') <
+      listBqCodeOut.indexOf(`<!-- ${commentEnd}`) &&
+      listBqCodeOut.indexOf(`<!-- ${commentEnd}`) < listBqCodeOut.indexOf('    npm run migrate'),
+  );
+
+  // 2. Dropping a ref def inside a blockquote nested in a list preserves `  > ` prefix order on lazy continuations.
+  const nestedListBqMd = [
+    '## [1.2.3]',
+    '',
+    '- Upgrade:',
+    '',
+    '  > [unused]: README.md',
+    '    See operations.',
+  ].join('\n');
+  const nestedListBqOut = extractChangelogSection(nestedListBqMd, '1.2.3');
+  assert.ok(nestedListBqOut);
+  assert.equal(nestedListBqOut, '- Upgrade:\n\n  > See operations.');
+
+  // 3. Leading UTF-8 BOM (`\uFEFF`) on CHANGELOG.md or docs/release-notes.md must not suppress heading matching.
+  const bomRoot = mkdtempSync(join(tmpdir(), 'nexus-release-bom-'));
+  t.after(() => rmSync(bomRoot, { recursive: true, force: true }));
+  mkdirSync(join(bomRoot, 'docs'), { recursive: true });
+  writeFileSync(
+    join(bomRoot, 'docs', 'release-notes.md'),
+    '\uFEFF# Ferrum Nexus v1.2.3\n\nBack up the database before upgrading.\n',
+  );
+  const bomFallback = resolveReleaseNotes({ root: bomRoot, tag: 'v1.2.3' });
+  assert.equal(bomFallback.source, 'docs/release-notes.md');
+  assert.equal(bomFallback.body, '# Ferrum Nexus v1.2.3\n\nBack up the database before upgrading.');
+
+  writeFileSync(
+    join(bomRoot, 'CHANGELOG.md'),
+    '\uFEFF## [1.2.3]\n\nBack up the database before upgrading.\n',
+  );
+  const bomChangelog = resolveReleaseNotes({ root: bomRoot, tag: 'v1.2.3' });
+  assert.equal(bomChangelog.source, 'CHANGELOG.md');
+  assert.equal(bomChangelog.body, 'Back up the database before upgrading.');
+});

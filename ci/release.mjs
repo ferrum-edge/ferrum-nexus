@@ -3700,7 +3700,10 @@ function extractRenderedInlineText(text, definedLabels = null) {
  * and returns `null` if no visible non-empty section matches `version`.
  */
 export function extractChangelogSection(markdown, version) {
-  const lines = markdown.replace(/\r\n?/g, '\n').split('\n');
+  const lines = markdown
+    .replace(/^\uFEFF/, '')
+    .replace(/\r\n?/g, '\n')
+    .split('\n');
 
   // Pass 1: collect all valid link reference definitions and GFM footnote
   // definitions across the file (first wins).
@@ -3933,6 +3936,8 @@ export function extractChangelogSection(markdown, version) {
             listIndent:
               state.listStack.length > 0 ? state.listStack[state.listStack.length - 1] : 0,
             blockquoteDepth: info.blockquoteDepth ?? 0,
+            nestedBqPreIndent: info.nestedBqPreIndent ?? 0,
+            nestedBqInnerIndent: info.nestedBqInnerIndent ?? 0,
           });
         }
         continue;
@@ -3953,6 +3958,8 @@ export function extractChangelogSection(markdown, version) {
             listIndent:
               state.listStack.length > 0 ? state.listStack[state.listStack.length - 1] : 0,
             blockquoteDepth: info.blockquoteDepth ?? 0,
+            nestedBqPreIndent: info.nestedBqPreIndent ?? 0,
+            nestedBqInnerIndent: info.nestedBqInnerIndent ?? 0,
           });
         }
         continue;
@@ -4108,6 +4115,11 @@ export function extractChangelogSection(markdown, version) {
         ? stripped.content.replace(/^[ \t]+/, '')
         : entry.line.replace(/^[ \t]+/, '');
       const bqPrefix = '> '.repeat(droppedEntry.blockquoteDepth);
+      if ((droppedEntry.nestedBqPreIndent ?? 0) > 0) {
+        const prePad = ' '.repeat(droppedEntry.nestedBqPreIndent);
+        const innerPad = ' '.repeat(droppedEntry.nestedBqInnerIndent ?? 0);
+        return `${prePad}${bqPrefix}${innerPad}${body}`;
+      }
       const listPad = ' '.repeat(droppedListIndent);
       return `${bqPrefix}${listPad}${body}`;
     }
@@ -4237,7 +4249,8 @@ export function extractChangelogSection(markdown, version) {
           break;
         }
       }
-      if (!droppedEntry.inList && droppedEntry.blockquoteDepth === 0) {
+      const minSharedBq = Math.min(prevEntry.blockquoteDepth, nextEntry.blockquoteDepth);
+      if (!droppedEntry.inList && (droppedEntry.blockquoteDepth === 0 || minSharedBq === 0)) {
         const wouldMergeIndentedCode =
           prevEntry.kind === 'indented-code' && nextEntry.kind === 'indented-code';
         const wouldMergeOrAttachList =
@@ -4333,7 +4346,10 @@ export function extractChangelogSection(markdown, version) {
  * start with `Ferrum Nexus` immediately followed by `tag`.
  */
 export function releaseNotesMatchesNexusTag(markdown, tag) {
-  const lines = markdown.replace(/\r\n?/g, '\n').split('\n');
+  const lines = markdown
+    .replace(/^\uFEFF/, '')
+    .replace(/\r\n?/g, '\n')
+    .split('\n');
   const nexusTitlePrefix = /^Ferrum Nexus(?:[ \t]*[—–:-])?[ \t]+(.*)$/i;
   const exactTagAtStart = new RegExp(`^${escapeRegExp(tag)}(?![0-9A-Za-z_+-]|\\.[0-9A-Za-z_-])`);
 
@@ -5345,7 +5361,7 @@ export function rewriteRelativeLinks(
   },
 ) {
   if (!repo || !ref) return markdown;
-  const lines = markdown.split('\n');
+  const lines = markdown.replace(/^\uFEFF/, '').split('\n');
   const ctx = {
     root: resolve(root),
     baseDir,
@@ -5694,7 +5710,7 @@ export function resolveReleaseNotes({
 
   const releaseNotesPath = join(repoRoot, 'docs', 'release-notes.md');
   if (existsSync(releaseNotesPath)) {
-    const content = trimBlankLines(readFileSync(releaseNotesPath, 'utf8'));
+    const content = trimBlankLines(readFileSync(releaseNotesPath, 'utf8').replace(/^\uFEFF/, ''));
     if (content && releaseNotesMatchesNexusTag(content, tag)) {
       return {
         source: 'docs/release-notes.md',
