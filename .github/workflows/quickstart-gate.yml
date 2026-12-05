@@ -67,7 +67,7 @@ jobs:
                 exit 1
                 ;;
             esac
-            if [ "$EVENT" = workflow_dispatch ] && [ "$ref" = latest ]; then
+            if [ "$ref" = latest ]; then
               latest_tag=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
               if [ -z "$latest_tag" ]; then
                 echo '::error::no published stable release found for latest'

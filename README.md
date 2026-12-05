@@ -279,11 +279,9 @@ The bootstrap token is printed to the container log (`docker logs`). Pass
 The Compose example runs Nexus, PostgreSQL and Ferrum Edge. The
 [compatibility record](release/compatibility.env) selects the Edge image by
 digest, the same image CI tests for that checkout. The Nexus image is built from
-your checkout, so check out the release you install first. In a fresh clone,
-`git checkout --detach "$(git describe --tags --abbrev=0 --match 'v[0-9]*')"` checks
-out the latest release tag on `main`; name another tag from the
-[releases page](https://github.com/ferrum-edge/ferrum-nexus/releases) to install that
-release instead.
+your checkout, so check out a published release tag from the
+[releases page](https://github.com/ferrum-edge/ferrum-nexus/releases) first
+(for example, `git checkout --detach v1.0.0`).
 
 The four secrets and the Edge image are required. Keep the secrets stable for
 the life of the stack: store them in a secret manager instead of generating new

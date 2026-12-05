@@ -11,6 +11,7 @@ import {
   appendFileSync,
   existsSync,
   lstatSync,
+  mkdtempSync,
   readFileSync,
   readlinkSync,
   realpathSync,
@@ -18,7 +19,8 @@ import {
   statSync,
   writeFileSync,
 } from 'node:fs';
-import { basename, dirname, join, posix, resolve } from 'node:path';
+import { tmpdir } from 'node:os';
+import { dirname, isAbsolute, join, parse, posix, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 // SemVer 2.0.0 §9 with lowercase prerelease identifiers (so tags remain unique
@@ -44,28 +46,51 @@ function trimAsciiHorizontal(line) {
 }
 
 /**
- * Canonicalize a path even when it does not exist yet or is a dangling symlink.
+ * Canonicalize a path segment-by-segment (POSIX `realpath -m` semantics) so
+ * symlinks are resolved BEFORE collapsing `..` and dangling symlinks are
+ * resolved to their real target paths.
  */
 function canonicalPath(filePath, depth = 0) {
   if (depth > 40) {
     throw new Error(`Too many levels of symbolic links resolving ${filePath}.`);
   }
-  const abs = resolve(filePath);
-  if (existsSync(abs)) {
-    return realpathSync(abs);
+  const normalizedInput = sep === '\\' ? filePath : filePath.replace(/\\/g, '/');
+  let current;
+  let rest;
+  if (isAbsolute(normalizedInput)) {
+    const parsed = parse(normalizedInput);
+    current = parsed.root;
+    rest = normalizedInput.slice(parsed.root.length);
+  } else {
+    current = realpathSync(process.cwd());
+    rest = normalizedInput;
   }
-  try {
-    const lstat = lstatSync(abs);
-    if (lstat.isSymbolicLink()) {
-      const target = readlinkSync(abs);
-      return canonicalPath(resolve(dirname(abs), target), depth + 1);
+
+  const segments = rest.split(/[\\/]+/).filter(Boolean);
+  for (let i = 0; i < segments.length; i += 1) {
+    const segment = segments[i];
+    if (segment === '.') continue;
+    if (segment === '..') {
+      current = dirname(current);
+      continue;
     }
-  } catch (error) {
-    if (error.code !== 'ENOENT') throw error;
+    const candidate = join(current, segment);
+    try {
+      const lstat = lstatSync(candidate);
+      if (lstat.isSymbolicLink()) {
+        const target = readlinkSync(candidate);
+        const resolvedTarget = isAbsolute(target) ? target : join(current, target);
+        const remaining = segments.slice(i + 1);
+        const nextPath = remaining.length > 0 ? join(resolvedTarget, ...remaining) : resolvedTarget;
+        return canonicalPath(nextPath, depth + 1);
+      }
+      current = candidate;
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+      current = candidate;
+    }
   }
-  const parent = dirname(abs);
-  if (parent === abs) return abs;
-  return join(canonicalPath(parent, depth), basename(abs));
+  return current;
 }
 
 function pathsAliasSameFile(pathA, pathB) {
@@ -80,6 +105,18 @@ function pathsAliasSameFile(pathA, pathB) {
     }
   }
   return false;
+}
+
+/**
+ * Extract the version string from an entry of `npm pkg get version --workspaces --json`.
+ * Supports both npm 10/11 (string value) and npm 12+ (`{ version: string }` object).
+ */
+export function extractWorkspaceVersion(entry) {
+  if (typeof entry === 'string') return entry;
+  if (entry && typeof entry === 'object' && typeof entry.version === 'string') {
+    return entry.version;
+  }
+  return null;
 }
 
 /**
@@ -157,8 +194,8 @@ function parseCompatibilityTag(source) {
 
 /**
  * Query workspace versions using npm's public CLI (`npm pkg get version --workspaces --json`)
- * so workspace discovery matches npm's exact glob, extglob, and negation rules
- * regardless of global npm prefix configuration.
+ * with workspace-filter env vars and external npm configs stripped so caller
+ * configuration cannot silently exclude any workspace.
  */
 function readWorkspaceVersions(repoRoot, rootManifest) {
   const workspacesField = rootManifest.workspaces;
@@ -177,17 +214,30 @@ function readWorkspaceVersions(repoRoot, rootManifest) {
     };
   }
 
+  const cleanEnv = {};
+  for (const [key, value] of Object.entries(process.env)) {
+    if (/^npm_config_(?:workspaces?|include_workspace_root|userconfig|globalconfig)$/i.test(key)) {
+      continue;
+    }
+    cleanEnv[key] = value;
+  }
+  const emptyCfgDir = mkdtempSync(join(tmpdir(), 'nexus-npm-cfg-'));
+  cleanEnv.npm_config_update_notifier = 'false';
+  cleanEnv.npm_config_loglevel = 'error';
+  cleanEnv.npm_config_userconfig = join(emptyCfgDir, 'user.npmrc');
+  cleanEnv.npm_config_globalconfig = join(emptyCfgDir, 'global.npmrc');
+
   try {
-    const raw = execFileSync('npm', ['pkg', 'get', 'version', '--workspaces', '--json'], {
-      cwd: repoRoot,
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'pipe'],
-      env: {
-        ...process.env,
-        npm_config_update_notifier: 'false',
-        npm_config_loglevel: 'error',
+    const raw = execFileSync(
+      'npm',
+      ['pkg', 'get', 'version', '--workspaces', '--include-workspace-root=false', '--json'],
+      {
+        cwd: repoRoot,
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+        env: cleanEnv,
       },
-    });
+    );
     const parsed = JSON.parse(raw);
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
       return {
@@ -202,6 +252,8 @@ function readWorkspaceVersions(repoRoot, rootManifest) {
       versions: {},
       errors: [`Unable to query npm workspace versions: ${detail}`],
     };
+  } finally {
+    rmSync(emptyCfgDir, { recursive: true, force: true });
   }
 }
 
@@ -245,12 +297,13 @@ export function verifyReleaseTag({ root = process.cwd(), tag }) {
   );
   errors.push(...workspaceErrors);
 
-  for (const [workspaceName, version] of Object.entries(workspaceVersions).sort(([a], [b]) =>
+  for (const [workspaceName, rawEntry] of Object.entries(workspaceVersions).sort(([a], [b]) =>
     a.localeCompare(b),
   )) {
+    const version = extractWorkspaceVersion(rawEntry);
     if (version !== parsed.version) {
       errors.push(
-        `Tag ${tag} does not match workspace ${workspaceName} version (${typeof version === 'string' ? version : 'missing'}).`,
+        `Tag ${tag} does not match workspace ${workspaceName} version (${version ?? 'missing'}).`,
       );
     }
   }
@@ -440,31 +493,6 @@ function isBlockBoundaryLine(line) {
   );
 }
 
-function stripInlineCodeSpans(text) {
-  let result = '';
-  let i = 0;
-  while (i < text.length) {
-    if (text[i] === '`') {
-      let tickCount = 1;
-      while (i + tickCount < text.length && text[i + tickCount] === '`') {
-        tickCount += 1;
-      }
-      const closer = '`'.repeat(tickCount);
-      const closeIdx = text.indexOf(closer, i + tickCount);
-      if (closeIdx !== -1) {
-        i = closeIdx + tickCount;
-        continue;
-      }
-      result += closer;
-      i += tickCount;
-      continue;
-    }
-    result += text[i];
-    i += 1;
-  }
-  return result;
-}
-
 function hasVisibleMarkdownContent(lines) {
   const state = createMarkdownState();
   for (const line of lines) {
@@ -473,6 +501,88 @@ function hasVisibleMarkdownContent(lines) {
     if (visibleText.trim() !== '') return true;
   }
   return false;
+}
+
+/**
+ * Find closing `]` matching `[` at `startIdx`, skipping backslash escapes and
+ * inline code spans so labels like `` [release `guide`] `` stay intact.
+ */
+function findMatchingBracket(text, startIdx) {
+  let i = startIdx + 1;
+  while (i < text.length) {
+    const ch = text[i];
+    if (ch === '\\' && i + 1 < text.length) {
+      i += 2;
+      continue;
+    }
+    if (ch === '`') {
+      let ticks = 1;
+      while (i + ticks < text.length && text[i + ticks] === '`') ticks += 1;
+      const closer = '`'.repeat(ticks);
+      const closeIdx = text.indexOf(closer, i + ticks);
+      if (closeIdx !== -1) {
+        i = closeIdx + ticks;
+        continue;
+      }
+      i += ticks;
+      continue;
+    }
+    if (ch === '[') {
+      // Unescaped nested `[` cannot appear inside a link label.
+      return -1;
+    }
+    if (ch === ']') {
+      return i;
+    }
+    i += 1;
+  }
+  return -1;
+}
+
+function collectReferencedLabelsInChunk(text, referenced) {
+  let i = 0;
+  while (i < text.length) {
+    const ch = text[i];
+    if (ch === '\\' && i + 1 < text.length) {
+      i += 2;
+      continue;
+    }
+    // Top-level inline code spans (e.g. `` `[1.0.0]` ``) are not reference links.
+    if (ch === '`') {
+      let ticks = 1;
+      while (i + ticks < text.length && text[i + ticks] === '`') ticks += 1;
+      const closer = '`'.repeat(ticks);
+      const closeIdx = text.indexOf(closer, i + ticks);
+      i = closeIdx !== -1 ? closeIdx + ticks : i + ticks;
+      continue;
+    }
+    if (ch === '[') {
+      const close = findMatchingBracket(text, i);
+      if (close !== -1) {
+        const inner = text.slice(i + 1, close);
+        const next = text[close + 1];
+        if (next === '(') {
+          // Inline link `[text](url)`, not a reference link.
+          i = close + 1;
+          continue;
+        }
+        if (next === '[') {
+          const secondClose = findMatchingBracket(text, close + 1);
+          if (secondClose !== -1) {
+            const labelText = text.slice(close + 2, secondClose);
+            const rawLabel = labelText.length > 0 ? labelText : inner;
+            if (rawLabel) referenced.add(normalizeLabel(rawLabel));
+            i = secondClose + 1;
+            continue;
+          }
+        }
+        if (inner) referenced.add(normalizeLabel(inner));
+        i = close + 1;
+        continue;
+      }
+    }
+    i += 1;
+  }
 }
 
 function collectReferencedLabels(lines) {
@@ -496,13 +606,8 @@ function collectReferencedLabels(lines) {
   }
 
   const referenced = new Set();
-  const refPattern = /(?:\[[^[\]]+\]\[([^[\]]+)\]|\[([^[\]]+)\]\[\]|\[([^[\]]+)\](?![([]))/g;
   for (const chunk of chunks) {
-    const cleaned = stripInlineCodeSpans(chunk);
-    for (const match of cleaned.matchAll(refPattern)) {
-      const rawLabel = match[1] ?? match[2] ?? match[3];
-      if (rawLabel) referenced.add(normalizeLabel(rawLabel));
-    }
+    collectReferencedLabelsInChunk(chunk, referenced);
   }
   return referenced;
 }
@@ -615,13 +720,14 @@ export function extractChangelogSection(markdown, version) {
  * Ignores fenced code blocks and HTML comments, checks the `Ferrum Nexus` row of
  * the Supported combination table when present (so a Ferrum Edge version mention
  * never matches a stale Nexus document), and otherwise requires the document's
- * first level-1 title heading (`# ...`) to have `tag` directly follow `Ferrum Nexus`.
+ * first level-1 title heading (`# ...`) to start with `Ferrum Nexus` immediately
+ * followed by `tag`.
  */
 export function releaseNotesMatchesNexusTag(markdown, tag) {
   const lines = markdown.replace(/\r\n?/g, '\n').split('\n');
   const nexusRowPattern = /^\|\s*(?:\*\*)?Ferrum Nexus(?:\*\*)?\s*\|\s*([^|]+?)\s*\|/i;
-  const nexusHeadingTagPattern = new RegExp(
-    `\\bFerrum Nexus\\b(?:[ \\t]*[—–:-])?[ \\t]+\`?${escapeRegExp(tag)}\`?(?![0-9A-Za-z_+-]|\\.[0-9A-Za-z])`,
+  const nexusTitleTagPattern = new RegExp(
+    `^\`?Ferrum Nexus\`?(?:[ \\t]*[—–:-])?[ \\t]+\`?${escapeRegExp(tag)}\`?(?![0-9A-Za-z_+-]|\\.[0-9A-Za-z])`,
     'i',
   );
 
@@ -654,7 +760,7 @@ export function releaseNotesMatchesNexusTag(markdown, tag) {
   for (const line of proseLines) {
     const h1Match = /^ {0,3}#[ \t]+(.+)$/.exec(line);
     if (!h1Match) continue;
-    return nexusHeadingTagPattern.test(h1Match[1]);
+    return nexusTitleTagPattern.test(h1Match[1].trim());
   }
   return false;
 }
@@ -721,11 +827,87 @@ function rewriteRelativeTarget(rawTarget, { root, baseDir, serverUrl, repo, ref 
   return isAngleBracketed ? `<${rewritten}>` : rewritten;
 }
 
+/**
+ * Parse an inline link's `(dest [optional title])` starting at `openParenIdx` (`(`).
+ * Properly skips quoted/parenthesized titles (so an unmatched `(` inside a quoted
+ * title does not break matching) and returns `{ targetStart, targetEnd, closeIdx }`
+ * or `null` if not a valid CommonMark inline link tail.
+ */
+function parseInlineLinkTail(text, openParenIdx) {
+  let j = openParenIdx + 1;
+  while (j < text.length && /[ \t\r\n]/.test(text[j])) j += 1;
+  const targetStart = j;
+
+  if (text[j] === '<') {
+    j += 1;
+    while (j < text.length && text[j] !== '>' && text[j] !== '\n') {
+      if (text[j] === '\\' && j + 1 < text.length) {
+        j += 2;
+        continue;
+      }
+      j += 1;
+    }
+    if (j >= text.length || text[j] !== '>') return null;
+    j += 1;
+  } else {
+    let depth = 0;
+    while (j < text.length) {
+      const ch = text[j];
+      if (ch === '\\' && j + 1 < text.length) {
+        j += 2;
+        continue;
+      }
+      if (ch === '(') depth += 1;
+      else if (ch === ')') {
+        if (depth === 0) break;
+        depth -= 1;
+      } else if (/[ \t\r\n]/.test(ch)) {
+        break;
+      }
+      j += 1;
+    }
+  }
+
+  const targetEnd = j;
+  if (targetEnd <= targetStart) return null;
+
+  let k = targetEnd;
+  const wsStart = k;
+  while (k < text.length && /[ \t\r\n]/.test(text[k])) k += 1;
+  const hadWhitespace = k > wsStart;
+
+  if (hadWhitespace && (text[k] === '"' || text[k] === "'" || text[k] === '(')) {
+    const opener = text[k];
+    const closer = opener === '(' ? ')' : opener;
+    k += 1;
+    while (k < text.length && text[k] !== closer) {
+      if (text[k] === '\\' && k + 1 < text.length) {
+        k += 2;
+        continue;
+      }
+      if (opener === '(' && text[k] === '(') return null;
+      k += 1;
+    }
+    if (k >= text.length || text[k] !== closer) return null;
+    k += 1;
+    while (k < text.length && /[ \t\r\n]/.test(text[k])) k += 1;
+  }
+
+  if (text[k] !== ')') return null;
+  return { targetStart, targetEnd, closeIdx: k };
+}
+
 function rewriteInlineLinksInText(text, ctx) {
   let out = '';
   let i = 0;
 
   while (i < text.length) {
+    if (text[i] === '\\' && i + 1 < text.length) {
+      out += text.slice(i, i + 2);
+      i += 2;
+      continue;
+    }
+
     if (text[i] === '`') {
       let ticks = 1;
       while (i + ticks < text.length && text[i + ticks] === '`') ticks += 1;
@@ -750,58 +932,20 @@ function rewriteInlineLinksInText(text, ctx) {
       }
     }
 
-    if (text[i] === ']' && text[i + 1] === '(') {
-      let j = i + 2;
-      while (j < text.length && /[ \t\r\n]/.test(text[j])) j += 1;
-      const targetStart = j;
-      if (text[j] === '<') {
-        j += 1;
-        while (j < text.length && text[j] !== '>' && text[j] !== '\n') j += 1;
-        if (j < text.length && text[j] === '>') j += 1;
-      } else {
-        let depth = 0;
-        while (j < text.length) {
-          const ch = text[j];
-          if (ch === '\\' && j + 1 < text.length) {
-            j += 2;
-            continue;
-          }
-          if (ch === '(') depth += 1;
-          else if (ch === ')') {
-            if (depth === 0) break;
-            depth -= 1;
-          } else if (/[ \t\r\n]/.test(ch)) {
-            break;
-          }
-          j += 1;
-        }
-      }
-      const targetEnd = j;
-      let k = targetEnd;
-      let depth = 0;
-      let foundClose = false;
-      while (k < text.length) {
-        const ch = text[k];
-        if (ch === '\\' && k + 1 < text.length) {
-          k += 2;
+    if (text[i] === '[') {
+      const closeBracket = findMatchingBracket(text, i);
+      if (closeBracket !== -1 && text[closeBracket + 1] === '(') {
+        const tail = parseInlineLinkTail(text, closeBracket + 1);
+        if (tail) {
+          const rawTarget = text.slice(tail.targetStart, tail.targetEnd);
+          const rewritten = rewriteRelativeTarget(rawTarget, ctx);
+          out +=
+            text.slice(i, tail.targetStart) +
+            rewritten +
+            text.slice(tail.targetEnd, tail.closeIdx + 1);
+          i = tail.closeIdx + 1;
           continue;
         }
-        if (ch === '(') depth += 1;
-        else if (ch === ')') {
-          if (depth === 0) {
-            foundClose = true;
-            break;
-          }
-          depth -= 1;
-        }
-        k += 1;
-      }
-      if (foundClose && targetEnd > targetStart) {
-        const rawTarget = text.slice(targetStart, targetEnd);
-        const rewritten = rewriteRelativeTarget(rawTarget, ctx);
-        out += text.slice(i, targetStart) + rewritten + text.slice(targetEnd, k + 1);
-        i = k + 1;
-        continue;
       }
     }
 
@@ -814,8 +958,10 @@ function rewriteInlineLinksInText(text, ctx) {
 
 /**
  * Rewrite repository-relative Markdown links (inline, including multiline
- * destinations, and CommonMark reference definitions) to absolute GitHub
- * blob/tree URLs pinned to `ref` so links work on GitHub Releases pages.
+ * destinations and quoted titles, and CommonMark reference definitions) to
+ * absolute GitHub blob/tree URLs pinned to `ref` so links work on GitHub
+ * Releases pages. Skips fenced code blocks, 4-space indented code blocks,
+ * inline code spans, escaped brackets, and HTML comments.
  */
 export function rewriteRelativeLinks(
   markdown,
@@ -827,7 +973,8 @@ export function rewriteRelativeLinks(
   const out = [];
   const proseBuffer = [];
   const state = createMarkdownState();
-  let canStartDef = true;
+  let canStartBlock = true;
+  let inIndentedCode = false;
 
   function flushProse() {
     if (proseBuffer.length === 0) return;
@@ -840,11 +987,32 @@ export function rewriteRelativeLinks(
     if (classifyMarkdownLine(line, state).kind !== 'prose') {
       flushProse();
       out.push(line);
-      canStartDef = true;
+      canStartBlock = true;
+      inIndentedCode = false;
       continue;
     }
 
-    const def = parseReferenceDefinition(lines, i, canStartDef);
+    const isIndented = /^(?: {4}|\t)/.test(line);
+    if ((canStartBlock || inIndentedCode) && isIndented) {
+      flushProse();
+      out.push(line);
+      inIndentedCode = true;
+      canStartBlock = false;
+      continue;
+    }
+    if (line.trim() === '') {
+      // Blank lines keep an indented code block open if the next non-blank line is indented.
+      if (inIndentedCode) {
+        out.push(line);
+      } else {
+        proseBuffer.push(line);
+      }
+      canStartBlock = true;
+      continue;
+    }
+    inIndentedCode = false;
+
+    const def = parseReferenceDefinition(lines, i, canStartBlock);
     if (def) {
       flushProse();
       const firstMatch = /^( {0,3}\[[^\]]+\]:[ \t]*)(.*)$/.exec(lines[i]);
@@ -863,12 +1031,12 @@ export function rewriteRelativeLinks(
         }
       }
       i = def.endIndex;
-      canStartDef = true;
+      canStartBlock = true;
       continue;
     }
 
     proseBuffer.push(line);
-    canStartDef = isBlockBoundaryLine(line);
+    canStartBlock = isBlockBoundaryLine(line);
   }
 
   flushProse();

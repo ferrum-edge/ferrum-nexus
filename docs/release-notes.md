@@ -128,9 +128,9 @@ See [known limitations](known-limitations.md) for the current standing limits.
    - Re-verifies the live remote tag target and idempotently publishes the GitHub Release
      (`Ferrum Nexus v<version>`) using the matching section from
      [`CHANGELOG.md`](../CHANGELOG.md) (falling back to `docs/release-notes.md` when its
-     `Ferrum Nexus` supported-combination row or first top-level heading matches the tag,
-     or GitHub's generated release notes). Re-running the workflow for an already-published
-     tag leaves the existing release untouched.
+     `Ferrum Nexus` supported-combination row or anchored first top-level title heading
+     matches the tag, or GitHub's generated release notes). Re-running the workflow for an
+     already-published tag leaves the existing release untouched.
 4. If a tag push event was suppressed by GitHub (for example, pushing more than three tags
    in one command or pushing with `GITHUB_TOKEN`), run **Actions → Release → Run workflow**
    from `main` with `tag` set to the pushed `v<version>` tag.
