@@ -23,7 +23,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, isAbsolute, join, parse, posix, resolve, sep } from 'node:path';
+import { dirname, isAbsolute, join, parse, posix, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   HTML5_LEGACY_NAMED_ENTITIES,
@@ -469,13 +469,45 @@ function readWorkspaceVersions(repoRoot, rootManifest) {
     const parsed = JSON.parse(raw);
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
       errors.push('Unexpected output from npm pkg get version --workspaces --json.');
-      return { versions: {}, errors };
+      return { versions: {}, locations: [], errors };
     }
-    return { versions: parsed, errors };
+    const locations = [];
+    if (Object.keys(parsed).length > 0) {
+      const rawDirs = execFileSync(
+        'npm',
+        [
+          'exec',
+          '--workspaces',
+          '--include-workspace-root=false',
+          '--offline',
+          '--',
+          process.execPath,
+          '-e',
+          'process.stdout.write(JSON.stringify(process.cwd()) + "\\n")',
+        ],
+        {
+          cwd: repoRoot,
+          encoding: 'utf8',
+          stdio: ['ignore', 'pipe', 'pipe'],
+          env: cleanEnv,
+        },
+      );
+      const realRoot = realpathSync(repoRoot);
+      for (const line of rawDirs.split(/\r?\n/)) {
+        const trimmed = line.trim();
+        if (!trimmed) continue;
+        const wsDir = JSON.parse(trimmed);
+        const relLoc = relative(realRoot, realpathSync(wsDir)).split(sep).join('/');
+        if (relLoc && !relLoc.startsWith('../') && relLoc !== '..') {
+          locations.push(relLoc);
+        }
+      }
+    }
+    return { versions: parsed, locations, errors };
   } catch (error) {
     const detail = error.stderr?.toString().trim() || error.message;
     errors.push(`Unable to query npm workspace versions: ${detail}`);
-    return { versions: {}, errors };
+    return { versions: {}, locations: [], errors };
   } finally {
     rmSync(emptyCfgDir, { recursive: true, force: true });
   }
@@ -516,10 +548,11 @@ export function verifyReleaseTag({ root = process.cwd(), tag }) {
     );
   }
 
-  const { versions: workspaceVersions, errors: workspaceErrors } = readWorkspaceVersions(
-    repoRoot,
-    rootManifest,
-  );
+  const {
+    versions: workspaceVersions,
+    locations: workspaceLocations = [],
+    errors: workspaceErrors,
+  } = readWorkspaceVersions(repoRoot, rootManifest);
   errors.push(...workspaceErrors);
 
   for (const [workspaceName, rawEntry] of Object.entries(workspaceVersions).sort(([a], [b]) =>
@@ -569,38 +602,21 @@ export function verifyReleaseTag({ root = process.cwd(), tag }) {
             `Tag ${tag} does not match package-lock.json root package version (${String(rootLockEntry?.version)}).`,
           );
         }
-        const lockWorkspacesByName = new Map();
-        for (const [pkgKey, entry] of Object.entries(lockPackages)) {
-          if (
-            !pkgKey ||
-            pkgKey.startsWith('node_modules/') ||
-            pkgKey.includes('/node_modules/') ||
-            !entry ||
-            typeof entry !== 'object' ||
-            entry.link
-          ) {
+        const sortedLocations = [...new Set(workspaceLocations)].sort((a, b) => a.localeCompare(b));
+        for (const wsLoc of sortedLocations) {
+          const entry = Object.prototype.hasOwnProperty.call(lockPackages, wsLoc)
+            ? lockPackages[wsLoc]
+            : null;
+          if (!entry || typeof entry !== 'object' || entry.link) {
+            errors.push(`package-lock.json is missing workspace entry for ${wsLoc}.`);
             continue;
           }
-          const wsName =
-            typeof entry.name === 'string' && entry.name ? entry.name : posix.basename(pkgKey);
-          const list = lockWorkspacesByName.get(wsName) ?? [];
-          list.push({ key: pkgKey, version: entry.version });
-          lockWorkspacesByName.set(wsName, list);
-        }
-        for (const workspaceName of Object.keys(workspaceVersions).sort((a, b) =>
-          a.localeCompare(b),
-        )) {
-          const entries = lockWorkspacesByName.get(workspaceName);
-          if (!entries || entries.length === 0) {
-            errors.push(`package-lock.json is missing workspace entry for ${workspaceName}.`);
-            continue;
-          }
-          for (const entry of entries) {
-            if (entry.version !== parsed.version) {
-              errors.push(
-                `Tag ${tag} does not match package-lock.json workspace ${workspaceName} (${entry.key}) version (${String(entry.version)}).`,
-              );
-            }
+          if (entry.version !== parsed.version) {
+            const label =
+              typeof entry.name === 'string' && entry.name ? `${entry.name} (${wsLoc})` : wsLoc;
+            errors.push(
+              `Tag ${tag} does not match package-lock.json workspace ${label} version (${String(entry.version)}).`,
+            );
           }
         }
       }
@@ -4635,6 +4651,37 @@ function rewriteRelativeTarget(
     : posix.normalize(baseDir ? `${baseDir}/${pathPart}` : pathPart);
 
   if (!normalized || normalized === '..' || normalized.startsWith('../')) {
+    if (!normalized) return rawTarget;
+    // GitHub's repository Markdown renderer resolves links that traverse above
+    // the repo root (such as `/../main/docs/operations.md` or
+    // `../../main/docs/operations.md`) against the source file's GitHub URL
+    // (`/<owner>/<repo>/(blob|raw)/<ref>/<baseDir>/`), supporting cross-branch
+    // and repo-scoped links (such as `/../../issues/123`).
+    const kind = isImage ? 'raw' : 'blob';
+    const encodedBase = baseDir
+      ? `${baseDir.split('/').map(encodePathSegmentPreservingPercent).join('/')}/`
+      : '';
+    const refBase = `${baseUrl}/${repo}/${kind}/${encodeURIComponent(ref)}/`;
+    const sourceBase = pathPart.startsWith('/') ? refBase : `${refBase}${encodedBase}`;
+    const rawRelative = pathPart.startsWith('/') ? pathPart.slice(1) : pathPart;
+    const encodedRelative = rawRelative
+      .split('/')
+      .map((seg) => (seg === '.' || seg === '..' ? seg : encodePathSegmentPreservingPercent(seg)))
+      .join('/');
+    try {
+      const baseOrigin = new URL(baseUrl).origin;
+      const resolvedUrl = new URL(encodedRelative, sourceBase);
+      if (
+        resolvedUrl.origin === baseOrigin &&
+        resolvedUrl.pathname.startsWith(`/${repo}/`) &&
+        resolvedUrl.pathname.length > repo.length + 2
+      ) {
+        const rewritten = `${resolvedUrl.origin}${resolvedUrl.pathname}${query}${hash}`;
+        return isAngleBracketed ? `<${rewritten}>` : rewritten;
+      }
+    } catch {
+      // Leave malformed URLs unchanged.
+    }
     return rawTarget;
   }
 

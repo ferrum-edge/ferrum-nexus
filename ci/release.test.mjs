@@ -3846,3 +3846,62 @@ test('verifyReleaseTag rejects stale package-lock.json versions and rewriteRelat
   assert.ok(out.includes('[Empty]()'));
   assert.ok(out.includes('[Empty angle](<>)'));
 });
+
+test('verifyReleaseTag validates lockfile entries by resolved workspace path and rewriteRelativeLinks resolves cross-branch GitHub links', (t) => {
+  // 1. A vendored file: dependency sharing a workspace package name at a different path must not block release verification.
+  const dir = makeFixture(t, { version: '1.2.3' });
+  const lockPath = join(dir, 'package-lock.json');
+  const lock = JSON.parse(readFileSync(lockPath, 'utf8'));
+  lock.packages['vendor/shared'] = {
+    name: '@ferrum-nexus/shared',
+    version: '0.9.0',
+  };
+  writeFileSync(lockPath, JSON.stringify(lock, null, 2));
+  const res = verifyReleaseTag({ root: dir, tag: 'v1.2.3' });
+  assert.equal(res.ok, true, `Expected valid vendored lockfile to pass: ${res.errors.join('; ')}`);
+
+  // 2. Cross-branch and repo-scoped parent-traversal links resolve against the source file's GitHub URL.
+  const root = mkdtempSync(join(tmpdir(), 'nexus-release-cross-branch-links-'));
+  mkdirSync(join(root, 'docs'), { recursive: true });
+  writeFileSync(join(root, 'docs', 'operations.md'), '# Operations\n');
+
+  const rootOut = rewriteRelativeLinks(
+    [
+      '[Main ops](/../main/docs/operations.md)',
+      '![Main shot](/../main/docs/screenshots/catalog.png)',
+      '[Issue](/../../issues/42)',
+      '[Outside](../../../../other/repo)',
+    ].join('\n'),
+    {
+      root,
+      baseDir: '',
+      repo: 'ferrum-edge/ferrum-nexus',
+      ref: 'abc123',
+      sourceFile: 'CHANGELOG.md',
+    },
+  );
+  assert.ok(
+    rootOut.includes(
+      '[Main ops](https://github.com/ferrum-edge/ferrum-nexus/blob/main/docs/operations.md)',
+    ),
+  );
+  assert.ok(
+    rootOut.includes(
+      '![Main shot](https://github.com/ferrum-edge/ferrum-nexus/raw/main/docs/screenshots/catalog.png)',
+    ),
+  );
+  assert.ok(rootOut.includes('[Issue](https://github.com/ferrum-edge/ferrum-nexus/issues/42)'));
+  assert.ok(rootOut.includes('[Outside](../../../../other/repo)'));
+
+  const docsOut = rewriteRelativeLinks('[Main ops](../../main/docs/operations.md)', {
+    root,
+    baseDir: 'docs',
+    repo: 'ferrum-edge/ferrum-nexus',
+    ref: 'abc123',
+    sourceFile: 'docs/release-notes.md',
+  });
+  assert.equal(
+    docsOut,
+    '[Main ops](https://github.com/ferrum-edge/ferrum-nexus/blob/main/docs/operations.md)',
+  );
+});
