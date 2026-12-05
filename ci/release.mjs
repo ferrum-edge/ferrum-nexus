@@ -51,6 +51,7 @@ function trimAsciiHorizontal(line) {
 function normalizeWorkspaceLiteral(relPath) {
   return relPath
     .replace(/\\/g, '/')
+    .replace(/^\/+/, '')
     .replace(/^(?:\.\/)+/, '')
     .replace(/\/+$/, '');
 }
@@ -347,12 +348,6 @@ function readWorkspaceVersions(repoRoot, rootManifest) {
   const missingLiterals = collectLiteralWorkspaceCandidates(patterns).filter(
     (literalDir) => !existsSync(join(repoRoot, literalDir, 'package.json')),
   );
-  const hasNegation = patterns.some((p) => typeof p === 'string' && /^!(?:!!)*[^!]/.test(p));
-  if (missingLiterals.length > 0 && !hasNegation) {
-    for (const literalDir of missingLiterals) {
-      errors.push(`Declared workspace ${literalDir} is missing ${literalDir}/package.json.`);
-    }
-  }
 
   const cleanEnv = {};
   for (const [key, value] of Object.entries(process.env)) {
@@ -368,9 +363,9 @@ function readWorkspaceVersions(repoRoot, rootManifest) {
   cleanEnv.npm_config_globalconfig = join(emptyCfgDir, 'global.npmrc');
 
   try {
-    if (missingLiterals.length > 0 && hasNegation) {
-      // Delegate exclusion evaluation to npm itself in an ephemeral probe dir
-      // so every globstar, extglob, and re-inclusion rule matches npm exactly.
+    if (missingLiterals.length > 0) {
+      // Delegate missing-literal evaluation to npm itself in an ephemeral probe dir
+      // so leading-slash, globstar, extglob, and re-inclusion rules match npm exactly.
       const probeDir = mkdtempSync(join(tmpdir(), 'nexus-ws-probe-'));
       try {
         const probeRoot = resolve(probeDir);
@@ -630,6 +625,16 @@ function scanLineHtmlComments(line, state, canCloseCodeSpanOnLaterLine = null) {
       visible += line.slice(i, closeIdx + state.codeSpanTicks);
       i = closeIdx + state.codeSpanTicks;
       state.codeSpanTicks = 0;
+      continue;
+    }
+
+    if (
+      line[i] === '\\' &&
+      i + 1 < line.length &&
+      /[!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~]/.test(line[i + 1])
+    ) {
+      visible += line.slice(i, i + 2);
+      i += 2;
       continue;
     }
 
@@ -968,6 +973,7 @@ function classifyMarkdownLine(lines, index, state) {
       blockquoteDepth: state.blockquoteDepth,
       containerBaseIndent:
         state.listStack.length > 0 ? state.listStack[state.listStack.length - 1] : 0,
+      isBlank: true,
     };
   }
 
@@ -1380,7 +1386,8 @@ export function extractChangelogSection(markdown, version) {
   // Pass 1: collect all valid link reference definitions across the file (first wins).
   const allDefs = new Map();
   const defLineIndices = new Set();
-  const keptListDefKeys = new Map();
+  const keptWinningListDefKeys = new Map();
+  const shadowedListDefKeys = new Map();
   {
     const state = createMarkdownState();
     let canStartDef = true;
@@ -1392,14 +1399,19 @@ export function extractChangelogSection(markdown, version) {
       }
       const def = parseReferenceDefinition(lines, i, canStartDef, info);
       if (def) {
+        const isWinner = Boolean(def.key && !allDefs.has(def.key));
         if (info.matchedListMarker) {
-          keptListDefKeys.set(i, def.key);
+          if (isWinner) {
+            keptWinningListDefKeys.set(i, def.key);
+          } else if (def.key) {
+            shadowedListDefKeys.set(i, def.key);
+          }
         } else {
           for (let j = i; j <= def.endIndex; j += 1) {
             defLineIndices.add(j);
           }
         }
-        if (def.key && !allDefs.has(def.key)) {
+        if (isWinner) {
           allDefs.set(def.key, def.lines.join('\n'));
         }
         i = def.endIndex;
@@ -1470,12 +1482,16 @@ export function extractChangelogSection(markdown, version) {
 
   if (!capturing) return null;
 
-  const keptDefKeysInSection = new Set();
+  const keptWinningKeysInSection = new Set();
+  const shadowedKeysInSection = new Set();
   const bodyLines = captured
     .filter(({ index }) => !defLineIndices.has(index))
     .map(({ index, line }) => {
-      if (keptListDefKeys.has(index)) {
-        keptDefKeysInSection.add(keptListDefKeys.get(index));
+      if (keptWinningListDefKeys.has(index)) {
+        keptWinningKeysInSection.add(keptWinningListDefKeys.get(index));
+      }
+      if (shadowedListDefKeys.has(index)) {
+        shadowedKeysInSection.add(shadowedListDefKeys.get(index));
       }
       return line;
     });
@@ -1490,17 +1506,23 @@ export function extractChangelogSection(markdown, version) {
   if (!hasVisibleMarkdownContent(trimmedBody)) return null;
 
   const referencedLabels = collectReferencedLabels(trimmedBody);
-  const neededDefs = [];
+  const prependedDefs = [];
+  const appendedDefs = [];
   for (const [key, defBlock] of allDefs.entries()) {
-    if (referencedLabels.has(key) && !keptDefKeysInSection.has(key)) {
-      neededDefs.push(defBlock);
+    if (referencedLabels.has(key) && !keptWinningKeysInSection.has(key)) {
+      if (shadowedKeysInSection.has(key)) {
+        prependedDefs.push(defBlock);
+      } else {
+        appendedDefs.push(defBlock);
+      }
     }
   }
 
-  if (neededDefs.length === 0) {
-    return trimmedBody.join('\n');
-  }
-  return `${trimmedBody.join('\n')}\n\n${neededDefs.join('\n')}`;
+  const parts = [];
+  if (prependedDefs.length > 0) parts.push(prependedDefs.join('\n'));
+  parts.push(trimmedBody.join('\n'));
+  if (appendedDefs.length > 0) parts.push(appendedDefs.join('\n'));
+  return parts.join('\n\n');
 }
 
 /**
@@ -1887,7 +1909,7 @@ export function rewriteRelativeLinks(
     const def = parseReferenceDefinition(lines, i, canStartDef, info);
     if (def) {
       flushProse();
-      const isImageDef = refUsage.imageLabels.has(def.key) && !refUsage.linkLabels.has(def.key);
+      const isImageDef = refUsage.imageLabels.has(def.key);
       const defCtx = { ...ctx, isImage: isImageDef };
       const firstSplit = def.firstSplit;
       const firstMatch = /^( {0,3}\[(?:\\.|[^\\\]])+\]:[ \t]*)(.*)$/.exec(firstSplit.content);
@@ -1921,6 +1943,13 @@ export function rewriteRelativeLinks(
       continue;
     }
 
+    if (info.isBlank) {
+      flushProse();
+      out.push(line);
+      canStartDef = true;
+      continue;
+    }
+
     if (proseBuffer.length === 0) {
       proseInBlockquote = info.blockquoteDepth > 0;
     } else if (!proseInBlockquote && info.blockquoteDepth > 0) {
@@ -1934,6 +1963,15 @@ export function rewriteRelativeLinks(
 
   flushProse();
   return out.join('\n');
+}
+
+function trimBlankLines(markdown) {
+  const lines = markdown.replace(/\r\n?/g, '\n').split('\n');
+  let start = 0;
+  let end = lines.length;
+  while (start < end && lines[start].trim() === '') start += 1;
+  while (end > start && lines[end - 1].trim() === '') end -= 1;
+  return lines.slice(start, end).join('\n');
 }
 
 /**
@@ -1976,7 +2014,7 @@ export function resolveReleaseNotes({
 
   const releaseNotesPath = join(repoRoot, 'docs', 'release-notes.md');
   if (existsSync(releaseNotesPath)) {
-    const content = readFileSync(releaseNotesPath, 'utf8').replace(/\r\n?/g, '\n').trim();
+    const content = trimBlankLines(readFileSync(releaseNotesPath, 'utf8'));
     if (content && releaseNotesMatchesNexusTag(content, tag)) {
       return {
         source: 'docs/release-notes.md',

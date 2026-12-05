@@ -234,6 +234,17 @@ test('verifyReleaseTag ignores custom npm_config_prefix and npm_config_workspace
     /missing packages\/foo\/package\.json/,
   );
 
+  // Leading-slash workspace paths are repo-relative in npm and must fail when missing.
+  const leadingSlashRoot = makeFixture(t, {
+    version: '1.2.3',
+    workspaces: ['shared', '/web'],
+    workspaceDirs: ['shared'],
+  });
+  assert.match(
+    verifyReleaseTag({ root: leadingSlashRoot, tag: 'v1.2.3' }).errors[0],
+    /missing web\/package\.json/,
+  );
+
   // Explicitly listed literal workspace missing its package.json must fail.
   const missingWsRoot = makeFixture(t, {
     version: '1.2.3',
@@ -348,6 +359,8 @@ test('extractChangelogSection preserves inline-code labels, paragraph continuati
   const changelog = [
     '# Changelog',
     '',
+    '[shadowed-upgrade]: docs/real-upgrade.md',
+    '',
     '<!--',
     '```',
     'fence opener inside an HTML comment must not swallow the real heading below',
@@ -363,7 +376,11 @@ test('extractChangelogSection preserves inline-code labels, paragraph continuati
     '[example]: docs/a.md',
     '',
     'Also mentions multiline `<!--',
-    'code span` without hiding later headings.',
+    'code span` and escaped \\<!-- marker without hiding later headings.',
+    '',
+    '- [shadowed-upgrade]: docs/wrong-upgrade.md',
+    '',
+    '  Follow [upgrade steps][shadowed-upgrade].',
     '',
     '[Important]: use the migration command first.',
     '',
@@ -440,6 +457,11 @@ test('extractChangelogSection preserves inline-code labels, paragraph continuati
   assert.match(extracted, /- Follow-up change after nested list heading/);
   assert.match(extracted, /\[comment-ref\]: https:\/\/example\.com\/comment-ref/);
   assert.match(extracted, /\n\[nested-ext\]: docs\/operations\.md#nested-ext/);
+  assert.ok(
+    extracted.indexOf('[shadowed-upgrade]: docs/real-upgrade.md') !== -1 &&
+      extracted.indexOf('[shadowed-upgrade]: docs/real-upgrade.md') <
+        extracted.indexOf('- [shadowed-upgrade]: docs/wrong-upgrade.md'),
+  );
   assert.doesNotMatch(extracted, /1\.2\.2/);
   assert.match(
     extractChangelogSection(changelog, '1.2.2'),
@@ -609,7 +631,7 @@ test('rewriteRelativeLinks skips indented code and escaped brackets, handles tit
     'See [Security](SECURITY.md), [Upgrading](docs/operations.md#upgrading), [Dir](docs), [Root](.),',
     '[Encoded](docs/Getting%20Started.md), [Emoji](docs/🚀.md), [Escaped](docs/Guide\\(v2\\).md),',
     '[Plan](docs/Plan\\(draft.md), [Titled](docs/operations.md "Ops (beta"),',
-    '[![badge](docs/badge.png)](README.md), ![Catalog](docs/screenshots/catalog.png), ![Shot][shot], \\![EscBang](docs/operations.md), [Frag](docs/operations.md#sec\\(1\\)),',
+    '[![badge](docs/badge.png)](README.md), ![Catalog](docs/screenshots/catalog.png), ![Shot][shot], [view shot][shot], \\![EscBang](docs/operations.md), [Frag](docs/operations.md#sec\\(1\\)),',
     '\\[literal](README.md), [External](https://example.com/a), [Anchor](#top), `foo ``` [example](README.md)`, and `[inline](SECURITY.md)`.',
     '',
     '    <!-- comment in indented code must not suppress later link rewriting',
@@ -626,6 +648,12 @@ test('rewriteRelativeLinks skips indented code and escaped brackets, handles tit
     '',
     'Multiline `<!--',
     'code` followed by [post-span](README.md).',
+    '',
+    'Paragraph one with stray ` backtick.',
+    '',
+    'Intervening [between](README.md) paragraph link.',
+    '',
+    'Paragraph three with another stray ` backtick.',
     '',
     '- Upgrades',
     '  - Restart the server using [nested guide][nested-def].',
@@ -754,6 +782,10 @@ test('rewriteRelativeLinks skips indented code and escaped brackets, handles tit
   );
   assert.match(
     rewritten,
+    /Intervening \[between\]\(https:\/\/github\.com\/ferrum-edge\/ferrum-nexus\/blob\/abc123\/README\.md\) paragraph link\./,
+  );
+  assert.match(
+    rewritten,
     / {4}See \[migration guide\]\(https:\/\/github\.com\/ferrum-edge\/ferrum-nexus\/blob\/abc123\/docs\/operations\.md#schema-and-upgrades\)\./,
   );
   assert.match(
@@ -812,6 +844,17 @@ test('resolveReleaseNotes falls back from CHANGELOG.md to matching docs/release-
     source: 'generate-notes',
     body: null,
   });
+
+  // A 4-space-indented code example on the first line must keep its indentation and not match as H1.
+  writeFileSync(
+    join(root, 'docs', 'release-notes.md'),
+    '    # Ferrum Nexus v1.2.3\n\n# Ferrum Nexus v1.2.2\n\nOlder release.\n',
+  );
+  assert.deepEqual(resolveReleaseNotes({ root, tag: 'v1.2.3' }), {
+    source: 'generate-notes',
+    body: null,
+  });
+  assert.equal(resolveReleaseNotes({ root, tag: 'v1.2.2' }).source, 'docs/release-notes.md');
 
   writeFileSync(
     join(root, 'docs', 'release-notes.md'),
