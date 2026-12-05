@@ -325,7 +325,21 @@ jobs:
             --title "$title"
           )
           if [ "$PRERELEASE" = true ]; then
-            create_args+=(--prerelease)
+            create_args+=(--prerelease --latest=false)
+          else
+            latest_err="$RUNNER_TEMP/release-latest.err"
+            if current_latest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq '.tag_name' 2>"$latest_err"); then
+              if [ "$(node ci/release.mjs is-latest --tag "$TAG" --current-latest "$current_latest")" = true ]; then
+                create_args+=(--latest)
+              else
+                create_args+=(--latest=false)
+              fi
+            elif grep -q 'HTTP 404' "$latest_err"; then
+              create_args+=(--latest)
+            else
+              cat "$latest_err" >&2
+              exit 1
+            fi
           fi
           if [ "$HAS_NOTES" = true ]; then
             create_args+=(--notes-file "$notes_file")

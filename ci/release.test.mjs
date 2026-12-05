@@ -16,6 +16,7 @@ import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
+  compareReleaseTags,
   extractChangelogSection,
   extractWorkspaceVersion,
   parseCliArgs,
@@ -23,6 +24,7 @@ import {
   releaseNotesMatchesNexusTag,
   resolveReleaseNotes,
   rewriteRelativeLinks,
+  shouldMarkLatest,
   verifyReleaseTag,
 } from './release.mjs';
 
@@ -78,6 +80,32 @@ test('extractWorkspaceVersion supports both npm 10/11 strings and npm 12+ object
   assert.equal(extractWorkspaceVersion({ version: '1.0.0' }), '1.0.0');
   assert.equal(extractWorkspaceVersion({}), null);
   assert.equal(extractWorkspaceVersion(null), null);
+});
+
+test('shouldMarkLatest prevents older stable releases or prereleases from demoting latest', () => {
+  assert.equal(compareReleaseTags('v1.0.1', 'v1.0.0'), 1);
+  assert.equal(compareReleaseTags('v1.0.0', 'v1.0.1'), -1);
+  assert.equal(compareReleaseTags('v1.0.0', 'v1.0.0'), 0);
+  assert.equal(shouldMarkLatest('v1.0.1', 'v1.0.0'), true);
+  assert.equal(shouldMarkLatest('v1.0.0', 'v1.0.1'), false);
+  assert.equal(shouldMarkLatest('v1.1.0-rc.1', 'v1.0.0'), false);
+  assert.equal(shouldMarkLatest('v1.0.0', null), true);
+  assert.equal(
+    execFileSync(
+      process.execPath,
+      [CLI_PATH, 'is-latest', '--tag', 'v1.0.0', '--current-latest', 'v1.1.0'],
+      { encoding: 'utf8' },
+    ).trim(),
+    'false',
+  );
+  assert.equal(
+    execFileSync(
+      process.execPath,
+      [CLI_PATH, 'is-latest', '--tag', 'v1.2.0', '--current-latest', 'v1.1.0'],
+      { encoding: 'utf8' },
+    ).trim(),
+    'true',
+  );
 });
 
 test('parseReleaseTag parses stable and valid lowercase SemVer §9 prerelease tags', () => {
@@ -155,9 +183,20 @@ test('verifyReleaseTag ignores custom npm_config_prefix and npm_config_workspace
     env: { ...process.env, npm_config_prefix: join(cleanRoot, 'custom-npm-prefix') },
   });
 
-  // Project .npmrc setting a workspace filter must fail closed.
+  // Project .npmrc setting `workspaces=true` is valid and allowed; singular `workspace=...` fails closed.
+  writeFileSync(join(cleanRoot, '.npmrc'), 'workspaces=true\n');
+  assert.equal(verifyReleaseTag({ root: cleanRoot, tag: 'v1.2.3' }).ok, true);
+
   writeFileSync(join(root, '.npmrc'), 'workspace=shared\n');
   assert.match(verifyReleaseTag({ root, tag: 'v1.2.3' }).errors[0], /Project \.npmrc/);
+
+  // Literal workspace excluded by a later glob negation (`!ob*`) is allowed to be absent.
+  const excludedLitRoot = makeFixture(t, {
+    version: '1.2.3',
+    workspaces: ['shared', 'obsolete', '!ob*'],
+    workspaceDirs: ['shared'],
+  });
+  assert.equal(verifyReleaseTag({ root: excludedLitRoot, tag: 'v1.2.3' }).ok, true);
 
   // Explicitly listed literal workspace missing its package.json must fail.
   const missingWsRoot = makeFixture(t, {
@@ -302,6 +341,8 @@ test('extractChangelogSection preserves inline-code labels, paragraph continuati
     '',
     '- Automated releases.',
     '',
+    '    <!-- comment opener inside 4-space indented code block must not hide next heading',
+    '',
     '## [1.2.2] <!-- old entry',
     '-->',
     '',
@@ -311,7 +352,7 @@ test('extractChangelogSection preserves inline-code labels, paragraph continuati
     '',
     'Should not appear in 1.2.3 notes.',
     '',
-    '[guide link]: https://example.com/guide',
+    '[guide link]: https://example.com/guide "The \\"guide\\""',
     '[docs]: https://example.com/docs',
     '[release `guide`]: https://example.com/release-guide',
     '[tight]:https://example.com/tight',
@@ -333,7 +374,7 @@ test('extractChangelogSection preserves inline-code labels, paragraph continuati
   assert.doesNotMatch(extracted, /1\.2\.2/);
   assert.doesNotMatch(extracted, /# Appendix/);
   assert.doesNotMatch(extracted, /Should not appear/);
-  assert.match(extracted, /\[guide link\]: https:\/\/example\.com\/guide/);
+  assert.match(extracted, /\[guide link\]: https:\/\/example\.com\/guide "The \\"guide\\""/);
   assert.match(extracted, /\[docs\]: https:\/\/example\.com\/docs/);
   assert.match(extracted, /\[release `guide`\]: https:\/\/example\.com\/release-guide/);
   assert.match(extracted, /\[tight\]:https:\/\/example\.com\/tight/);
@@ -391,6 +432,19 @@ test('releaseNotesMatchesNexusTag checks Nexus table row or anchored first H1 ti
   assert.equal(releaseNotesMatchesNexusTag(tableNotes, 'v1.0.1'), false);
   assert.equal(releaseNotesMatchesNexusTag(tableNotes, 'v1.0.2'), false);
 
+  // GFM tables without outer pipes also match inside `## Supported combination`.
+  const pipelessTableNotes = [
+    '# Ferrum Nexus — release notes',
+    '',
+    '## Supported combination',
+    '',
+    'Component | Version | Pinned as',
+    '--- | --- | ---',
+    'Ferrum Nexus | `v1.0.0` | Build from tag',
+  ].join('\n');
+  assert.equal(releaseNotesMatchesNexusTag(pipelessTableNotes, 'v1.0.0'), true);
+  assert.equal(releaseNotesMatchesNexusTag(pipelessTableNotes, 'v1.0.1'), false);
+
   const upgradeSubheadingNotes = [
     '# Ferrum Nexus v2.0.0 release notes',
     '',
@@ -442,12 +496,13 @@ test('rewriteRelativeLinks skips indented code and escaped brackets, handles tit
   writeFileSync(join(root, 'docs', 'Plan(draft.md'), '# Plan\n');
 
   const input = [
-    'See [Security](SECURITY.md), [Upgrading](docs/operations.md#upgrading), [Dir](docs),',
+    'See [Security](SECURITY.md), [Upgrading](docs/operations.md#upgrading), [Dir](docs), [Root](.),',
     '[Encoded](docs/Getting%20Started.md), [Emoji](docs/🚀.md), [Escaped](docs/Guide\\(v2\\).md),',
     '[Plan](docs/Plan\\(draft.md), [Titled](docs/operations.md "Ops (beta"),',
     '[![badge](docs/badge.png)](README.md), [Frag](docs/operations.md#sec\\(1\\)),',
     '\\[literal](README.md), [External](https://example.com/a), [Anchor](#top), and `[inline](SECURITY.md)`.',
     '',
+    '    <!-- comment in indented code must not suppress later link rewriting',
     '    [indented-code](README.md)',
     '',
     'Multiline [guide](',
@@ -481,6 +536,10 @@ test('rewriteRelativeLinks skips indented code and escaped brackets, handles tit
   assert.match(
     rewritten,
     /\[Dir\]\(https:\/\/github\.com\/ferrum-edge\/ferrum-nexus\/tree\/abc123\/docs\)/,
+  );
+  assert.match(
+    rewritten,
+    /\[Root\]\(https:\/\/github\.com\/ferrum-edge\/ferrum-nexus\/tree\/abc123\)/,
   );
   assert.match(
     rewritten,
@@ -529,15 +588,18 @@ test('rewriteRelativeLinks skips indented code and escaped brackets, handles tit
     /\[multi\]:\n  https:\/\/github\.com\/ferrum-edge\/ferrum-nexus\/blob\/abc123\/SECURITY\.md/,
   );
 
-  const fromDocs = rewriteRelativeLinks('[Log](../CHANGELOG.md) and [Ops](operations.md#a)', {
-    root,
-    baseDir: 'docs',
-    repo: 'ferrum-edge/ferrum-nexus',
-    ref: 'abc123',
-  });
+  const fromDocs = rewriteRelativeLinks(
+    '[Log](../CHANGELOG.md), [Root](..), and [Ops](operations.md#a)',
+    {
+      root,
+      baseDir: 'docs',
+      repo: 'ferrum-edge/ferrum-nexus',
+      ref: 'abc123',
+    },
+  );
   assert.equal(
     fromDocs,
-    '[Log](https://github.com/ferrum-edge/ferrum-nexus/blob/abc123/CHANGELOG.md) and [Ops](https://github.com/ferrum-edge/ferrum-nexus/blob/abc123/docs/operations.md#a)',
+    '[Log](https://github.com/ferrum-edge/ferrum-nexus/blob/abc123/CHANGELOG.md), [Root](https://github.com/ferrum-edge/ferrum-nexus/tree/abc123), and [Ops](https://github.com/ferrum-edge/ferrum-nexus/blob/abc123/docs/operations.md#a)',
   );
 });
 
@@ -833,6 +895,31 @@ test('CLI enforces per-subcommand flags, rejects aliased/symlink-parent/dangling
     (err) => err.status === 2,
   );
   assert.equal(existsSync(join(outDir, 'real', 'out')), false);
+
+  // On POSIX, a literal backslash in a filename is distinct from a `/` separator.
+  if (process.platform !== 'win32') {
+    mkdirSync(join(outDir, 'notes'), { recursive: true });
+    execFileSync(
+      process.execPath,
+      [
+        CLI_PATH,
+        'notes',
+        '--root',
+        root,
+        '--tag',
+        'v2.0.0',
+        '--output',
+        'notes\\out.md',
+        '--github-output',
+        'notes/out.md',
+      ],
+      { cwd: outDir, encoding: 'utf8' },
+    );
+    assert.equal(
+      readFileSync(join(outDir, 'notes', 'out.md'), 'utf8'),
+      'source=generate-notes\nhas-notes=false\n',
+    );
+  }
 
   // Fallback: generate-notes removes any stale --output file.
   const notesFile = join(outDir, 'notes.md');

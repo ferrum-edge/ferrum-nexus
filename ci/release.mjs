@@ -6,6 +6,7 @@
 //   verify-tag --tag <vX.Y.Z> [--root <dir>] [--github-output <path>]
 //   notes      --tag <vX.Y.Z> [--root <dir>] [--output <path>] [--github-output <path>]
 //              [--repo <owner/name> --ref <commit-or-tag>] [--server-url <url>]
+//   is-latest  --tag <vX.Y.Z> [--current-latest <vA.B.C>]
 import { execFileSync } from 'node:child_process';
 import {
   appendFileSync,
@@ -54,32 +55,33 @@ function normalizeWorkspaceLiteral(relPath) {
 
 function joinRawPath(base, tail) {
   if (!tail) return base;
-  if (base.endsWith(sep) || base.endsWith('/')) return `${base}${tail}`;
-  return `${base}/${tail}`;
+  if (base.endsWith(sep)) return `${base}${tail}`;
+  return `${base}${sep}${tail}`;
 }
 
 /**
  * Canonicalize a path segment-by-segment (POSIX `realpath -m` semantics) so
  * symlinks (including nested symlinks whose targets contain `..`) are resolved
- * BEFORE collapsing `..`, and dangling symlinks resolve to their real target.
+ * BEFORE collapsing `..`, dangling symlinks resolve to their real target, and
+ * literal backslashes on POSIX are preserved as filename characters.
  */
 function canonicalPath(filePath, depth = 0) {
   if (depth > 40) {
     throw new Error(`Too many levels of symbolic links resolving ${filePath}.`);
   }
-  const normalizedInput = sep === '\\' ? filePath : filePath.replace(/\\/g, '/');
+  const splitPattern = sep === '\\' ? /[\\/]+/ : /\/+/;
   let current;
   let rest;
-  if (isAbsolute(normalizedInput)) {
-    const parsed = parse(normalizedInput);
+  if (isAbsolute(filePath)) {
+    const parsed = parse(filePath);
     current = parsed.root;
-    rest = normalizedInput.slice(parsed.root.length);
+    rest = filePath.slice(parsed.root.length);
   } else {
     current = realpathSync(process.cwd());
-    rest = normalizedInput;
+    rest = filePath;
   }
 
-  const segments = rest.split(/[\\/]+/).filter(Boolean);
+  const segments = rest.split(splitPattern).filter(Boolean);
   for (let i = 0; i < segments.length; i += 1) {
     const segment = segments[i];
     if (segment === '.') continue;
@@ -95,7 +97,7 @@ function canonicalPath(filePath, depth = 0) {
         // Concatenate raw strings without path.join() so `..` inside `target`
         // is not lexically collapsed before resolving preceding symlinks.
         const resolvedTarget = isAbsolute(target) ? target : joinRawPath(current, target);
-        const remaining = segments.slice(i + 1).join('/');
+        const remaining = segments.slice(i + 1).join(sep);
         const nextPath = remaining ? joinRawPath(resolvedTarget, remaining) : resolvedTarget;
         return canonicalPath(nextPath, depth + 1);
       }
@@ -158,6 +160,63 @@ export function parseReleaseTag(tag) {
 }
 
 /**
+ * Compare two SemVer `v*` tags per SemVer 2.0.0 §11. Returns -1, 0, or 1.
+ */
+export function compareReleaseTags(tagA, tagB) {
+  const parseAnySemver = (raw) => {
+    const m = /^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z.-]+))?(?:\+.*)?$/.exec(
+      raw,
+    );
+    if (!m) return null;
+    return {
+      core: [Number(m[1]), Number(m[2]), Number(m[3])],
+      pre: m[4] ? m[4].split('.') : null,
+    };
+  };
+  const a = parseAnySemver(tagA);
+  const b = parseAnySemver(tagB);
+  if (!a || !b) {
+    throw new Error(`Cannot compare non-SemVer tags: "${tagA}" vs "${tagB}".`);
+  }
+  for (let i = 0; i < 3; i += 1) {
+    if (a.core[i] !== b.core[i]) return a.core[i] < b.core[i] ? -1 : 1;
+  }
+  if (!a.pre && !b.pre) return 0;
+  if (!a.pre) return 1;
+  if (!b.pre) return -1;
+  const len = Math.min(a.pre.length, b.pre.length);
+  for (let i = 0; i < len; i += 1) {
+    const idA = a.pre[i];
+    const idB = b.pre[i];
+    if (idA === idB) continue;
+    const numA = /^\d+$/.test(idA);
+    const numB = /^\d+$/.test(idB);
+    if (numA && numB) return Number(idA) < Number(idB) ? -1 : 1;
+    if (numA) return -1;
+    if (numB) return 1;
+    return idA < idB ? -1 : 1;
+  }
+  if (a.pre.length !== b.pre.length) return a.pre.length < b.pre.length ? -1 : 1;
+  return 0;
+}
+
+/**
+ * Return true if publishing `tag` should mark it as GitHub's "Latest" release
+ * given optional `currentLatestTag`. Prereleases are never marked latest, and
+ * older stable releases never demote a newer published stable release.
+ */
+export function shouldMarkLatest(tag, currentLatestTag = null) {
+  const parsed = parseReleaseTag(tag);
+  if (parsed.prerelease) return false;
+  if (!currentLatestTag) return true;
+  try {
+    return compareReleaseTags(tag, currentLatestTag) >= 0;
+  } catch {
+    return true;
+  }
+}
+
+/**
  * Parse `NEXUS_RELEASE_TAG` assignments from a Bash-sourced flat `.env` file.
  * Uses ASCII-only whitespace handling (matching Bash, which preserves Unicode
  * whitespace like U+00A0), rejects CRLF, rejects non-assignment shell syntax
@@ -208,10 +267,62 @@ function parseCompatibilityTag(source) {
   return { matches, syntaxErrors };
 }
 
+function globMatchesPath(targetPath, globPattern) {
+  let regexStr = '^';
+  let i = 0;
+  while (i < globPattern.length) {
+    const ch = globPattern[i];
+    if (ch === '*' && globPattern[i + 1] === '*') {
+      regexStr += '.*';
+      i += 2;
+      if (globPattern[i] === '/') i += 1;
+      continue;
+    }
+    if (ch === '*') {
+      regexStr += '[^/]*';
+      i += 1;
+      continue;
+    }
+    if (ch === '?') {
+      regexStr += '[^/]';
+      i += 1;
+      continue;
+    }
+    if (ch === '{') {
+      const end = globPattern.indexOf('}', i + 1);
+      if (end !== -1) {
+        const alts = globPattern
+          .slice(i + 1, end)
+          .split(',')
+          .map(escapeRegExp);
+        regexStr += `(?:${alts.join('|')})`;
+        i = end + 1;
+        continue;
+      }
+    }
+    if (ch === '@' && globPattern[i + 1] === '(') {
+      const end = globPattern.indexOf(')', i + 2);
+      if (end !== -1) {
+        const alts = globPattern
+          .slice(i + 2, end)
+          .split('|')
+          .map(escapeRegExp);
+        regexStr += `(?:${alts.join('|')})`;
+        i = end + 1;
+        continue;
+      }
+    }
+    regexStr += escapeRegExp(ch);
+    i += 1;
+  }
+  regexStr += '$';
+  return new RegExp(regexStr).test(targetPath);
+}
+
 /**
  * Return explicitly named (non-glob, non-negated) workspace directories declared
- * in `workspaces` so missing manifests on literal entries are caught instead of
- * silently omitted by npm.
+ * in `workspaces` that are not subsequently excluded by a negation pattern (literal
+ * or glob), so missing manifests on active literal entries are caught cleanly.
  */
 function collectRequiredLiteralWorkspaces(patterns) {
   const literals = new Set();
@@ -223,7 +334,16 @@ function collectRequiredLiteralWorkspaces(patterns) {
     const normalized = normalizeWorkspaceLiteral(rawPattern.slice(bangs));
     if (!normalized) continue;
     const isGlob = /[*?[\]{}]|[@+*?!]\(/.test(normalized);
-    if (isGlob) continue;
+    if (isGlob) {
+      if (negated) {
+        for (const lit of [...literals]) {
+          if (globMatchesPath(lit, normalized)) {
+            literals.delete(lit);
+          }
+        }
+      }
+      continue;
+    }
     if (negated) literals.delete(normalized);
     else literals.add(normalized);
   }
@@ -233,8 +353,9 @@ function collectRequiredLiteralWorkspaces(patterns) {
 /**
  * Query workspace versions using npm's public CLI (`npm pkg get version --workspaces --json`)
  * with workspace-filter env vars and external npm configs scrubbed, refusing any
- * project `.npmrc` that configures a workspace filter, and verifying that every
- * explicitly named literal workspace has a `package.json`.
+ * project `.npmrc` that configures a singular `workspace` filter (while allowing
+ * `workspaces=true`), and verifying that every active literal workspace has a
+ * `package.json`.
  */
 function readWorkspaceVersions(repoRoot, rootManifest) {
   const workspacesField = rootManifest.workspaces;
@@ -281,7 +402,9 @@ function readWorkspaceVersions(repoRoot, rootManifest) {
   try {
     if (existsSync(join(repoRoot, '.npmrc'))) {
       try {
-        execFileSync('npm', ['config', 'get', 'loglevel'], {
+        // `--workspaces=false` overrides `workspaces=true` cleanly, while npm
+        // still rejects any singular `workspace=...` filter configured in .npmrc.
+        execFileSync('npm', ['config', 'get', 'loglevel', '--workspaces=false'], {
           cwd: repoRoot,
           encoding: 'utf8',
           stdio: ['ignore', 'pipe', 'pipe'],
@@ -289,7 +412,7 @@ function readWorkspaceVersions(repoRoot, rootManifest) {
         });
       } catch (configError) {
         const stderr = configError.stderr?.toString() ?? '';
-        if (stderr.includes('ENOWORKSPACES')) {
+        if (stderr.includes('--workspace') || stderr.includes('ENOWORKSPACES')) {
           errors.push(
             'Project .npmrc configures a workspace filter that could exclude workspaces from release verification.',
           );
@@ -474,40 +597,77 @@ function scanLineHtmlComments(line, state) {
   return { kind: 'prose', visibleText: visible, startedInsideComment: false };
 }
 
+function isBlockBoundaryLine(line) {
+  return (
+    line.trim() === '' ||
+    /^ {0,3}#{1,6}(?:[ \t]|$)/.test(line) ||
+    /^ {0,3}(?:[-*_][ \t]*){3,}$/.test(line)
+  );
+}
+
 function createMarkdownState() {
   return {
     fence: { inFence: false, char: '', len: 0 },
     comment: { inComment: false },
+    inIndentedCode: false,
+    canStartBlock: true,
   };
 }
 
 /**
- * Advance mutually exclusive fenced-code and HTML-comment states for `line`.
- * Returns `{ kind: 'fence' | 'comment' | 'prose', visibleText: string, startedInsideComment: boolean }`.
+ * Advance mutually exclusive fenced-code, 4-space indented-code, and
+ * HTML-comment states for `line`.
+ * Returns `{ kind: 'fence' | 'indented-code' | 'comment' | 'prose', visibleText: string, startedInsideComment: boolean }`.
  */
 function classifyMarkdownLine(line, state) {
   if (state.fence.inFence) {
     updateFenceState(line, state.fence);
+    state.inIndentedCode = false;
+    state.canStartBlock = !state.fence.inFence;
     return { kind: 'fence', visibleText: line, startedInsideComment: false };
   }
   if (state.comment.inComment) {
-    return scanLineHtmlComments(line, state.comment);
+    const info = scanLineHtmlComments(line, state.comment);
+    state.inIndentedCode = false;
+    if (!state.comment.inComment) state.canStartBlock = true;
+    return info;
   }
+
+  if (line.trim() === '') {
+    state.canStartBlock = true;
+    return { kind: 'prose', visibleText: line, startedInsideComment: false };
+  }
+
+  const isIndented = /^(?: {4}|\t)/.test(line);
+  if ((state.canStartBlock || state.inIndentedCode) && isIndented) {
+    state.inIndentedCode = true;
+    state.canStartBlock = false;
+    return { kind: 'indented-code', visibleText: line, startedInsideComment: false };
+  }
+  state.inIndentedCode = false;
+
   if (updateFenceState(line, state.fence)) {
+    state.canStartBlock = false;
     return { kind: 'fence', visibleText: line, startedInsideComment: false };
   }
-  return scanLineHtmlComments(line, state.comment);
+
+  const info = scanLineHtmlComments(line, state.comment);
+  state.canStartBlock = info.kind === 'comment' || isBlockBoundaryLine(info.visibleText);
+  return info;
 }
 
-const LINK_DEST_AND_OPT_TITLE =
-  /^(?:<[^>\r\n]+>|[^\s<>]+)(?:[ \t]+(?:"[^"]*"|'[^']*'|\([^)]*\)))?$/;
+const LINK_TITLE_PATTERN =
+  '(?:"(?:\\\\.|[^"\\\\])*"|\'(?:\\\\.|[^\'\\\\])*\'|\\((?:\\\\.|[^()\\\\])*\\))';
+const LINK_DEST_AND_OPT_TITLE = new RegExp(
+  `^(?:<[^>\\r\\n]+>|[^\\s<>]+)(?:[ \\t]+${LINK_TITLE_PATTERN})?$`,
+);
 const STANDALONE_LINK_DEST = /^(?:<[^>\r\n]+>|[^\s<>]+)$/;
-const STANDALONE_LINK_TITLE = /^ {0,3}(?:"[^"]*"|'[^']*'|\([^)]*\))[ \t]*$/;
+const STANDALONE_LINK_TITLE = new RegExp(`^ {0,3}${LINK_TITLE_PATTERN}[ \\t]*$`);
 
 /**
  * Parse a CommonMark §4.7 link reference definition starting at `lines[index]`.
  * Respects CommonMark's rule that link reference definitions cannot interrupt a
- * paragraph (`canStartDef`), and strictly requires `[label]: <dest> [title]`.
+ * paragraph (`canStartDef`), and supports escaped quotes inside link titles.
  */
 function parseReferenceDefinition(lines, index, canStartDef) {
   if (!canStartDef) return null;
@@ -551,19 +711,11 @@ function parseReferenceDefinition(lines, index, canStartDef) {
   };
 }
 
-function isBlockBoundaryLine(line) {
-  return (
-    line.trim() === '' ||
-    /^ {0,3}#{1,6}(?:[ \t]|$)/.test(line) ||
-    /^ {0,3}(?:[-*_][ \t]*){3,}$/.test(line)
-  );
-}
-
 function hasVisibleMarkdownContent(lines) {
   const state = createMarkdownState();
   for (const line of lines) {
     const { kind, visibleText } = classifyMarkdownLine(line, state);
-    if (kind === 'fence') return true;
+    if (kind === 'fence' || kind === 'indented-code') return true;
     if (visibleText.trim() !== '') return true;
   }
   return false;
@@ -686,10 +838,10 @@ function collectReferencedLabels(lines) {
 /**
  * Extract the markdown body for `version` from a Keep a Changelog file.
  * Supports CommonMark 0–3-space indented ATX headings (even when a heading line
- * trails into a multiline HTML comment), keeps fenced-code and HTML-comment
- * states mutually exclusive (respecting inline code spans), respects
- * CommonMark's paragraph-interruption rule for reference definitions, stops at
- * the next level-1 or level-2 heading, preserves any link reference definitions
+ * trails into a multiline HTML comment), keeps fenced-code, 4-space indented
+ * code, and HTML-comment states mutually exclusive, respects CommonMark's
+ * paragraph-interruption rule for reference definitions, stops at the next
+ * level-1 or level-2 heading, preserves any link reference definitions
  * referenced by the body anywhere in the file, drops unreferenced definitions,
  * and returns `null` if no visible non-empty section matches `version`.
  */
@@ -718,6 +870,7 @@ export function extractChangelogSection(markdown, version) {
         }
         i = def.endIndex;
         canStartDef = true;
+        state.canStartBlock = true;
         continue;
       }
       canStartDef = isBlockBoundaryLine(line);
@@ -732,12 +885,11 @@ export function extractChangelogSection(markdown, version) {
     for (let i = 0; i < lines.length; i += 1) {
       const line = lines[i];
       const info = classifyMarkdownLine(line, state);
-      if (info.kind === 'fence' || info.startedInsideComment) {
+      if (info.kind === 'fence' || info.kind === 'indented-code' || info.startedInsideComment) {
         if (capturing) captured.push({ index: i, line });
         continue;
       }
 
-      // Check ATX headings against visibleText before any trailing `<!--` comment.
       const headingMatch = /^ {0,3}(#{1,2})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$/.exec(
         info.visibleText,
       );
@@ -792,15 +944,15 @@ export function extractChangelogSection(markdown, version) {
 
 /**
  * Return true if `docs/release-notes.md` explicitly describes Nexus release `tag`.
- * Ignores fenced code blocks and HTML comments, checks the `Ferrum Nexus` row
- * inside the `## Supported combination` section when present (so tables in
- * upgrade examples elsewhere in the document never match a stale doc), and
- * otherwise requires the document's first level-1 title heading (`# ...`) to
+ * Ignores fenced/indented code blocks and HTML comments, checks the `Ferrum Nexus`
+ * row (with or without outer pipes) inside `## Supported combination` when present,
+ * and otherwise requires the document's first level-1 title heading (`# ...`) to
  * start with `Ferrum Nexus` immediately followed by `tag`.
  */
 export function releaseNotesMatchesNexusTag(markdown, tag) {
   const lines = markdown.replace(/\r\n?/g, '\n').split('\n');
-  const nexusRowPattern = /^\|\s*(?:\*\*)?Ferrum Nexus(?:\*\*)?\s*\|\s*([^|]+?)\s*\|/i;
+  const nexusRowPattern =
+    /^[ \t]*\|?[ \t]*(?:\*\*)?Ferrum Nexus(?:\*\*)?[ \t]*\|[ \t]*([^|\r\n]+?)[ \t]*(?:\||$)/i;
   const nexusTitleTagPattern = new RegExp(
     `^\`?Ferrum Nexus\`?(?:[ \\t]*[—–:-])?[ \\t]+\`?${escapeRegExp(tag)}\`?(?![0-9A-Za-z_+-]|\\.[0-9A-Za-z])`,
     'i',
@@ -810,7 +962,12 @@ export function releaseNotesMatchesNexusTag(markdown, tag) {
   const state = createMarkdownState();
   for (const line of lines) {
     const info = classifyMarkdownLine(line, state);
-    if (info.kind !== 'fence' && !info.startedInsideComment && info.visibleText.trim() !== '') {
+    if (
+      info.kind !== 'fence' &&
+      info.kind !== 'indented-code' &&
+      !info.startedInsideComment &&
+      info.visibleText.trim() !== ''
+    ) {
       proseLines.push(info.visibleText);
     }
   }
@@ -894,8 +1051,14 @@ function rewriteRelativeTarget(rawTarget, { root, baseDir, serverUrl, repo, ref 
     ? posix.normalize(pathPart.slice(1))
     : posix.normalize(baseDir ? `${baseDir}/${pathPart}` : pathPart);
 
-  if (!normalized || normalized === '.' || normalized === '..' || normalized.startsWith('../')) {
+  if (!normalized || normalized === '..' || normalized.startsWith('../')) {
     return rawTarget;
+  }
+
+  const baseUrl = serverUrl.replace(/\/+$/, '');
+  if (normalized === '.') {
+    const rootTree = `${baseUrl}/${repo}/tree/${encodeURIComponent(ref)}${query}${hash}`;
+    return isAngleBracketed ? `<${rootTree}>` : rootTree;
   }
 
   let fsPath = normalized;
@@ -906,7 +1069,6 @@ function rewriteRelativeTarget(rawTarget, { root, baseDir, serverUrl, repo, ref 
   }
   const fullPath = join(root, fsPath);
   const kind = existsSync(fullPath) && statSync(fullPath).isDirectory() ? 'tree' : 'blob';
-  const baseUrl = serverUrl.replace(/\/+$/, '');
   const encodedPath = normalized.split('/').map(encodePathSegmentPreservingPercent).join('/');
   const rewritten = `${baseUrl}/${repo}/${kind}/${encodeURIComponent(ref)}/${encodedPath}${query}${hash}`;
   return isAngleBracketed ? `<${rewritten}>` : rewritten;
@@ -1060,8 +1222,7 @@ export function rewriteRelativeLinks(
   const out = [];
   const proseBuffer = [];
   const state = createMarkdownState();
-  let canStartBlock = true;
-  let inIndentedCode = false;
+  let canStartDef = true;
 
   function flushProse() {
     if (proseBuffer.length === 0) return;
@@ -1071,34 +1232,15 @@ export function rewriteRelativeLinks(
 
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i];
-    if (classifyMarkdownLine(line, state).kind !== 'prose') {
+    const info = classifyMarkdownLine(line, state);
+    if (info.kind !== 'prose') {
       flushProse();
       out.push(line);
-      canStartBlock = true;
-      inIndentedCode = false;
+      canStartDef = true;
       continue;
     }
 
-    const isIndented = /^(?: {4}|\t)/.test(line);
-    if ((canStartBlock || inIndentedCode) && isIndented) {
-      flushProse();
-      out.push(line);
-      inIndentedCode = true;
-      canStartBlock = false;
-      continue;
-    }
-    if (line.trim() === '') {
-      if (inIndentedCode) {
-        out.push(line);
-      } else {
-        proseBuffer.push(line);
-      }
-      canStartBlock = true;
-      continue;
-    }
-    inIndentedCode = false;
-
-    const def = parseReferenceDefinition(lines, i, canStartBlock);
+    const def = parseReferenceDefinition(lines, i, canStartDef);
     if (def) {
       flushProse();
       const firstMatch = /^( {0,3}\[[^\]]+\]:[ \t]*)(.*)$/.exec(lines[i]);
@@ -1117,12 +1259,13 @@ export function rewriteRelativeLinks(
         }
       }
       i = def.endIndex;
-      canStartBlock = true;
+      canStartDef = true;
+      state.canStartBlock = true;
       continue;
     }
 
     proseBuffer.push(line);
-    canStartBlock = isBlockBoundaryLine(line);
+    canStartDef = isBlockBoundaryLine(line);
   }
 
   flushProse();
@@ -1190,6 +1333,7 @@ export function resolveReleaseNotes({
 const COMMAND_OPTIONS = {
   'verify-tag': new Set(['tag', 'root', 'github-output']),
   notes: new Set(['tag', 'root', 'output', 'github-output', 'repo', 'ref', 'server-url']),
+  'is-latest': new Set(['tag', 'current-latest']),
 };
 
 export function parseCliArgs(argv, allowedOptions) {
@@ -1245,9 +1389,7 @@ function writeGithubOutput(filePath, entries) {
 function main(argv) {
   const [command, ...rest] = argv;
   if (!Object.hasOwn(COMMAND_OPTIONS, command)) {
-    console.error(
-      'usage: release.mjs <verify-tag|notes> --tag <vX.Y.Z> [--root <dir>] [--output <path>] [--github-output <path>] [--repo <owner/name> --ref <ref>] [--server-url <url>]',
-    );
+    console.error('usage: release.mjs <verify-tag|notes|is-latest> --tag <vX.Y.Z> [options]');
     process.exit(2);
   }
 
@@ -1262,6 +1404,16 @@ function main(argv) {
   if (!options.tag) {
     console.error('::error::--tag is required.');
     process.exit(2);
+  }
+
+  if (command === 'is-latest') {
+    try {
+      console.log(String(shouldMarkLatest(options.tag, options['current-latest'] ?? null)));
+    } catch (error) {
+      console.error(`::error::${error.message}`);
+      process.exit(1);
+    }
+    return;
   }
 
   const root = options.root ?? process.cwd();

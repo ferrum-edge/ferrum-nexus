@@ -16,7 +16,7 @@ on:
   workflow_call:
     inputs:
       ref:
-        description: Tag or commit to install
+        description: Tag or full 40-character commit SHA to install
         required: true
         type: string
       gate_ref:
@@ -27,7 +27,7 @@ on:
   workflow_dispatch:
     inputs:
       ref:
-        description: Tag or commit to install (`latest` is the latest published stable release)
+        description: Tag or full 40-character commit SHA to install (`latest` is the latest published stable release)
         required: true
         default: latest
   pull_request:
