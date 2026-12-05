@@ -2734,3 +2734,94 @@ test('extractChangelogSection and rewriteRelativeLinks handle multiline HTML com
   );
   assert.ok(!resolved.body.includes('[unused-ref]:'));
 });
+
+test('extractChangelogSection preserves ordered-list boundaries across dropped defs and rewriteRelativeLinks rewrites HTML screenshot/link attributes', () => {
+  const commentEnd = ['-', '-', '>'].join('');
+  const root = mkdtempSync(join(tmpdir(), 'nexus-release-lists-html-img-'));
+  mkdirSync(join(root, 'docs', 'screenshots'), { recursive: true });
+  writeFileSync(join(root, 'docs', 'screenshots', 'catalog.png'), 'png');
+  writeFileSync(join(root, 'docs', 'screenshots', 'api-docs.png'), 'png');
+  writeFileSync(join(root, 'docs', 'operations.md'), '# Operations\n');
+
+  // 1. Dropping an unused definition between two ordered lists must not merge/renumber them.
+  const twoListsMd = [
+    '## [1.2.3] - 2026-12-05',
+    '',
+    '1. Back up the database.',
+    '',
+    '[archived-guide]: docs/operations.md',
+    '',
+    '5. Restart Nexus.',
+  ].join('\n');
+  const listsOut = extractChangelogSection(twoListsMd, '1.2.3');
+  assert.ok(listsOut);
+  assert.ok(!listsOut.includes('[archived-guide]:'));
+  assert.ok(
+    listsOut.indexOf('1. Back up the database.') < listsOut.indexOf(`<!-- ${commentEnd}`) &&
+      listsOut.indexOf(`<!-- ${commentEnd}`) < listsOut.indexOf('5. Restart Nexus.'),
+  );
+
+  // 2. HTML blocks and inline HTML rewrite repo-relative img/a/source/video URLs without touching comments/pre/external URLs.
+  writeFileSync(
+    join(root, 'CHANGELOG.md'),
+    [
+      '## [1.2.3] - 2026-12-05',
+      '',
+      '<img src="docs/screenshots/catalog.png" width="600" alt="API catalog">',
+      '',
+      '<p align="center">',
+      '  <img',
+      '    src="docs/screenshots/api-docs.png"',
+      '    alt="OpenAPI docs"',
+      '  />',
+      `  <!-- <img src="docs/screenshots/catalog.png" /> ${commentEnd}`,
+      '</p>',
+      '',
+      '<picture>',
+      '  <source srcset="docs/screenshots/catalog.png 1x, docs/screenshots/api-docs.png 2x" />',
+      '  <img src="https://example.com/external.png" alt="External" />',
+      '</picture>',
+      '',
+      'Inline <a href="docs/operations.md?plain=1&amp;view=full">operations</a> and <img src="docs/screenshots/catalog.png" width="400">.',
+      '',
+      '<pre>',
+      '<img src="docs/screenshots/catalog.png">',
+      '</pre>',
+    ].join('\n'),
+  );
+
+  const resolved = resolveReleaseNotes({
+    root,
+    tag: 'v1.2.3',
+    repo: 'ferrum-edge/ferrum-nexus',
+    ref: 'abc123',
+  });
+  assert.equal(resolved.source, 'CHANGELOG.md');
+  assert.ok(
+    resolved.body.includes(
+      '<img src="https://github.com/ferrum-edge/ferrum-nexus/raw/abc123/docs/screenshots/catalog.png" width="600" alt="API catalog">',
+    ),
+  );
+  assert.ok(
+    resolved.body.includes(
+      'src="https://github.com/ferrum-edge/ferrum-nexus/raw/abc123/docs/screenshots/api-docs.png"',
+    ),
+  );
+  assert.ok(
+    resolved.body.includes(`<!-- <img src="docs/screenshots/catalog.png" /> ${commentEnd}`),
+  );
+  assert.ok(
+    resolved.body.includes(
+      'srcset="https://github.com/ferrum-edge/ferrum-nexus/raw/abc123/docs/screenshots/catalog.png 1x, https://github.com/ferrum-edge/ferrum-nexus/raw/abc123/docs/screenshots/api-docs.png 2x"',
+    ),
+  );
+  assert.ok(
+    resolved.body.includes('<img src="https://example.com/external.png" alt="External" />'),
+  );
+  assert.ok(
+    resolved.body.includes(
+      'Inline <a href="https://github.com/ferrum-edge/ferrum-nexus/blob/abc123/docs/operations.md?plain=1&amp;view=full">operations</a> and <img src="https://github.com/ferrum-edge/ferrum-nexus/raw/abc123/docs/screenshots/catalog.png" width="400">.',
+    ),
+  );
+  assert.ok(resolved.body.includes('<pre>\n<img src="docs/screenshots/catalog.png">\n</pre>'));
+});
