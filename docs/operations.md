@@ -369,7 +369,9 @@ block is unknown, not a mismatch. A block that stops appearing ends an earlier
 "served" verdict; it becomes unknown. An earlier "unserved" verdict stays until
 the gateway reports the namespace as served. On Ferrum Edge v0.9.17 and later, the
 portal's namespace-scoped token gets the block with `active` withheld (`null`)
-whenever its claim does not cover the gateway's active namespace (see
+whenever its claim does not cover the gateway's active namespace, unless the
+gateway grants the portal's requests its detailed health by other means, in
+which case `active` is named (see
 [Namespace-bounded admin tokens](#namespace-bounded-admin-tokens-ferrum-edge-v0917)).
 A single-namespace data plane that withholds its `active` name serves a
 namespace the claim does not cover, which is `unserved`: health degrades and

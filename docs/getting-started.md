@@ -203,11 +203,11 @@ until `npm run build --workspace shared` has run.
 Confirm that Nexus can reach its database and the gateway:
 
 ```bash
-curl -s http://127.0.0.1:8787/api/health | jq '{status, db: .database.status, edge: .edge.status}'
+curl -s http://127.0.0.1:8787/api/health | jq '{status, db: .database.status, edge: .edge.status, reason: .edge.reason}'
 ```
 
 ```json
-{ "status": "ok", "db": "ok", "edge": "ok" }
+{ "status": "ok", "db": "ok", "edge": "ok", "reason": null }
 ```
 
 If `edge` is not `ok`, the overall `status` is `degraded`:
@@ -215,13 +215,17 @@ If `edge` is not `ok`, the overall `status` is `degraded`:
 - **`edge: "down"`**: Nexus cannot reach or authenticate to the Admin API.
   Check `FERRUM_ADMIN_URL`, that the JWT secret matches on both sides, and that
   `FERRUM_ADMIN_JWT_ISSUER` matches the gateway's issuer.
-- **`edge: "degraded"`** with `edge.reason: "namespace_unserved"`: the gateway
+- **`edge: "degraded"`** with `reason: "namespace_unserved"`: the gateway
   is healthy but does not route the namespace this portal publishes into. An
   anonymous request sees only that verdict; an admin session also sees the
   portal's configured namespace
   ([step 4](#if-edgestatus-reported-degraded-read-the-namespace-detail)). With
   this walkthrough's gateway, the gateway does not tell the portal its own
   namespace, so read that from the gateway's configuration (step 4 shows how).
+- **`edge: "degraded"`** with any other `reason` (`unspecified` to an anonymous
+  request, `backend_egress_unverified` to an admin): Nexus could not verify the
+  gateway's backend egress policy. See
+  [backend egress admission](operations.md#backend-egress-admission-and-the-public-only-guarantee).
 
 While the namespaces disagree, publishing is refused with
 `409 EDGE_NAMESPACE_UNSERVED`. To fix it, set the portal's `FERRUM_NAMESPACE`
@@ -324,14 +328,22 @@ with `docker run` in step 2:
 docker inspect ferrum-edge --format '{{range .Config.Env}}{{println .}}{{end}}' | grep '^FERRUM_NAMESPACE='
 ```
 
-For the Compose stack, run this from the directory that holds its
-`docker-compose.yml`, so that `docker compose ps` finds that project's gateway:
+For the Compose stack, find the gateway by the labels Compose puts on its
+containers. Unlike `docker compose ps`, this works in any shell, without the
+variables the Compose file needs:
 
 ```bash
-docker inspect "$(docker compose ps -q ferrum-edge)" --format '{{range .Config.Env}}{{println .}}{{end}}' | grep '^FERRUM_NAMESPACE='
+docker ps --filter label=com.docker.compose.service=ferrum-edge --format '{{.ID}}  {{.Label "com.docker.compose.project"}}  {{.Names}}'
 ```
 
-Either prints the variable when it is set:
+Take the ID on the line for your stack's project (by default, the name of the
+directory that holds its `docker-compose.yml`) and inspect it:
+
+```bash
+docker inspect <container-id> --format '{{range .Config.Env}}{{println .}}{{end}}' | grep '^FERRUM_NAMESPACE='
+```
+
+Either `docker inspect` prints the variable when it is set:
 
 ```
 FERRUM_NAMESPACE=nexus
@@ -340,9 +352,9 @@ FERRUM_NAMESPACE=nexus
 If `docker inspect` succeeds but prints no `FERRUM_NAMESPACE` line, the gateway
 uses its default, `ferrum`. If `docker inspect` fails instead (for example
 `No such object`), it did not find the gateway: check the container name with
-`docker ps`, or the directory you ran `docker compose` from, before reading
-anything into the result. An operator holding a fleet admin token (one without
-an `ns` claim) can also read it from the gateway's own `GET /health`; see
+`docker ps`, or the Compose container ID, before reading anything into the
+result. An operator holding a fleet admin token (one without an `ns` claim) can
+also read it from the gateway's own `GET /health`; see
 [namespace routability](operations.md#namespace-routability). Make the two
 match as described in [step 3](#3-set-up-ferrum-nexus).
 
