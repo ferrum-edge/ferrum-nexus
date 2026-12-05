@@ -13,9 +13,11 @@ notes remain at their respective git tags.
   GitForgeOps environment in `exclusive` mode that owns the portal's namespace
   deletes every published API and client consumer Nexus created, and the repair
   then revokes every client credential. The section says to use GitForgeOps
-  `shared` mode with `incremental` apply, how to check a plan before switching
-  to exclusive, and a safe recovery order (stop the deletions, prefer an Edge
-  backup, then repair). The
+  `shared` mode with `incremental` apply, how to check a live plan before
+  switching to exclusive, and a safe recovery order (stop the deletions after
+  checking the shared plan and ledger, restore an Edge backup with its matching
+  Nexus backup as a point-in-time rollback of the namespace, otherwise repair).
+  The
   provider guide's "Gateway deployment missing" notes the credential reissue
   when consumers were also lost (#790; GitForgeOps side:
   ferrum-edge/ferrum-edge-git-forge-ops#808).

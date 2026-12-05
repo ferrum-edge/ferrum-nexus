@@ -3771,23 +3771,37 @@ To run both safely:
 2. Never declare in the GitForgeOps repository a resource Nexus created (the
    live row carries `provisioned-by: ferrum-nexus`). GitForgeOps would
    overwrite it with the repository's version.
-3. Before switching any environment to `exclusive`, run `gitforgeops plan` and
-   check that no `DELETE` removes a Nexus row. GitForgeOps releases that
-   include ferrum-edge/ferrum-edge-git-forge-ops#808 mark such lines
-   `[provisioned-by: ferrum-nexus]` and print a warning. GitForgeOps 1.0.1 lists
-   them without an owner, so compare the ids with the live rows' labels.
+3. Before switching any environment to `exclusive`, run `gitforgeops plan`
+   with the new setting against the gateway and check that no `DELETE`
+   removes a Nexus row. The plan only counts if it compared live state: it
+   must not report `SKIPPED (no live config available)` or a Live Data
+   Provenance warning. GitForgeOps releases that include
+   ferrum-edge/ferrum-edge-git-forge-ops#808 mark such lines
+   `[provisioned-by: ferrum-nexus]` and print a warning, but a missing or
+   withheld label proves nothing, so compare every deleted id with the live
+   rows' labels. GitForgeOps 1.0.1 lists them without an owner.
 
 If an exclusive apply already deleted Nexus rows:
 
 1. **Stop the deletions first.** Switch that GitForgeOps environment to
    `shared` with `incremental` apply (or stop its applies) and merge the
    change before repairing. Otherwise the next apply deletes the repaired
-   rows, and the credentials clients reissue, again. Shared mode still deletes
-   rows its ledger records as applied by that repository, so also check that
-   its `gitforgeops plan` shows no `DELETE` of a Nexus row.
-2. If you have an Edge backup taken before the prune, restoring it is better
-   than a repair: it keeps client credentials working, which no repair can
-   ([§5](#5-backup-and-restore)).
+   rows, and the credentials clients reissue, again. GitForgeOps's bundled
+   workflow applies as soon as such a change merges, and shared mode still
+   deletes rows its ledger (`.state/<env>.json`) records as applied by that
+   repository. So check the switch on its branch first: run its
+   `gitforgeops plan` against the gateway and read the ledger, and if either
+   would delete a Nexus row, remove that ledger entry in the same pull
+   request (GitForgeOps's `docs/ownership.md`, "Sharing a namespace with
+   other tools") before merging.
+2. If you have an Edge backup taken before the prune, restoring it keeps
+   client credentials working, which no repair can. It is a point-in-time
+   rollback of the whole namespace, not only of the Nexus rows: rows any tool,
+   GitForgeOps included, added since disappear, and keys revoked or rotated
+   since come back. Restore it with the matching Nexus backup and its
+   preserved secrets as [§5](#5-backup-and-restore) describes, then account
+   for every change made since the snapshot (re-run the GitForgeOps apply,
+   repeat revocations and rotations) before reopening traffic.
 3. Otherwise follow steps 4 to 7 of the [cutover checklist](#cutover-checklist):
    reconcile, `POST /api/admin/gateway/repair`, then **Restore gateway
    deployment** for each API. **The repair revokes every credential the
