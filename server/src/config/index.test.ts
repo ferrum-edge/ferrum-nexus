@@ -247,6 +247,8 @@ describe('loadConfig', () => {
       'Acme <no-reply@acme.example',
       'one@example.com, two@example.com',
       'Senders: one@example.com;',
+      'portal@example.com/team',
+      'portal@[IPv6:fe80::1%eth0]',
     ]) {
       it(`rejects ${value}`, () => {
         expectConfigError(baseEnv({ NEXUS_EMAIL_FROM: value }), 'NEXUS_EMAIL_FROM');

@@ -1012,24 +1012,37 @@ cannot enable it.
 each be exactly one RFC 5322 mailbox that SMTP can carry, such as
 `no-reply@example.com` or `Ferrum Nexus <no-reply@example.com>` (quote a display
 name with a comma: `"Acme, Inc." <no-reply@example.com>`). Comments, quoted
-local parts and IP-address literals are accepted. The address may not exceed
-SMTP's limits (64 octets before the `@`, 254 in all, 63 per encoded domain
-label), and the part before the `@` must be ASCII. Startup and
-`npm run migrate` refuse any other `NEXUS_EMAIL_FROM`, and the settings API
-refuses any other From address with `400 VALIDATION_FAILED`. Nexus 1.0.0
-accepted any text in both, and a value with no address in it sent mail with no
-`From:` header.
+local parts, internationalised domains and IPv4 or `IPv6:` address literals are
+accepted. Limits:
+
+- At most 64 octets before the `@` and 254 in all, counted with the domain
+  IDNA-encoded, and labels of at most 63 octets.
+- A quoted local part may not contain `"`, `\` or angle brackets.
+- A UTF-8 local part works only through a relay that offers SMTPUTF8.
+- The whole value, display name and comments included, is at most 998
+  characters in `NEXUS_EMAIL_FROM` (one header line) and 320 in the settings
+  field.
+
+Startup and `npm run migrate` refuse any other `NEXUS_EMAIL_FROM`, and the
+settings API refuses any other From address with `400 VALIDATION_FAILED`. Nexus
+1.0.0 accepted any text in both, and a value with no address in it sent mail
+with no `From:` header.
 
 **Before upgrading from 1.0.0**, check both sources: `NEXUS_EMAIL_FROM` in the
 deployment's environment, and the From address under Administration → Settings
-→ Email. A stored From address that is not valid does not stop the server, but
-**Send test email** reports `Invalid SMTP sender`, the server logs the problem
-once, and the outbox holds every message as `pending` without spending its
-retries. Save a valid address in Settings → Email, or clear the field to fall
-back to `NEXUS_EMAIL_FROM`, and the held mail is sent on the next poll. Mail that
-1.0.0 already sent without a `From:` header, or that its relay refused until the
-outbox gave up, is not resent. Those users request a new verification or password
-reset.
+→ Email. Correct an invalid `NEXUS_EMAIL_FROM` (for example, shorten or quote
+the display name, or choose another sender address) before you run the
+migration. A stored From address that is not valid does not stop the server,
+but **Send test email** reports `Invalid SMTP sender`, the server logs the
+problem once, and the outbox holds every message as `pending` without spending
+its retries. Save a valid address in Settings → Email, or clear the field to
+fall back to `NEXUS_EMAIL_FROM`, and the held mail is sent on the next poll.
+
+Held mail can still arrive too late to use: a password-reset link expires after
+one hour, and a verification link after 24 hours. Mail that 1.0.0 already sent
+without a `From:` header, or that its relay refused until the outbox gave up,
+is not resent. Ask those users to request a new password reset or verification
+email.
 
 `NEXUS_SMTP_PASSWORD` is only sent with the environment's own host, port, TLS
 mode and username. If stored settings change any of those, they need their own

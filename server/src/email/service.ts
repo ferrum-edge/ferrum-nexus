@@ -42,6 +42,7 @@ import { memoizeByRevision } from '../lib/revision-memo.js';
 import {
   parseSenderAddress,
   reversePathProblem,
+  sameEnvelopeSender,
   SENDER_ADDRESS_RULE,
 } from '../lib/sender-address.js';
 import { readBoundToSetting } from '../lib/setting-generation.js';
@@ -339,7 +340,8 @@ export function createSmtpTransport(
       // still accept it (#789). Config, the settings route and the email
       // service's own transport factory refuse such a value first; this is the
       // last line for any other caller.
-      if (parseSenderAddress(settings.from) === null) {
+      const sender = parseSenderAddress(settings.from);
+      if (sender === null) {
         throw invalidSenderError(`the From address ${SENDER_ADDRESS_RULE}`);
       }
       const compiled = await renderer.sendMail({
@@ -368,8 +370,15 @@ export function createSmtpTransport(
       // And it must have kept the sender, in a form SMTP can carry: never an
       // empty or oversized MAIL FROM on the wire.
       const envelopeFrom: unknown = compiled.envelope.from;
-      const senderProblem =
+      let senderProblem =
         typeof envelopeFrom === 'string' ? reversePathProblem(envelopeFrom) : 'it has no address';
+      if (
+        senderProblem === null &&
+        typeof envelopeFrom === 'string' &&
+        !sameEnvelopeSender(envelopeFrom, sender)
+      ) {
+        senderProblem = `it is not the configured mailbox ${sender.envelope}`;
+      }
       if (senderProblem !== null) {
         throw invalidSenderError(`the rendered envelope sender is unusable: ${senderProblem}`);
       }

@@ -3,7 +3,7 @@ import { describe, it } from 'node:test';
 
 import nodemailer from 'nodemailer';
 
-import { parseSenderAddress } from './sender-address.js';
+import { parseSenderAddress, sameEnvelopeSender } from './sender-address.js';
 
 // 64 + 1 + 189 = 254 octets, the most a 256-octet reverse path leaves for the address.
 const LONGEST_PATH = `${'a'.repeat(64)}@${'b'.repeat(61)}.${'c'.repeat(61)}.${'d'.repeat(60)}.test`;
@@ -31,11 +31,43 @@ describe('parseSenderAddress', () => {
     // SMTP limits, at the boundary: a 64-octet local part, a 254-octet path.
     [`${'a'.repeat(64)}@acme.example`, '', `${'a'.repeat(64)}@acme.example`],
     [LONGEST_PATH, '', LONGEST_PATH],
+    // A backslash-escaped space is the same mailbox as the plain quoted one.
+    ['"service\\ desk"@acme.example', '', '"service desk"@acme.example'],
+    // RFC 6532 UTF-8 local part (the relay must offer SMTPUTF8).
+    ['pörtal@acme.example', '', 'pörtal@acme.example'],
+    // The 320-character settings bound is the route's; the environment allows a header line.
+    [`${'N'.repeat(400)} <portal@acme.example>`, 'N'.repeat(400), 'portal@acme.example'],
   ] as const) {
-    it(`accepts ${JSON.stringify(value)}`, () => {
-      assert.deepEqual(parseSenderAddress(value), { name, address });
+    it(`accepts ${JSON.stringify(value.slice(0, 80))}`, () => {
+      const parsed = parseSenderAddress(value);
+      assert.ok(parsed);
+      assert.deepEqual({ name: parsed.name, address: parsed.address }, { name, address });
     });
   }
+
+  it('reports the envelope the relay receives, with the domain IDNA-encoded', () => {
+    assert.equal(
+      parseSenderAddress('Portal <No-Reply@Exämple.DE>')?.envelope,
+      'No-Reply@xn--exmple-cua.de',
+    );
+    assert.equal(
+      parseSenderAddress('"service\\ desk"@acme.example')?.envelope,
+      '"service desk"@acme.example',
+    );
+    assert.equal(parseSenderAddress('portal@[192.0.2.1]')?.envelope, 'portal@[192.0.2.1]');
+  });
+
+  it('always terminates on whitespace other than space and tab', () => {
+    for (const space of ['\u00a0', '\u2003', '\u2028', '\u3000', '\ufeff']) {
+      for (const value of [
+        `portal${space}x@acme.example`,
+        `Acme${space}<portal@acme.example>`,
+        `portal@acme.example${space}(c)`,
+      ]) {
+        assert.equal(parseSenderAddress(value), null, JSON.stringify(value));
+      }
+    }
+  });
 
   for (const value of [
     '',
@@ -72,28 +104,62 @@ describe('parseSenderAddress', () => {
     'Acme <portal@acme.example',
     'Acme (unterminated <portal@acme.example>',
     'a .b@acme.example',
-    'pörtal@acme.example',
+    // URL syntax the IDNA encoder would normalise away.
+    'portal@example.test/team',
+    'portal@example.test%2fteam',
+    'portal@example.test:25',
+    // A zone identifier is no SMTP address literal; nor is a general literal.
+    'portal@[IPv6:fe80::1%eth0]',
+    'portal@[tag:content]',
+    // Quoted local parts Nodemailer would alter.
+    '"angle<team"@acme.example',
+    '"a\\"b"@acme.example',
+    '"back\\\\slash"@acme.example',
+    '"é"@acme.example',
     `a@${'b'.repeat(250)}.example`,
-    `${'n'.repeat(300)} <no-reply@acme.example>`,
   ]) {
     it(`refuses ${JSON.stringify(value.slice(0, 60))}`, () => {
       assert.equal(parseSenderAddress(value), null);
     });
   }
 
-  it('accepts only values Nodemailer renders with that From header and envelope sender', async () => {
+  it('accepts only values Nodemailer renders as the same mailbox, in the header and the envelope', async () => {
     const renderer = nodemailer.createTransport({ streamTransport: true, buffer: true });
     for (const value of [
       'no-reply@acme.example',
       'Acme Portal <no-reply@acme.example>',
       '"Acme, Inc." <no-reply@acme.example>',
+      'Acme "Production" <portal@acme.example>',
+      'portal@acme.example (Acme Portal)',
+      '"smtp sender"@acme.example',
+      '"service\\ desk"@acme.example',
+      'Portal <no-reply@exämple.de>',
+      'Portal <pörtal@exämple.de>',
+      'portal@[192.0.2.1]',
+      'portal@[IPv6:2001:db8::1]',
+      LONGEST_PATH,
     ]) {
       const parsed = parseSenderAddress(value);
-      assert.ok(parsed);
+      assert.ok(parsed, value);
       const info = await renderer.sendMail({ from: value, to: 'reader@example.test', text: 'x' });
-      assert.equal(info.envelope.from, parsed.address);
-      const message = (info.message as Buffer).toString();
-      assert.match(message, new RegExp(`^From: .*<?${parsed.address}>?\\r?$`, 'm'));
+      assert.ok(sameEnvelopeSender(info.envelope.from as string, parsed), value);
+      // Unfold the header first: a long address is folded onto a continuation line.
+      const header =
+        (info.message as Buffer)
+          .toString()
+          .replace(/\r?\n[ \t]+/g, ' ')
+          .match(/^From: (.*)\r?$/m)?.[1] ?? '';
+      const local = parsed.envelope.slice(0, parsed.envelope.lastIndexOf('@'));
+      assert.ok(header.includes(`${local}@`), `${value} -> ${header}`);
     }
+  });
+
+  it('rejects a rendered envelope sender that is not the validated mailbox', () => {
+    const parsed = parseSenderAddress('"service\\ desk"@acme.example');
+    assert.ok(parsed);
+    assert.equal(sameEnvelopeSender('"service desk"@ACME.example', parsed), true);
+    assert.equal(sameEnvelopeSender('"service  desk"@acme.example', parsed), false);
+    assert.equal(sameEnvelopeSender('"service desk"@acme.example/x', parsed), false);
+    assert.equal(sameEnvelopeSender('other@acme.example', parsed), false);
   });
 });

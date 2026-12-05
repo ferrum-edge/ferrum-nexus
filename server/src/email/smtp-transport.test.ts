@@ -335,6 +335,10 @@ describe('real SMTP transport compatibility', { timeout: 30_000 }, () => {
       // SMTP limits: a 65-octet local part, and an IDN label of 69 octets once encoded.
       `${'a'.repeat(65)}@example.test`,
       `portal@${'\u00e9'.repeat(63)}.test`,
+      // URL syntax and a zone identifier the encoders would otherwise accept.
+      'portal@example.test/team',
+      'portal@[IPv6:fe80::1%eth0]',
+      '"angle<team"@example.test',
     ]) {
       const response = await harness.authed(admin, {
         method: 'PUT',
