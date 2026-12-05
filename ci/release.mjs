@@ -25,6 +25,7 @@ import {
 import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, parse, posix, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { HTML5_NAMED_ENTITIES } from './html5-entities.mjs';
 
 // SemVer 2.0.0 §9 with lowercase prerelease identifiers (so tags remain unique
 // under GitHub Actions' case-insensitive concurrency groups). Numeric
@@ -41,8 +42,9 @@ function escapeRegExp(value) {
 }
 
 function normalizeLabel(label) {
-  // CommonMark §4.7 specifies full Unicode case folding (e.g. `Straße` <-> `STRASSE`).
-  return label.trim().replace(/\s+/g, ' ').toUpperCase().toLowerCase();
+  // CommonMark §4.7 specifies full Unicode case folding (e.g. `Straße` <-> `STRASSE`,
+  // `ẞ` <-> `SS`, Greek final sigma `ς` <-> `σ`).
+  return label.trim().replace(/\s+/g, ' ').toLowerCase().toUpperCase().toLowerCase();
 }
 
 function trimAsciiHorizontal(line) {
@@ -3267,39 +3269,6 @@ export function releaseNotesMatchesNexusTag(markdown, tag) {
   return false;
 }
 
-const COMMONMARK_NAMED_ENTITIES = {
-  amp: '&',
-  apos: "'",
-  ast: '*',
-  bsol: '\\',
-  colon: ':',
-  comma: ',',
-  commat: '@',
-  dash: '-',
-  dollar: '$',
-  equals: '=',
-  excl: '!',
-  gt: '>',
-  hyphen: '-',
-  lowbar: '_',
-  lpar: '(',
-  lt: '<',
-  NewLine: '\n',
-  num: '#',
-  percnt: '%',
-  period: '.',
-  plus: '+',
-  quest: '?',
-  quot: '"',
-  rpar: ')',
-  semi: ';',
-  sol: '/',
-  Tab: '\t',
-  tilde: '~',
-  verbar: '|',
-  vert: '|',
-};
-
 function decodeCommonMarkDestination(value) {
   return value.replace(
     /\\([!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~])|&#([0-9]{1,7});|&#[xX]([0-9A-Fa-f]{1,6});|&([A-Za-z][A-Za-z0-9]{1,31});/g,
@@ -3312,9 +3281,7 @@ function decodeCommonMarkDestination(value) {
         }
         return String.fromCodePoint(cp);
       }
-      return Object.prototype.hasOwnProperty.call(COMMONMARK_NAMED_ENTITIES, named)
-        ? COMMONMARK_NAMED_ENTITIES[named]
-        : full;
+      return HTML5_NAMED_ENTITIES[named] ?? full;
     },
   );
 }

@@ -2139,3 +2139,43 @@ test('resolveReleaseNotes preserves links spanning multiline inline comments and
   );
   assert.ok(resolved.body.includes('\n[requirements]: docs/operations.md'));
 });
+
+test('resolveReleaseNotes decodes full HTML5 entities in destinations and folds capital sharp S (ẞ) to SS', () => {
+  const root = mkdtempSync(join(tmpdir(), 'nexus-release-html5-sharp-s-'));
+  mkdirSync(join(root, 'docs'), { recursive: true });
+  writeFileSync(join(root, 'docs', 'operations.md'), '# Operations\n');
+  writeFileSync(
+    join(root, 'CHANGELOG.md'),
+    [
+      '## [1.2.3] - 2026-12-05',
+      '',
+      'See [guide](docs/R&copy;.md), [umlaut](/f&ouml;&ouml;), [escaped](docs/R\\&copy;.md), and [ẞ].',
+      '',
+      '[SS]: docs/operations.md',
+    ].join('\n'),
+  );
+
+  const resolved = resolveReleaseNotes({
+    root,
+    tag: 'v1.2.3',
+    repo: 'ferrum-edge/ferrum-nexus',
+    ref: 'abc123',
+  });
+  assert.equal(resolved.source, 'CHANGELOG.md');
+  assert.match(
+    resolved.body,
+    /\[guide\]\(https:\/\/github\.com\/ferrum-edge\/ferrum-nexus\/blob\/abc123\/docs\/R%C2%A9\.md\)/,
+  );
+  assert.match(
+    resolved.body,
+    /\[umlaut\]\(https:\/\/github\.com\/ferrum-edge\/ferrum-nexus\/blob\/abc123\/f%C3%B6%C3%B6\)/,
+  );
+  assert.match(
+    resolved.body,
+    /\[escaped\]\(https:\/\/github\.com\/ferrum-edge\/ferrum-nexus\/blob\/abc123\/docs\/R%26copy;\.md\)/,
+  );
+  assert.match(
+    resolved.body,
+    /\[SS\]: https:\/\/github\.com\/ferrum-edge\/ferrum-nexus\/blob\/abc123\/docs\/operations\.md/,
+  );
+});
