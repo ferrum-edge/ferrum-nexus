@@ -4680,6 +4680,45 @@ test('resolveReleaseNotes and CLI bound oversized release notes to GitHub 125,00
       '<img\nsrc="https://github.com/ferrum-edge/ferrum-nexus/raw/abc123/docs/screenshots/catalog.png" alt="Before heading">\n### Required migration',
     ),
   );
+
+  // 14. Truncation preserves original definition ordering between retained link definitions
+  // and footnotes so a later footnote reusing the same label never shadows an earlier link def.
+  const orderRoot = mkdtempSync(join(tmpdir(), 'nexus-release-trunc-order-'));
+  t.after(() => rmSync(orderRoot, { recursive: true, force: true }));
+  mkdirSync(join(orderRoot, 'docs'), { recursive: true });
+  writeFileSync(join(orderRoot, 'docs', 'operations.md'), '# Operations\n');
+  writeFileSync(join(orderRoot, 'docs', 'old-upgrade.md'), '# Old Upgrade\n');
+  writeFileSync(
+    join(orderRoot, 'docs', 'release-notes.md'),
+    [
+      '# Ferrum Nexus v1.2.3',
+      '',
+      'Read the [upgrade guide][ops].[^extra]',
+      '',
+      'x'.repeat(125_000),
+      '',
+      '[ops]: operations.md',
+      '',
+      '[^extra]: [ops]: old-upgrade.md',
+      '    Historical context.',
+    ].join('\n'),
+  );
+  const orderedTrunc = resolveReleaseNotes({
+    root: orderRoot,
+    tag: 'v1.2.3',
+    repo: 'ferrum-edge/ferrum-nexus',
+    ref: 'abc123',
+  });
+  assert.equal(orderedTrunc.source, 'docs/release-notes.md');
+  assert.equal(orderedTrunc.truncated, true);
+  assert.ok(orderedTrunc.body.length <= GITHUB_RELEASE_BODY_MAX_CHARS);
+  const opsIdx = orderedTrunc.body.indexOf(
+    '[ops]: https://github.com/ferrum-edge/ferrum-nexus/blob/abc123/docs/operations.md',
+  );
+  const extraIdx = orderedTrunc.body.indexOf(
+    '[^extra]: [ops]: https://github.com/ferrum-edge/ferrum-nexus/blob/abc123/docs/old-upgrade.md',
+  );
+  assert.ok(opsIdx !== -1 && extraIdx !== -1 && opsIdx < extraIdx);
 });
 
 test('extractChangelogSection preserves lazy continuation lines and their links in container-nested footnotes', (t) => {

@@ -6104,7 +6104,11 @@ function collectDefinitionsInMarkdown(lines) {
           const subDef = parseReferenceDefinition(fn.bodyLines, k, fnCanStartDef, subInfo);
           if (subDef) {
             if (subDef.key && !defs.has(subDef.key)) {
-              defs.set(subDef.key, subDef.lines.join('\n'));
+              defs.set(subDef.key, {
+                text: subDef.lines.join('\n'),
+                startIndex: i,
+                fromFootnoteKey: fn.key,
+              });
             }
             k = subDef.endIndex;
             fnCanStartDef = true;
@@ -6128,7 +6132,7 @@ function collectDefinitionsInMarkdown(lines) {
     const def = parseReferenceDefinition(lines, i, canStartDef, info);
     if (def) {
       if (def.key && !defs.has(def.key)) {
-        defs.set(def.key, def.lines.join('\n'));
+        defs.set(def.key, { text: def.lines.join('\n'), startIndex: i, fromFootnoteKey: null });
       }
       state.comment.inComment = false;
       state.comment.codeSpanTicks = 0;
@@ -6441,7 +6445,8 @@ export function boundReleaseNotesBody(
     const prefixDefs = collectDefinitionsInMarkdown(prefixLines);
 
     const neededLabels = new Set(usage.referenced);
-    const preservedFootnotes = [];
+    const preservedBlocks = [];
+    const preservedFootnoteKeys = new Set();
     const seenFootnotes = new Set(prefixDefs.footnotes.keys());
     const fnQueue = [...usage.footnotes];
     while (fnQueue.length > 0) {
@@ -6450,7 +6455,8 @@ export function boundReleaseNotesBody(
       const fn = allBodyDefs.footnotes.get(fnKey);
       if (!fn) continue;
       seenFootnotes.add(fnKey);
-      preservedFootnotes.push(fn.lines.join('\n'));
+      preservedFootnoteKeys.add(fnKey);
+      preservedBlocks.push({ startIndex: fn.startIndex, order: 0, text: fn.lines.join('\n') });
       const fnUsage = collectReferenceUsage(fn.bodyLines);
       for (const lbl of fnUsage.referenced) neededLabels.add(lbl);
       for (const nestedFn of fnUsage.footnotes) {
@@ -6458,15 +6464,20 @@ export function boundReleaseNotesBody(
       }
     }
 
-    const preservedDefs = [];
     for (const lbl of neededLabels) {
       if (prefixDefs.defs.has(lbl)) continue;
-      const defBlock = allBodyDefs.defs.get(lbl);
-      if (defBlock) preservedDefs.push(defBlock);
+      const defEntry = allBodyDefs.defs.get(lbl);
+      if (!defEntry) continue;
+      if (defEntry.fromFootnoteKey && preservedFootnoteKeys.has(defEntry.fromFootnoteKey)) {
+        continue;
+      }
+      preservedBlocks.push({ startIndex: defEntry.startIndex, order: 1, text: defEntry.text });
     }
 
-    const extraBlocks = [...preservedFootnotes, ...preservedDefs];
-    return extraBlocks.length > 0 ? `\n\n${extraBlocks.join('\n\n')}` : '';
+    preservedBlocks.sort((a, b) => a.startIndex - b.startIndex || a.order - b.order);
+    return preservedBlocks.length > 0
+      ? `\n\n${preservedBlocks.map((block) => block.text).join('\n\n')}`
+      : '';
   }
 
   let prefixBudget = budget;
