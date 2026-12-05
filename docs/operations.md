@@ -3757,12 +3757,29 @@ what it may delete per environment with `ownership.mode`:
   namespace by default) does not stop a few Nexus rows next to a larger
   repository.
 
-After an exclusive apply prunes Nexus rows, the published APIs answer `404`
-at once. The portal keeps showing them as published until the next
-reconciliation pass ([The signal](#the-signal)) reports them orphaned. Issuing
-credentials or approving access for an affected account fails with
-`502 EDGE_ERROR`. Every later exclusive apply deletes again whatever you
-restore.
+What an exclusive apply that prunes Nexus rows breaks depends on how each API
+was published:
+
+- A `docs_only` API (the default) loses its proxy, and Edge deletes the
+  proxy's plugin configs with it, so the API answers `404` at once.
+- A `routes` API ([enforcement level](guides/provider-guide.md#enforcement-level))
+  has a proxy that Edge's spec importer owns, which GitForgeOps keeps unless
+  the apply ran with `--confirm-api-spec-deletion`. The authentication,
+  access-control, rate-limit, CORS and palette configs Nexus attached to that
+  proxy afterwards are ordinary rows, and the apply deletes them. Edge detaches
+  them from the proxy, so **the API keeps serving without authentication or
+  access control**: any caller reaches the backend. Reconciliation checks only
+  that the proxy exists, so it reports nothing for this API, and **Restore
+  gateway deployment** refuses the proxy because it no longer matches the
+  deployment.
+
+Account consumers are deleted too, so issuing credentials or approving access
+for an affected account fails with `502 EDGE_ERROR`. The portal keeps showing
+every affected API as published. A reconciliation pass ([The signal](#the-signal))
+reports deleted proxies and consumers as orphaned on the health endpoints and
+in the log, but a provider's API page shows **Gateway deployment missing** only
+after an admin's repair has flagged the API (`gateway_state: repair_required`).
+Every later exclusive apply deletes again whatever you restore.
 
 To run both safely:
 
@@ -3773,8 +3790,9 @@ To run both safely:
    configuration. An `exclusive` environment must not list that namespace in
    `ownership.namespaces`.
 2. Never declare in the GitForgeOps repository a resource Nexus created (the
-   live row carries `provisioned-by: ferrum-nexus`). GitForgeOps would
-   overwrite it with the repository's version.
+   live row carries `provisioned-by: ferrum-nexus`, or its id is in the portal
+   inventory listed in step 3). GitForgeOps would overwrite it with the
+   repository's version.
    When an existing environment switches to `shared`, the switch alone is not
    enough: shared mode still deletes rows its ledger (`.state/<env>.json`)
    records as applied by that repository once they are no longer declared,
@@ -3782,54 +3800,118 @@ To run both safely:
    applies as soon as the change merges, and an apply still running the old
    configuration can add to the ledger after you checked it. So first let
    every GitForgeOps apply for that environment finish and merge nothing else
-   that triggers one until the switch has merged. Then, on the branch and
-   against the current ledger, remove any Nexus row from the ledger, check
-   that `gitforgeops export --env <env>` declares none of the Nexus rows, and
-   check that a `gitforgeops plan` (scoped as in step 3) shows no `DELETE`,
-   `MODIFY` or adoption of one (GitForgeOps's `docs/ownership.md`, "Sharing a
-   namespace with other tools").
+   that triggers one until the switch has merged. Then make the switch one
+   pull request that also carries the ledger and declaration changes, checked
+   against the current `main`:
+   - **Ledger:** if `.state/<env>.json` on `main` records a Nexus row, remove
+     that entry in the same pull request. GitForgeOps's state guard fails any
+     ordinary pull request that touches `.state/`, so this needs its
+     authorized state override; see GitForgeOps's
+     [State file trust model](https://github.com/ferrum-edge/ferrum-edge-git-forge-ops/blob/v1.0.1/docs/ownership.md#state-file-trust-model).
+   - **Declarations:** `gitforgeops export --env <env>` on the branch declares
+     none of the Nexus rows.
+   - **Plan:** `gitforgeops plan` on the branch, scoped and checked as in
+     step 3, shows no `DELETE`, `MODIFY` or adoption of a Nexus row.
 3. Before switching any environment to `exclusive`, run `gitforgeops plan`
-   with the new setting against the gateway and check that no `DELETE`
-   removes a Nexus row. Run it with the scope the apply will have: the same
-   environment, gateway and credentials, and no local `FERRUM_NAMESPACE`
-   (GitForgeOps reads it as a namespace filter, which can leave the Nexus
-   namespace out of the comparison). The plan only counts if it compared live
-   state: it must not report `SKIPPED (no live config available)` or a Live
-   Data Provenance warning. GitForgeOps releases that include
-   ferrum-edge/ferrum-edge-git-forge-ops#808 mark such lines
-   `[provisioned-by: ferrum-nexus]` and print a warning, but a missing or
-   withheld label proves nothing, so compare every deleted id with the live
-   rows' labels. GitForgeOps 1.0.1 lists them without an owner.
+   with the new setting against the gateway and check every `DELETE` it
+   lists. Run it with the scope the apply will have: the same environment,
+   gateway and credentials, and no local `FERRUM_NAMESPACE` (GitForgeOps reads
+   it as a namespace filter, which can leave the Nexus namespace out of the
+   comparison). The plan only counts if it compared live state: it must not
+   report `SKIPPED (no live config available)` or a Live Data Provenance
+   warning. GitForgeOps releases that include
+   ferrum-edge/ferrum-edge-git-forge-ops#808 mark a deletion of a labelled
+   Nexus row `[provisioned-by: ferrum-nexus]` and print a warning
+   (GitForgeOps 1.0.1 does not), but a missing or withheld label proves
+   nothing. So look up the kind and id of every `DELETE` in the Nexus
+   namespace in the portal's own inventory, which holds the ids Nexus
+   created whether or not the gateway kept their labels:
+
+   ```sql
+   -- Proxies (one per published API).
+   SELECT id, slug, ferrum_proxy_id FROM apis WHERE ferrum_proxy_id IS NOT NULL;
+   -- Consumers (accounts and applications, and ones still being registered).
+   SELECT ferrum_consumer_id FROM consumers;
+   SELECT ferrum_consumer_id FROM gateway_identities;
+   -- Plugin configs: first-class, palette, and each agent API's tool budget,
+   -- whose id is <ferrum_proxy_id>-nexus-tool-budget.
+   SELECT api_id, role, ferrum_plugin_config_id FROM api_gateway_plugins
+     WHERE ferrum_plugin_config_id IS NOT NULL;
+   SELECT api_id, plugin_name, ferrum_plugin_config_id FROM api_plugins
+     WHERE ferrum_plugin_config_id IS NOT NULL;
+   ```
+
+   Any config attached to one of those proxies, and the namespace-global
+   `prometheus_metrics` config Nexus creates at startup, belong to the portal
+   too. Do not switch if a `DELETE` matches the inventory, or if you cannot
+   show that a deleted row belongs to the GitForgeOps repository. The plan
+   shows only GitForgeOps's default handling of spec-owned rows: it cannot
+   preview what an apply with `--confirm-api-spec-deletion` deletes on top,
+   which includes every `routes` API's proxy. Never run such an apply against
+   the Nexus namespace.
 
 If an exclusive apply already deleted Nexus rows:
 
 1. **Stop the deletions first.** Switch that GitForgeOps environment to
    `shared` with `incremental` apply (or stop its applies) as step 2 above
-   describes, older applies drained and the branch checks done, and merge the
-   change before repairing. Otherwise the next apply deletes the repaired
-   rows, and the credentials clients reissue, again. Confirm that the first
-   apply after the merge ran with the shared configuration.
-2. If you have an Edge backup taken before the prune, restoring it keeps
-   client credentials working, which no repair can. It is a point-in-time
-   rollback, and its scope depends on the method: Edge's
-   `POST /restore?confirm=true` replaces the whole namespace (every row any
-   tool, GitForgeOps included, holds there), while restoring Edge's database
-   with its own tooling rolls back every namespace in that database. Across
-   that scope, rows added since the backup disappear and keys revoked or
-   rotated since come back. Restore it with the matching Nexus backup and its
-   preserved secrets as [§5](#5-backup-and-restore) describes, then reconcile
-   every change made since the snapshot across the restored scope (re-run the
-   GitForgeOps apply and any other tool's deployment, repeat revocations and
-   rotations) before reopening traffic. The restore also brings back rows
-   retired since the snapshot, such as routes and consumers any tool deleted;
-   GitForgeOps no longer tracks the ones it deleted and leaves them live as
-   unmanaged. Compare the restored inventory, unmanaged rows included, with
-   what should exist, and delete retired rows again.
-3. Otherwise follow steps 4 to 7 of the [cutover checklist](#cutover-checklist):
-   reconcile, `POST /api/admin/gateway/repair`, then **Restore gateway
-   deployment** for each API. **The repair revokes every credential the
-   deleted consumers held** (`credentials_requiring_reissue` in its response),
-   so every affected account holder and application must issue new credentials.
+   describes, older applies drained and the ledger, declaration and plan
+   checks done, and merge the change before repairing. Otherwise the next
+   apply deletes the repaired rows, and the credentials clients reissue,
+   again. Confirm that the first apply after the merge ran with the shared
+   configuration.
+2. **Close every `routes` API that lost its policy.** For each API in the
+   Nexus namespace that has a proxy, read each config id the inventory in
+   step 3 above records for it
+   (`GET /plugins/config/<id>` with the namespace header; a `404` means it was
+   deleted). An API that lost its authentication or access-control config is
+   serving without it. Delete its proxy at once: find the spec that owns it
+   with `GET /api-specs?proxy_id=<ferrum_proxy_id>`, then
+   `DELETE /api-specs/<spec id>`, which deletes the spec, the proxy and its
+   remaining plugin configs. The API then answers `404`, and the repair below
+   flags it for a rebuild. Do this before anything else reopens, including
+   while you prepare a backup restore.
+3. **With the matching backup pair**, an Edge backup taken before the prune
+   and the Nexus backup taken with it ([§5](#5-backup-and-restore)), restoring
+   both keeps client credentials working, which no repair can. Without the
+   matching Nexus backup, use step 4. A restore is a point-in-time rollback,
+   and its scope depends on the method: Edge's `POST /restore?confirm=true`
+   replaces the whole namespace (every row any tool, GitForgeOps included,
+   holds there), while restoring Edge's database with its own tooling rolls
+   back every namespace in that database. Across that scope, rows added since
+   the backup disappear, and grants, accounts, keys and credentials revoked or
+   rotated since come back. Stopping Nexus does not stop Edge from serving, so
+   **take Edge's traffic for the whole restore scope out of service first**
+   (at the load balancer or firewall in front of its proxy listeners). Then
+   restore the pair with its preserved secrets as [Restoring](#restoring)
+   describes, and keep both the portal and the data plane closed until you
+   have reconciled every change made since the snapshot across the restored
+   scope: re-run the GitForgeOps apply and any other tool's deployment, and
+   reapply every later account, grant and credential revocation and rotation
+   ([Recovery and rollback limits](#recovery-and-rollback-limits)). The
+   restore also brings back rows retired since the snapshot, such as routes
+   and consumers any tool deleted; GitForgeOps no longer tracks the ones it
+   deleted and leaves them live as unmanaged. Compare the restored inventory,
+   unmanaged rows included, with what should exist, and delete retired rows
+   again before reopening.
+4. **Otherwise repair.** An admin acts first: `POST /api/admin/gateway/reconcile`,
+   then `POST /api/admin/gateway/repair` with `{ "all": true, "reason": "…" }`
+   ([The repair](#the-repair)). The repair recreates the deleted consumers and
+   flags each API whose proxy is gone; only then does its provider see
+   **Gateway deployment missing** and can choose **Restore gateway
+   deployment** (or an admin runs `restore-gateway`) for each API in `apis[]`.
+   **The repair revokes every credential the deleted consumers held**
+   (`credentials_requiring_reissue` in its response), so every affected
+   account holder and application must issue new credentials.
+5. **Check that the recovery is complete.** A pass checks at most
+   `NEXUS_GATEWAY_RECONCILE_SAMPLE` references of each kind, and `all: true`
+   repairs only what that pass found, so health can read `ok` while missing
+   rows went unchecked. Run `POST /api/admin/gateway/reconcile` again after
+   the restores: `consumers.complete` and `proxies.complete` must both be
+   `true`, with nothing orphaned and `awaiting_restore` at `0`. If either is
+   `false`, raise `NEXUS_GATEWAY_RECONCILE_SAMPLE` above the number of stored
+   references of that kind, restart Nexus, and repeat steps 4 and 5. Every
+   entry of each repair response must have `error: null`; repair the entries
+   that do not, by `user_ids` or `api_ids`, until none is left.
 
 ### Keeping this from being a surprise
 

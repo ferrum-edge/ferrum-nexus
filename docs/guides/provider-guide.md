@@ -590,13 +590,21 @@ If the gateway was rebuilt and no longer holds your proxy, the Overview shows
 deployment**. It rebuilds the proxy, authentication and access control from
 what the portal holds; grants and client credentials carry over.
 
-That holds when only the proxy is gone. If the gateway also lost its client
-consumers (a rebuilt gateway, or a GitOps tool such as GitForgeOps in
-`exclusive` mode pruning the namespace), your administrator first runs the
-gateway repair. The repair recreates those consumers but revokes their
-credentials, so your clients must issue new ones. If a GitOps tool removed the
-deployment, ask your administrator to stop it from doing so again before you
-restore; see the operations guide,
+The banner appears only after your administrator has run the gateway repair,
+which flags each API whose proxy is gone; until then the API still shows as
+published while its URL fails. If the gateway also lost its client consumers
+(a rebuilt gateway, or a GitOps tool such as GitForgeOps in `exclusive` mode
+pruning the namespace), the repair recreates them but revokes their
+credentials, so your clients must issue new ones.
+
+A GitOps tool can also delete only an API's authentication and access-control
+configs. With `routes` [enforcement](#enforcement-level) the proxy stays and
+the API serves without authentication; tell your administrator at once.
+
+GitForgeOps must manage the portal's namespace in `shared` mode and must not
+own it in `exclusive` mode, or every later apply deletes what you restore. Ask
+your administrator to confirm that before you restore; see the operations
+guide,
 [Sharing the namespace with GitForgeOps](../operations.md#sharing-the-namespace-with-gitforgeops).
 
 ---

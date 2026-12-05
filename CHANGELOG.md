@@ -11,18 +11,21 @@ notes remain at their respective git tags.
 
 - `docs/operations.md` §13 gains "Sharing the namespace with GitForgeOps". A
   GitForgeOps environment in `exclusive` mode that owns the portal's namespace
-  deletes every published API and client consumer Nexus created, and the repair
-  then revokes every client credential. The section says to use GitForgeOps
-  `shared` mode with `incremental` apply, which ledger, declaration and plan
-  checks a switch to shared needs before it merges, how to check a live,
-  correctly scoped plan before switching to exclusive, and a safe recovery
-  order (drain older applies and stop the deletions, restore an Edge
-  backup with its matching Nexus backup as a point-in-time rollback of the
-  namespace, or of every namespace for a database restore, deleting again
-  rows it brings back that were retired since, otherwise repair).
-  The provider guide's "Gateway deployment missing" notes the credential
-  reissue when consumers were also lost (#790; GitForgeOps side:
-  ferrum-edge/ferrum-edge-git-forge-ops#808).
+  deletes the client consumers and plugin configs Nexus created and the proxy
+  of every `docs_only` API, which then answers `404`. A `routes` API keeps its
+  spec-owned proxy but loses its authentication and access-control configs,
+  so it serves without them. The section says to use GitForgeOps `shared`
+  mode with `incremental` apply, which ledger (through GitForgeOps's state
+  override), declaration and plan checks a switch to shared needs, how to
+  check a correctly scoped plan against the portal's own inventory before
+  switching to exclusive, and a recovery order: stop the deletions, close
+  `routes` APIs that lost their policy, then either restore the matching
+  Edge and Nexus backup pair with traffic isolated across the restore scope,
+  or repair and restore, confirming complete reconciliation scans afterwards.
+  The provider guide's "Gateway deployment missing" says the administrator's
+  repair comes first, that consumers' credentials must be reissued, and that
+  the portal namespace must stay in GitForgeOps `shared` mode (#790;
+  GitForgeOps side: ferrum-edge/ferrum-edge-git-forge-ops#808).
 
 ## [1.0.0] - 2026-12-04
 
