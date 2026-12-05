@@ -1,13 +1,14 @@
 // node --test ci/release.test.mjs
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
   extractChangelogSection,
+  parseCliArgs,
   parseReleaseTag,
   releaseNotesMentionsTag,
   resolveReleaseNotes,
@@ -19,7 +20,13 @@ const CLI_PATH = join(REPO_ROOT, 'ci', 'release.mjs');
 
 function makeFixture(
   t,
-  { version = '1.2.3', workspaceVersions = {}, compatTag = `v${version}` } = {},
+  {
+    version = '1.2.3',
+    workspaces = ['shared', 'server', 'web'],
+    workspaceDirs = ['shared', 'server', 'web'],
+    workspaceVersions = {},
+    compatTag = `v${version}`,
+  } = {},
 ) {
   const dir = mkdtempSync(join(tmpdir(), 'nexus-release-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -29,16 +36,16 @@ function makeFixture(
     JSON.stringify({
       name: 'ferrum-nexus',
       version,
-      workspaces: ['shared', 'server', 'web'],
+      workspaces,
     }),
   );
 
-  for (const ws of ['shared', 'server', 'web']) {
+  for (const ws of workspaceDirs) {
     mkdirSync(join(dir, ws), { recursive: true });
     writeFileSync(
       join(dir, ws, 'package.json'),
       JSON.stringify({
-        name: `@ferrum-nexus/${ws}`,
+        name: `@ferrum-nexus/${ws.replace(/\//g, '-')}`,
         version: workspaceVersions[ws] ?? version,
       }),
     );
@@ -55,7 +62,7 @@ function makeFixture(
   return dir;
 }
 
-test('parseReleaseTag parses stable and prerelease semver tags', () => {
+test('parseReleaseTag parses stable and valid SemVer §9 prerelease tags', () => {
   assert.deepEqual(parseReleaseTag('v1.0.0'), {
     tag: 'v1.0.0',
     version: '1.0.0',
@@ -66,10 +73,30 @@ test('parseReleaseTag parses stable and prerelease semver tags', () => {
     version: '2.3.4-rc.1',
     prerelease: true,
   });
+  assert.deepEqual(parseReleaseTag('v2.3.4-0'), {
+    tag: 'v2.3.4-0',
+    version: '2.3.4-0',
+    prerelease: true,
+  });
+  assert.deepEqual(parseReleaseTag('v2.3.4-01a'), {
+    tag: 'v2.3.4-01a',
+    version: '2.3.4-01a',
+    prerelease: true,
+  });
 });
 
-test('parseReleaseTag rejects malformed tags', () => {
-  for (const bad of ['1.0.0', 'v1.0', 'v01.0.0', 'v1.0.0+build.1', 'v1.0.0 ', 'vfoo', '']) {
+test('parseReleaseTag rejects malformed tags and leading-zero numeric prerelease ids', () => {
+  for (const bad of [
+    '1.0.0',
+    'v1.0',
+    'v01.0.0',
+    'v1.2.3-01',
+    'v1.2.3-rc.01',
+    'v1.0.0+build.1',
+    'v1.0.0 ',
+    'vfoo',
+    '',
+  ]) {
     assert.throws(() => parseReleaseTag(bad), /must match/);
   }
 });
@@ -82,11 +109,43 @@ test('verifyReleaseTag succeeds when manifests and compatibility record match', 
   assert.deepEqual(result.parsed, { tag: 'v1.2.3', version: '1.2.3', prerelease: false });
 });
 
-test('verifyReleaseTag supports prerelease tags and quoted compatibility env values', (t) => {
-  const root = makeFixture(t, { version: '1.3.0-rc.1', compatTag: '"v1.3.0-rc.1"' });
+test('verifyReleaseTag supports prerelease tags, quoted values, and inline comments', (t) => {
+  const root = makeFixture(t, {
+    version: '1.3.0-rc.1',
+    compatTag: '"v1.3.0-rc.1" # release tag',
+  });
   const result = verifyReleaseTag({ root, tag: 'v1.3.0-rc.1' });
   assert.equal(result.ok, true);
   assert.equal(result.parsed.prerelease, true);
+
+  writeFileSync(
+    join(root, 'release', 'compatibility.env'),
+    "export NEXUS_RELEASE_TAG='v1.3.0-rc.1' # exported\n",
+  );
+  assert.equal(verifyReleaseTag({ root, tag: 'v1.3.0-rc.1' }).ok, true);
+
+  writeFileSync(join(root, 'release', 'compatibility.env'), 'NEXUS_RELEASE_TAG=v1.3.0-rc.1 # ok\n');
+  assert.equal(verifyReleaseTag({ root, tag: 'v1.3.0-rc.1' }).ok, true);
+});
+
+test('verifyReleaseTag rejects Bash command-invocation syntax in compatibility.env', (t) => {
+  const root = makeFixture(t, { version: '1.2.3', compatTag: ' v1.2.3' });
+  const result = verifyReleaseTag({ root, tag: 'v1.2.3' });
+  assert.equal(result.ok, false);
+  assert.match(result.errors[0], /Invalid NEXUS_RELEASE_TAG assignment/);
+});
+
+test('verifyReleaseTag supports glob patterns and object-form workspaces', (t) => {
+  const root = makeFixture(t, {
+    version: '1.2.3',
+    workspaces: { packages: ['packages/*', '!packages/ignored'] },
+    workspaceDirs: ['packages/alpha', 'packages/beta', 'packages/ignored'],
+    workspaceVersions: { 'packages/beta': '1.2.2', 'packages/ignored': '0.0.1' },
+  });
+  const result = verifyReleaseTag({ root, tag: 'v1.2.3' });
+  assert.equal(result.ok, false);
+  assert.equal(result.errors.length, 1);
+  assert.match(result.errors[0], /packages\/beta\/package\.json/);
 });
 
 test('verifyReleaseTag fails on root, workspace, or compatibility.env mismatch', (t) => {
@@ -118,29 +177,35 @@ test('verifyReleaseTag fails when NEXUS_RELEASE_TAG is missing or duplicated', (
   assert.match(verifyReleaseTag({ root, tag: 'v1.2.3' }).errors[0], /more than once/);
 });
 
-test('extractChangelogSection extracts exact version and ignores fenced headings', () => {
+test('extractChangelogSection handles indented headings, H1 boundaries, fenced code, and external reference definitions', () => {
   const changelog = [
     '# Changelog',
     '',
     '## [Unreleased]',
     '',
-    '## [1.2.3-rc.1] - 2026-12-01',
+    '  ## [1.2.3-rc.1] - 2026-12-01 ##',
     '',
     'Prerelease notes.',
     '',
-    '## [1.2.3] - 2026-12-05',
+    '   ## [1.2.3] - 2026-12-05',
     '',
-    'Summary for `v1.2.3` with [guide][g].',
+    'Summary for `v1.2.3` with [guide][Guide   Link] and [Docs][] and `[1.2.3]`.',
     '',
     '```markdown',
     '## [9.9.9] - fake heading inside code block',
+    '# Fake H1 inside code block',
     '```',
     '',
     '### Added',
     '',
     '- Automated releases.',
     '',
-    '[g]: https://example.com/guide',
+    '# Appendix',
+    '',
+    'Should not appear in 1.2.3 notes.',
+    '',
+    '[guide link]: https://example.com/guide',
+    '[docs]: https://example.com/docs',
     '[unreleased]: https://github.com/ferrum-edge/ferrum-nexus/compare/v1.2.3...HEAD',
     '[1.2.3]: https://github.com/ferrum-edge/ferrum-nexus/releases/tag/v1.2.3',
     '',
@@ -150,8 +215,12 @@ test('extractChangelogSection extracts exact version and ignores fenced headings
   assert.ok(extracted);
   assert.match(extracted, /Summary for `v1\.2\.3`/);
   assert.match(extracted, /fake heading inside code block/);
+  assert.match(extracted, /# Fake H1 inside code block/);
   assert.match(extracted, /- Automated releases\./);
-  assert.match(extracted, /\[g\]: https:\/\/example\.com\/guide/);
+  assert.doesNotMatch(extracted, /# Appendix/);
+  assert.doesNotMatch(extracted, /Should not appear/);
+  assert.match(extracted, /\[guide link\]: https:\/\/example\.com\/guide/);
+  assert.match(extracted, /\[docs\]: https:\/\/example\.com\/docs/);
   assert.doesNotMatch(extracted, /\[unreleased\]:/);
   assert.doesNotMatch(extracted, /\[1\.2\.3\]:/);
 
@@ -174,10 +243,11 @@ test('extractChangelogSection supports unbracketed and v-prefixed headings and i
   );
 });
 
-test('releaseNotesMentionsTag uses strict version boundaries', () => {
+test('releaseNotesMentionsTag uses strict version boundaries including build metadata', () => {
   assert.equal(releaseNotesMentionsTag('Release `v1.0.0` notes.', 'v1.0.0'), true);
   assert.equal(releaseNotesMentionsTag('Release v1.0.0.', 'v1.0.0'), true);
   assert.equal(releaseNotesMentionsTag('Release v1.0.0-rc.1.', 'v1.0.0'), false);
+  assert.equal(releaseNotesMentionsTag('Release v1.0.0+build.7.', 'v1.0.0'), false);
   assert.equal(releaseNotesMentionsTag('Release v1.0.0.1.', 'v1.0.0'), false);
   assert.equal(releaseNotesMentionsTag('Release v1.0.00.', 'v1.0.0'), false);
   assert.equal(releaseNotesMentionsTag('Release v1.0.0-rc.10.', 'v1.0.0-rc.1'), false);
@@ -219,7 +289,19 @@ test('resolveReleaseNotes falls back from CHANGELOG.md to matching docs/release-
   });
 });
 
-test('CLI verify-tag and notes write expected outputs and validate the current repository', (t) => {
+test('parseCliArgs rejects missing option values followed by another flag and duplicates', () => {
+  assert.throws(
+    () => parseCliArgs(['--tag', 'v1.0.0', '--output', '--github-output']),
+    /Missing value for option: --output/,
+  );
+  assert.throws(() => parseCliArgs(['--tag=v1.0.0', '--tag=v1.0.1']), /Duplicate option: --tag/);
+  assert.deepEqual(parseCliArgs(['--tag=v1.0.0', '--output', '/tmp/notes.md']), {
+    tag: 'v1.0.0',
+    output: '/tmp/notes.md',
+  });
+});
+
+test('CLI verify-tag and notes validate current repository without blocking documented fallbacks', (t) => {
   const outDir = mkdtempSync(join(tmpdir(), 'nexus-release-cli-'));
   t.after(() => rmSync(outDir, { recursive: true, force: true }));
 
@@ -255,11 +337,17 @@ test('CLI verify-tag and notes write expected outputs and validate the current r
     ],
     { encoding: 'utf8' },
   );
-  assert.match(readFileSync(notesGhOut, 'utf8'), /^source=CHANGELOG\.md\nhas-notes=true\n$/);
-  assert.ok(readFileSync(notesFile, 'utf8').trim().length > 0);
+  const notesOut = readFileSync(notesGhOut, 'utf8');
+  assert.match(
+    notesOut,
+    /^source=(CHANGELOG\.md|docs\/release-notes\.md|generate-notes)\nhas-notes=(true|false)\n$/,
+  );
+  if (notesOut.includes('has-notes=true')) {
+    assert.ok(readFileSync(notesFile, 'utf8').trim().length > 0);
+  }
 });
 
-test('CLI reports non-zero exit on mismatch and writes has-notes=false on generate-notes fallback', (t) => {
+test('CLI handles all three note sources and rejects missing flag values without writing files', (t) => {
   const root = makeFixture(t, { version: '2.0.0' });
   const outDir = mkdtempSync(join(tmpdir(), 'nexus-release-cli-fallback-'));
   t.after(() => rmSync(outDir, { recursive: true, force: true }));
@@ -276,9 +364,20 @@ test('CLI reports non-zero exit on mismatch and writes has-notes=false on genera
       execFileSync(process.execPath, [CLI_PATH, 'verify-tag', '--root', root], { stdio: 'pipe' }),
     (err) => err.status === 2,
   );
+  assert.throws(
+    () =>
+      execFileSync(
+        process.execPath,
+        [CLI_PATH, 'notes', '--root', root, '--tag', 'v2.0.0', '--output', '--github-output'],
+        { cwd: outDir, stdio: 'pipe' },
+      ),
+    (err) => err.status === 2,
+  );
+  assert.equal(existsSync(join(outDir, '--github-output')), false);
 
+  // Fallback: generate-notes
   const notesFile = join(outDir, 'notes.md');
-  const ghOut = join(outDir, 'gh-out.txt');
+  const ghOut1 = join(outDir, 'gh-out-1.txt');
   execFileSync(
     process.execPath,
     [
@@ -291,10 +390,55 @@ test('CLI reports non-zero exit on mismatch and writes has-notes=false on genera
       '--output',
       notesFile,
       '--github-output',
-      ghOut,
+      ghOut1,
     ],
     { encoding: 'utf8' },
   );
-  assert.equal(readFileSync(ghOut, 'utf8'), 'source=generate-notes\nhas-notes=false\n');
-  assert.throws(() => readFileSync(notesFile, 'utf8'), { code: 'ENOENT' });
+  assert.equal(readFileSync(ghOut1, 'utf8'), 'source=generate-notes\nhas-notes=false\n');
+  assert.equal(existsSync(notesFile), false);
+
+  // Fallback: docs/release-notes.md
+  mkdirSync(join(root, 'docs'), { recursive: true });
+  writeFileSync(join(root, 'docs', 'release-notes.md'), '# Release\n\n`v2.0.0` notes.\n');
+  const ghOut2 = join(outDir, 'gh-out-2.txt');
+  execFileSync(
+    process.execPath,
+    [
+      CLI_PATH,
+      'notes',
+      '--root',
+      root,
+      '--tag',
+      'v2.0.0',
+      '--output',
+      notesFile,
+      '--github-output',
+      ghOut2,
+    ],
+    { encoding: 'utf8' },
+  );
+  assert.equal(readFileSync(ghOut2, 'utf8'), 'source=docs/release-notes.md\nhas-notes=true\n');
+  assert.equal(readFileSync(notesFile, 'utf8'), '# Release\n\n`v2.0.0` notes.\n');
+
+  // Primary: CHANGELOG.md
+  writeFileSync(join(root, 'CHANGELOG.md'), '## [2.0.0] - 2026-12-05\n\nChangelog body.\n');
+  const ghOut3 = join(outDir, 'gh-out-3.txt');
+  execFileSync(
+    process.execPath,
+    [
+      CLI_PATH,
+      'notes',
+      '--root',
+      root,
+      '--tag',
+      'v2.0.0',
+      '--output',
+      notesFile,
+      '--github-output',
+      ghOut3,
+    ],
+    { encoding: 'utf8' },
+  );
+  assert.equal(readFileSync(ghOut3, 'utf8'), 'source=CHANGELOG.md\nhas-notes=true\n');
+  assert.equal(readFileSync(notesFile, 'utf8'), 'Changelog body.\n');
 });

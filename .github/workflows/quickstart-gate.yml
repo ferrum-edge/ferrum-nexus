@@ -6,11 +6,11 @@ name: Verbatim quickstart gate
 # authenticated request through the gateway's :8000 listener. The procedure is
 # in docs/release-notes.md, "Release step".
 #
-# Called by .github/workflows/release.yml on every `v*` tag push before the
-# GitHub Release is published, runnable on demand for any ref, and run on pull
-# requests that touch the install surface against their own head so a README or
-# Compose change that breaks the documented install is caught before it is
-# tagged.
+# Called by .github/workflows/release.yml on `v*` tag pushes whose commits
+# include that workflow before the GitHub Release is published, runnable on
+# demand for any ref, and run on pull requests that touch the install surface
+# against their own head so a README or Compose change that breaks the
+# documented install is caught before it is tagged.
 
 on:
   workflow_call:
@@ -22,7 +22,7 @@ on:
   workflow_dispatch:
     inputs:
       ref:
-        description: Tag or commit to install (`latest` is the latest published release)
+        description: Tag or commit to install (`latest` is the latest published stable release)
         required: true
         default: latest
   pull_request:
@@ -37,7 +37,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: quickstart-gate-${{ github.ref }}
+  group: quickstart-gate-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -52,26 +52,34 @@ jobs:
           EVENT: ${{ github.event_name }}
           INPUT_REF: ${{ inputs.ref }}
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
-          TAG: ${{ github.ref_name }}
         run: |
-          case "$EVENT" in
-            workflow_dispatch)
-              ref=$INPUT_REF
-              if [ "$ref" = latest ]; then
-                ref=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+          set -euo pipefail
+          if [ -n "$INPUT_REF" ]; then
+            ref=$INPUT_REF
+            if [ "$EVENT" = workflow_dispatch ] && [ "$ref" = latest ]; then
+              latest_tag=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+              if [ -z "$latest_tag" ]; then
+                echo '::error::no published stable release found for latest'
+                exit 1
               fi
-              ;;
-            push) ref=${INPUT_REF:-$TAG} ;;
-            pull_request) ref=$PR_HEAD ;;
-            *)
-              echo "::error::unsupported event $EVENT"
-              exit 1
-              ;;
-          esac
+              ref="refs/tags/$latest_tag"
+            fi
+          elif [ "$EVENT" = pull_request ]; then
+            ref=$PR_HEAD
+          else
+            echo "::error::unsupported event $EVENT without inputs.ref"
+            exit 1
+          fi
           if [ -z "$ref" ]; then
             echo '::error::no release to install'
             exit 1
           fi
+          case "$ref" in
+            *$'\n'* | *$'\r'*)
+              echo '::error::ref must be a single line'
+              exit 1
+              ;;
+          esac
           echo "Installing $ref"
           echo "ref=$ref" >> "$GITHUB_OUTPUT"
 
