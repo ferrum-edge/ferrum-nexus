@@ -3590,3 +3590,60 @@ test('GFM table cells keep double-backslash escaped pipes intact and invisible H
     ),
   );
 });
+
+test('extractChangelogSection prepends winning footnotes when shadowed inside a container and rewriteRelativeLinks applies HTML5 numeric reference mappings to raw HTML attributes', () => {
+  const root = mkdtempSync(join(tmpdir(), 'nexus-release-shadow-fn-html5-num-'));
+  mkdirSync(join(root, 'docs'), { recursive: true });
+  writeFileSync(join(root, 'docs', 'price-€.png'), 'png');
+
+  // 1. Winning footnote in an earlier section must be prepended ahead of a duplicate container footnote in the selected section.
+  const changelog = [
+    '## [1.2.4]',
+    '',
+    '[^note]: Original winning footnote text.',
+    '',
+    '## [1.2.3]',
+    '',
+    'See the note.[^note]',
+    '',
+    '> [^note]: Duplicate shadowed footnote inside blockquote.',
+  ].join('\n');
+  const extracted = extractChangelogSection(changelog, '1.2.3');
+  assert.ok(extracted);
+  assert.ok(
+    extracted.indexOf('[^note]: Original winning footnote text.') !== -1 &&
+      extracted.indexOf('[^note]: Original winning footnote text.') <
+        extracted.indexOf('> [^note]: Duplicate shadowed footnote inside blockquote.'),
+  );
+
+  // 2. HTML5 numeric character references (`&#128;` -> `€`, `&#00000128;` -> `€`, `&#x99;` -> `™`) map via WHATWG Windows-1252 in raw HTML attrs, while Markdown links keep CommonMark §2.3 (`%C2%80`).
+  const rewritten = rewriteRelativeLinks(
+    [
+      '<img src="docs/price-&#128;.png">',
+      '<img srcset="docs/price-&#00000128;.png 1x, docs/price-&#x99;.png 2x">',
+      '',
+      '[Markdown](docs/price-&#128;.png)',
+    ].join('\n'),
+    {
+      root,
+      repo: 'ferrum-edge/ferrum-nexus',
+      ref: 'abc123',
+      sourceFile: 'CHANGELOG.md',
+    },
+  );
+  assert.ok(
+    rewritten.includes(
+      '<img src="https://github.com/ferrum-edge/ferrum-nexus/raw/abc123/docs/price-%E2%82%AC.png">',
+    ),
+  );
+  assert.ok(
+    rewritten.includes(
+      '<img srcset="https://github.com/ferrum-edge/ferrum-nexus/raw/abc123/docs/price-%E2%82%AC.png 1x, https://github.com/ferrum-edge/ferrum-nexus/raw/abc123/docs/price-%E2%84%A2.png 2x">',
+    ),
+  );
+  assert.ok(
+    rewritten.includes(
+      '[Markdown](https://github.com/ferrum-edge/ferrum-nexus/blob/abc123/docs/price-%C2%80.png)',
+    ),
+  );
+});

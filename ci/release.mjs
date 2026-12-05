@@ -3345,20 +3345,53 @@ function updateDetailsDepth(
   return nextDepth;
 }
 
-function decodeHtmlEntitiesOnly(value) {
-  return value.replace(
-    /&#([0-9]{1,7});|&#[xX]([0-9A-Fa-f]{1,6});|&([A-Za-z][A-Za-z0-9]{1,31});/g,
-    (full, dec, hex, named) => {
-      if (dec !== undefined || hex !== undefined) {
-        const cp = Number.parseInt(dec ?? hex, dec !== undefined ? 10 : 16);
-        if (!Number.isFinite(cp) || cp === 0 || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) {
-          return '\uFFFD';
-        }
-        return String.fromCodePoint(cp);
+// WHATWG HTML Living Standard §13.2.5.80 numeric character reference end state
+// C1 control replacement table (Windows-1252 mappings for 0x80–0x9F).
+const HTML5_NUMERIC_REPLACEMENTS = {
+  0x80: 0x20ac,
+  0x82: 0x201a,
+  0x83: 0x0192,
+  0x84: 0x201e,
+  0x85: 0x2026,
+  0x86: 0x2020,
+  0x87: 0x2021,
+  0x88: 0x02c6,
+  0x89: 0x2030,
+  0x8a: 0x0160,
+  0x8b: 0x2039,
+  0x8c: 0x0152,
+  0x8e: 0x017d,
+  0x91: 0x2018,
+  0x92: 0x2019,
+  0x93: 0x201c,
+  0x94: 0x201d,
+  0x95: 0x2022,
+  0x96: 0x2013,
+  0x97: 0x2014,
+  0x98: 0x02dc,
+  0x99: 0x2122,
+  0x9a: 0x0161,
+  0x9b: 0x203a,
+  0x9c: 0x0153,
+  0x9e: 0x017e,
+  0x9f: 0x0178,
+};
+
+function decodeHtmlEntitiesOnly(value, { html5Numeric = false } = {}) {
+  const pattern = html5Numeric
+    ? /&#([0-9]+);|&#[xX]([0-9A-Fa-f]+);|&([A-Za-z][A-Za-z0-9]{1,31});/g
+    : /&#([0-9]{1,7});|&#[xX]([0-9A-Fa-f]{1,6});|&([A-Za-z][A-Za-z0-9]{1,31});/g;
+  return value.replace(pattern, (full, dec, hex, named) => {
+    if (dec !== undefined || hex !== undefined) {
+      const cp = Number.parseInt(dec ?? hex, dec !== undefined ? 10 : 16);
+      if (!Number.isFinite(cp) || cp === 0 || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) {
+        return '\uFFFD';
       }
-      return HTML5_NAMED_ENTITIES[named] ?? full;
-    },
-  );
+      const mapped = html5Numeric ? (HTML5_NUMERIC_REPLACEMENTS[cp] ?? cp) : cp;
+      return String.fromCodePoint(mapped);
+    }
+    return HTML5_NAMED_ENTITIES[named] ?? full;
+  });
 }
 
 function parseGfmTableCells(row) {
@@ -3569,6 +3602,7 @@ export function extractChangelogSection(markdown, version) {
   const footnoteDefLineIndices = new Set();
   const inPlaceWinningFootnoteLines = new Map();
   const keptWinningContainerFootnoteKeys = new Map();
+  const shadowedContainerFootnoteKeys = new Map();
   {
     const state = createMarkdownState();
     let canStartDef = true;
@@ -3648,6 +3682,8 @@ export function extractChangelogSection(markdown, version) {
               winningLinkKeys: fnWinningLinkKeys,
               shadowedLinkKeys: fnShadowedLinkKeys,
             });
+          } else if (!isTopLevel) {
+            shadowedContainerFootnoteKeys.set(i, fn.key);
           }
           if (isTopLevel) {
             i = fn.endIndex;
@@ -3953,6 +3989,7 @@ export function extractChangelogSection(markdown, version) {
   const keptWinningKeysInSection = new Set();
   const shadowedKeysInSection = new Set();
   const keptFootnoteKeysInSection = new Set();
+  const shadowedFootnoteKeysInSection = new Set();
   const nonDefLines = [];
   for (let idx = 0; idx < captured.length; idx += 1) {
     const entry = captured[idx];
@@ -3965,6 +4002,9 @@ export function extractChangelogSection(markdown, version) {
     }
     if (keptWinningContainerFootnoteKeys.has(entry.index)) {
       keptFootnoteKeysInSection.add(keptWinningContainerFootnoteKeys.get(entry.index));
+    }
+    if (shadowedContainerFootnoteKeys.has(entry.index)) {
+      shadowedFootnoteKeysInSection.add(shadowedContainerFootnoteKeys.get(entry.index));
     }
     const prevEntry = idx > 0 ? captured[idx - 1] : null;
     const lineOut =
@@ -4098,10 +4138,15 @@ export function extractChangelogSection(markdown, version) {
   const trimmedBody = bodyLines.slice(start, end);
   const { hasUnclosedTrailingBlock } = collectReferenceUsage(trimmedBody);
 
+  const prependedFootnotes = [];
   const appendedFootnotes = [];
   for (const [fnKey, fn] of allFootnotes.entries()) {
     if (resolvedFootnotes.has(fnKey) && !keptFootnoteKeysInSection.has(fnKey)) {
-      appendedFootnotes.push(fn.lines.join('\n'));
+      if (shadowedFootnoteKeysInSection.has(fnKey) || hasUnclosedTrailingBlock) {
+        prependedFootnotes.push(fn.lines.join('\n'));
+      } else {
+        appendedFootnotes.push(fn.lines.join('\n'));
+      }
     }
   }
 
@@ -4119,13 +4164,9 @@ export function extractChangelogSection(markdown, version) {
 
   const parts = [];
   if (prependedDefs.length > 0) parts.push(prependedDefs.join('\n'));
-  if (hasUnclosedTrailingBlock && appendedFootnotes.length > 0) {
-    parts.push(appendedFootnotes.join('\n\n'));
-  }
+  if (prependedFootnotes.length > 0) parts.push(prependedFootnotes.join('\n\n'));
   parts.push(trimmedBody.join('\n'));
-  if (!hasUnclosedTrailingBlock && appendedFootnotes.length > 0) {
-    parts.push(appendedFootnotes.join('\n\n'));
-  }
+  if (appendedFootnotes.length > 0) parts.push(appendedFootnotes.join('\n\n'));
   if (appendedDefs.length > 0) parts.push(appendedDefs.join('\n'));
   return parts.join('\n\n');
 }
@@ -4447,7 +4488,10 @@ function rewriteRelativeTarget(
   const trimmed = effectiveRaw.trim();
   const isAngleBracketed = !forHtml && trimmed.startsWith('<') && trimmed.endsWith('>');
   const unwrapped = forHtml
-    ? (alreadyDecoded ? trimmed : decodeHtmlEntitiesOnly(trimmed)).replace(/[\t\r\n]/g, '')
+    ? (alreadyDecoded ? trimmed : decodeHtmlEntitiesOnly(trimmed, { html5Numeric: true })).replace(
+        /[\t\r\n]/g,
+        '',
+      )
     : decodeCommonMarkDestination(isAngleBracketed ? trimmed.slice(1, -1) : trimmed);
   if (!unwrapped || unwrapped.startsWith('//') || /^[A-Za-z][A-Za-z0-9+.-]*:/.test(unwrapped)) {
     return rawTarget;
@@ -4625,7 +4669,7 @@ function escapeHtmlAttrValue(value, quote) {
 }
 
 function rewriteHtmlSrcsetValue(rawValue, quote, ctx) {
-  const decoded = decodeHtmlEntitiesOnly(rawValue);
+  const decoded = decodeHtmlEntitiesOnly(rawValue, { html5Numeric: true });
   let changed = false;
   let i = 0;
   let out = '';
