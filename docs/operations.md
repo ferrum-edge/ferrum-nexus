@@ -3908,20 +3908,25 @@ If an exclusive apply already deleted Nexus rows:
 4. **Rebuild surviving proxies that no longer match the portal.** For each
    API in the Nexus namespace that still has a proxy, read the proxy and each
    config id the inventory records for it (`GET /proxies/<id>` and
-   `GET /plugins/config/<id>` with the namespace header). Each recorded
-   config must exist, be listed in the proxy's `plugins`, and carry the
-   enablement, `config` and `trigger` the portal saved for it (a palette
-   plugin the provider paused is saved, and stays, `enabled: false`). If a
-   read fails or you cannot tell, keep the API blocked and settle that first.
-   For an API that does not match, record every config on its proxy that the
-   inventory does not list (an operator's own) and every `proxy_group`
-   config in the namespace that no other proxy references, since the
-   deletion below removes those too. Then find the spec that owns the proxy
+   `GET /plugins/config/<id>` with the namespace header). The API no longer
+   matches when Edge answers `404` for a recorded config, the proxy's
+   `plugins` does not list it, or its `enabled` differs from the portal's (a
+   palette plugin the provider paused is saved, and stays, `enabled: false`).
+   For its `config` and `trigger`, compare the Edge form Nexus derives from
+   the saved settings, not the stored fields themselves: a rate limit saved
+   as `limit` and `window_seconds`, for example, is held as `limits[]`. If a
+   read fails, or a difference has no explanation, keep the API blocked and
+   settle that first rather than deleting. For an API that does not match,
+   record every entry of its proxy's `plugins` that the inventory does not
+   list (an operator's own config, or its membership of a `proxy_group`
+   config) and every `proxy_group` config in the namespace that no other
+   proxy references, since the deletion below removes those too. Then find the spec that owns the proxy
    with `GET /api-specs?proxy_id=<ferrum_proxy_id>` and
    `DELETE /api-specs/<spec id>` (a `docs_only` proxy: `DELETE /proxies/<id>`).
    If Edge refuses the deletion, keep the API blocked and resolve that first.
-   The repair in step 5 flags the API for a rebuild; after the rebuild,
-   re-add the recorded operator configs.
+   The repair in step 5 flags the API for a rebuild, which gives the proxy a
+   new id; after the rebuild, re-add the recorded operator configs and
+   memberships to the new proxy.
 5. **Repair.** A `super_admin` acts first:
    `POST /api/admin/gateway/reconcile`, then `POST /api/admin/gateway/repair`
    with `{ "all": true, "reason": "…" }` ([The repair](#the-repair)). The
@@ -3929,8 +3934,8 @@ If an exclusive apply already deleted Nexus rows:
    gone (`gateway_state: repair_required`, which also clears its proxy id, so
    a later repair no longer lists it). Restore every flagged API, not only
    those in this response's `apis[]`:
-   `SELECT id, slug FROM apis WHERE gateway_state = 'repair_required'` lists
-   them, earlier interrupted runs included. Its provider sees **Gateway
+   `SELECT id, slug FROM apis WHERE namespace = '<namespace>' AND gateway_state = 'repair_required'`
+   lists them, earlier interrupted runs included. Its provider sees **Gateway
    deployment missing** and can choose **Restore gateway deployment**, or an
    admin runs `restore-gateway`. **The repair revokes every credential the
    deleted consumers held** (`credentials_requiring_reissue` in its
@@ -3956,19 +3961,27 @@ If an exclusive apply already deleted Nexus rows:
    credential**, or the namespace-global `prometheus_metrics` config, which
    Nexus recreates at its next start if it is missing.
 7. **Restore the operator's own policy, then test each API through Edge.**
-   The apply may also have deleted policy outside Nexus's inventory, such as
-   a namespace-global or `proxy_group` IP restriction, which applies without
-   appearing in a proxy's `plugins`. Compare the namespace's plugin configs
-   with a pre-incident snapshot or the operator's intended configuration and
-   recreate what is missing. A complete scan proves only that the recorded
-   proxies and consumers exist, so before reopening an API send requests that
-   reach the backend (not a CORS preflight, which the gateway answers
-   itself): one without credentials must be refused; one with a known valid
-   credential (one that survived, was restored, or was reissued) must
-   succeed; for an API that requires an approved access request, a valid
-   credential of an identity without a grant must be refused; and every
-   restored deny control, such as an IP restriction, must still deny. Reopen
-   the API, and the portal, once these hold.
+   The apply may also have deleted policy outside Nexus's inventory: a
+   namespace-global config (which applies to every proxy) or a `proxy_group`
+   config, such as an IP restriction, and a rebuilt proxy has lost its
+   `proxy_group` memberships (a `proxy_group` config applies only to proxies
+   that list it in `plugins`). Compare the namespace's plugin configs and each
+   proxy's operator entries with a pre-incident snapshot or the operator's
+   intended configuration, and recreate what is missing. Then read each
+   API's effective policy with
+   `GET /plugins/config?applies_to_proxy=<proxy id>` and check it against
+   that intended configuration. A complete scan proves only that the
+   recorded proxies and consumers exist, so before reopening an API probe it
+   through Edge with a known-good operation that reaches the backend (not a
+   CORS preflight, which the gateway answers itself), and confirm from the
+   backend (its log, or a marker in its response) which probes reached it: a
+   request with a known valid credential (one that survived, was restored, or
+   was reissued) must reach it and succeed; a request without credentials,
+   and for an API that requires an approved access request a valid
+   credential of an identity without a grant, must be refused by Edge
+   without reaching it; and so must a request each restored deny control,
+   such as an IP restriction, should stop. Reopen the API, and the portal,
+   once these hold.
 
 ### Keeping this from being a surprise
 
