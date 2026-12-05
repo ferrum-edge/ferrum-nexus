@@ -328,8 +328,9 @@ still degrades the portal.
 **`FERRUM_NAMESPACE` on the portal must equal the active namespace of the
 gateway process that serves your traffic.** The Admin API accepts writes in any
 namespace, but one gateway data plane serves only its own `FERRUM_NAMESPACE`
-(default `ferrum`). A mismatch publishes successfully and shows an `invoke_url`
-that answers `404`.
+(default `ferrum`). A route written into any other namespace is accepted by the
+Admin API but never routed: its URL answers `404`. Nexus refuses to publish
+once it detects that mismatch (below).
 
 Nexus detects this from the `namespace` block of the gateway's authenticated
 `GET /health` (read at startup and on every health probe) and from the
@@ -347,7 +348,8 @@ route. While the namespace is unrouted:
 
 To see the gateway's side (on Ferrum Edge v0.9.17 and later, with an admin JWT that
 carries no `ns` claim; the portal's own token sees `active: null` whenever its
-claim does not cover the active namespace):
+claim does not cover the active namespace, unless the gateway also grants it
+detailed health, for example through an allowlisted source address):
 
 ```bash
 curl -s "$FERRUM_ADMIN_URL/health" -H "Authorization: Bearer $ADMIN_JWT" | jq .namespace

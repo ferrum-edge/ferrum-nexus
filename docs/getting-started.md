@@ -219,9 +219,9 @@ If `edge` is not `ok`, the overall `status` is `degraded`:
   is healthy but does not route the namespace this portal publishes into. An
   anonymous request sees only that verdict; an admin session also sees the
   portal's configured namespace
-  ([step 4](#if-edgestatus-reported-degraded-read-the-namespace-detail)). The
-  gateway does not tell the portal its own namespace, so read that from the
-  gateway's configuration (step 4 shows how).
+  ([step 4](#if-edgestatus-reported-degraded-read-the-namespace-detail)). With
+  this walkthrough's gateway, the gateway does not tell the portal its own
+  namespace, so read that from the gateway's configuration (step 4 shows how).
 
 While the namespaces disagree, publishing is refused with
 `409 EDGE_NAMESPACE_UNSERVED`. To fix it, set the portal's `FERRUM_NAMESPACE`
@@ -312,21 +312,37 @@ curl -s http://127.0.0.1:8787/api/health -b admin.txt | jq '.edge | {status, rea
 ```
 
 `configured` is the portal's `FERRUM_NAMESPACE`. `active` is `null` because
-the portal's admin token is scoped to the portal's own namespace, and the
-gateway does not name a namespace outside that scope to it. Read the gateway's
-namespace from the container you started in step 2:
+the portal's admin token is scoped to the portal's own namespace, and a gateway
+set up as in this walkthrough does not name a namespace outside that scope to
+it. (A gateway that also grants the portal's requests its detailed health, for
+example by allowlisting the portal's address, reports `active` by name.)
+
+Read the gateway's namespace from its container. For the container you started
+with `docker run` in step 2:
 
 ```bash
 docker inspect ferrum-edge --format '{{range .Config.Env}}{{println .}}{{end}}' | grep '^FERRUM_NAMESPACE='
 ```
 
+For the Compose stack, run this from the directory that holds its
+`docker-compose.yml`, so that `docker compose ps` finds that project's gateway:
+
+```bash
+docker inspect "$(docker compose ps -q ferrum-edge)" --format '{{range .Config.Env}}{{println .}}{{end}}' | grep '^FERRUM_NAMESPACE='
+```
+
+Either prints the variable when it is set:
+
 ```
 FERRUM_NAMESPACE=nexus
 ```
 
-No `FERRUM_NAMESPACE` line means the gateway uses its default, `ferrum`. An
-operator holding a fleet admin token (one without an `ns` claim) can also read
-it from the gateway's own `GET /health`; see
+If `docker inspect` succeeds but prints no `FERRUM_NAMESPACE` line, the gateway
+uses its default, `ferrum`. If `docker inspect` fails instead (for example
+`No such object`), it did not find the gateway: check the container name with
+`docker ps`, or the directory you ran `docker compose` from, before reading
+anything into the result. An operator holding a fleet admin token (one without
+an `ns` claim) can also read it from the gateway's own `GET /health`; see
 [namespace routability](operations.md#namespace-routability). Make the two
 match as described in [step 3](#3-set-up-ferrum-nexus).
 
