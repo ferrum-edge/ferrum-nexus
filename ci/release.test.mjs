@@ -190,10 +190,10 @@ test('verifyReleaseTag ignores custom npm_config_prefix and npm_config_workspace
   writeFileSync(join(root, '.npmrc'), 'workspace=shared\n');
   assert.match(verifyReleaseTag({ root, tag: 'v1.2.3' }).errors[0], /Project \.npmrc/);
 
-  // Literal workspace excluded by a later glob negation (`!ob*`) is allowed to be absent.
+  // Literal workspace excluded by a later glob negation (`!ob*` or `!obs[o]lete`) is allowed to be absent.
   const excludedLitRoot = makeFixture(t, {
     version: '1.2.3',
-    workspaces: ['shared', 'obsolete', '!ob*'],
+    workspaces: ['shared', 'obsolete', '!obs[o]lete'],
     workspaceDirs: ['shared'],
   });
   assert.equal(verifyReleaseTag({ root: excludedLitRoot, tag: 'v1.2.3' }).ok, true);
@@ -323,7 +323,7 @@ test('extractChangelogSection preserves inline-code labels, paragraph continuati
     '',
     '   ## [1.2.3] - 2026-12-05',
     '',
-    'Summary for `v1.2.3` mentioning `<!--` in inline code, with [guide][Guide   Link], [Docs][], [release `guide`], [Tight][tight], [Multi][multi], and `[1.2.3]`.',
+    'Summary for `v1.2.3` mentioning `<!--` in inline code, with [guide][Guide   Link], [Docs][], [release `guide`], [Esc][release\\]guide], [Tight][tight], [Multi][multi], and `[1.2.3]`.',
     '[example]: docs/a.md',
     '',
     '[Important]: use the migration command first.',
@@ -341,6 +341,10 @@ test('extractChangelogSection preserves inline-code labels, paragraph continuati
     '',
     '- Automated releases.',
     '',
+    '  ## Setup inside list item must not truncate section',
+    '',
+    '- Follow-up change after nested list heading.',
+    '',
     '    <!-- comment opener inside 4-space indented code block must not hide next heading',
     '',
     '## [1.2.2] <!-- old entry',
@@ -355,6 +359,7 @@ test('extractChangelogSection preserves inline-code labels, paragraph continuati
     '[guide link]: https://example.com/guide "The \\"guide\\""',
     '[docs]: https://example.com/docs',
     '[release `guide`]: https://example.com/release-guide',
+    '[release\\]guide]: docs/getting-started.md',
     '[tight]:https://example.com/tight',
     '[multi]:',
     '  https://example.com/multi',
@@ -371,12 +376,15 @@ test('extractChangelogSection preserves inline-code labels, paragraph continuati
   assert.match(extracted, /fake heading inside code block/);
   assert.match(extracted, /# Fake H1 inside code block/);
   assert.match(extracted, /- Automated releases\./);
+  assert.match(extracted, /## Setup inside list item must not truncate section/);
+  assert.match(extracted, /- Follow-up change after nested list heading\./);
   assert.doesNotMatch(extracted, /1\.2\.2/);
   assert.doesNotMatch(extracted, /# Appendix/);
   assert.doesNotMatch(extracted, /Should not appear/);
   assert.match(extracted, /\[guide link\]: https:\/\/example\.com\/guide "The \\"guide\\""/);
   assert.match(extracted, /\[docs\]: https:\/\/example\.com\/docs/);
   assert.match(extracted, /\[release `guide`\]: https:\/\/example\.com\/release-guide/);
+  assert.match(extracted, /\[release\\\]guide\]: docs\/getting-started\.md/);
   assert.match(extracted, /\[tight\]:https:\/\/example\.com\/tight/);
   assert.match(extracted, /\[multi\]:\n  https:\/\/example\.com\/multi/);
   assert.doesNotMatch(extracted, /\[unreleased\]:/);
@@ -500,7 +508,7 @@ test('rewriteRelativeLinks skips indented code and escaped brackets, handles tit
     '[Encoded](docs/Getting%20Started.md), [Emoji](docs/🚀.md), [Escaped](docs/Guide\\(v2\\).md),',
     '[Plan](docs/Plan\\(draft.md), [Titled](docs/operations.md "Ops (beta"),',
     '[![badge](docs/badge.png)](README.md), [Frag](docs/operations.md#sec\\(1\\)),',
-    '\\[literal](README.md), [External](https://example.com/a), [Anchor](#top), and `[inline](SECURITY.md)`.',
+    '\\[literal](README.md), [External](https://example.com/a), [Anchor](#top), `foo ``` [example](README.md)`, and `[inline](SECURITY.md)`.',
     '',
     '    <!-- comment in indented code must not suppress later link rewriting',
     '    [indented-code](README.md)',
@@ -514,6 +522,7 @@ test('rewriteRelativeLinks skips indented code and escaped brackets, handles tit
     '```',
     '',
     '[ops]: docs/operations.md#mysql',
+    '[release\\]guide]: docs/operations.md',
     '[multi]:',
     '  SECURITY.md',
   ].join('\n');
@@ -577,11 +586,16 @@ test('rewriteRelativeLinks skips indented code and escaped brackets, handles tit
   );
   assert.match(rewritten, /\[External\]\(https:\/\/example\.com\/a\)/);
   assert.match(rewritten, /\[Anchor\]\(#top\)/);
+  assert.match(rewritten, /`foo ``` \[example\]\(README\.md\)`/);
   assert.match(rewritten, /`\[inline\]\(SECURITY\.md\)`/);
   assert.match(rewritten, /\[fenced\]\(docs\/operations\.md\)/);
   assert.match(
     rewritten,
     /\[ops\]: https:\/\/github\.com\/ferrum-edge\/ferrum-nexus\/blob\/abc123\/docs\/operations\.md#mysql/,
+  );
+  assert.match(
+    rewritten,
+    /\[release\\\]guide\]: https:\/\/github\.com\/ferrum-edge\/ferrum-nexus\/blob\/abc123\/docs\/operations\.md/,
   );
   assert.match(
     rewritten,

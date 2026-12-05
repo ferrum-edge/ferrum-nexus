@@ -212,6 +212,9 @@ jobs:
   publish:
     name: Publish GitHub Release
     needs: [verify, quickstart]
+    concurrency:
+      group: release-publish
+      cancel-in-progress: false
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:

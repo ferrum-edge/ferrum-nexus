@@ -288,6 +288,16 @@ function globMatchesPath(targetPath, globPattern) {
       i += 1;
       continue;
     }
+    if (ch === '[') {
+      const end = globPattern.indexOf(']', i + 1);
+      if (end !== -1) {
+        let body = globPattern.slice(i + 1, end);
+        if (body.startsWith('!')) body = `^${body.slice(1)}`;
+        regexStr += `[${body}]`;
+        i = end + 1;
+        continue;
+      }
+    }
     if (ch === '{') {
       const end = globPattern.indexOf('}', i + 1);
       if (end !== -1) {
@@ -544,6 +554,25 @@ function updateFenceState(line, state) {
 }
 
 /**
+ * Per CommonMark §6.1, a code span opened by `tickCount` backticks is closed
+ * only by a run of EXACTLY `tickCount` backticks (not a prefix of a longer run).
+ */
+function findClosingCodeSpan(text, startIdx, tickCount) {
+  let i = startIdx;
+  while (i < text.length) {
+    if (text[i] === '`') {
+      let run = 1;
+      while (i + run < text.length && text[i + run] === '`') run += 1;
+      if (run === tickCount) return i;
+      i += run;
+      continue;
+    }
+    i += 1;
+  }
+  return -1;
+}
+
+/**
  * Scan a prose line for HTML comments (`<!-- ... -->`) while skipping inline
  * code spans (`` `...` ``), updating `state.inComment`.
  */
@@ -566,14 +595,13 @@ function scanLineHtmlComments(line, state) {
     if (line[i] === '`') {
       let ticks = 1;
       while (i + ticks < line.length && line[i + ticks] === '`') ticks += 1;
-      const closer = '`'.repeat(ticks);
-      const closeIdx = line.indexOf(closer, i + ticks);
+      const closeIdx = findClosingCodeSpan(line, i + ticks, ticks);
       if (closeIdx !== -1) {
         visible += line.slice(i, closeIdx + ticks);
         i = closeIdx + ticks;
         continue;
       }
-      visible += closer;
+      visible += '`'.repeat(ticks);
       i += ticks;
       continue;
     }
@@ -664,14 +692,17 @@ const LINK_DEST_AND_OPT_TITLE = new RegExp(
 const STANDALONE_LINK_DEST = /^(?:<[^>\r\n]+>|[^\s<>]+)$/;
 const STANDALONE_LINK_TITLE = new RegExp(`^ {0,3}${LINK_TITLE_PATTERN}[ \\t]*$`);
 
+const REF_DEF_HEADER = /^ {0,3}\[((?:\\.|[^\\\]])+)\]:[ \t]*(.*)$/;
+
 /**
  * Parse a CommonMark §4.7 link reference definition starting at `lines[index]`.
  * Respects CommonMark's rule that link reference definitions cannot interrupt a
- * paragraph (`canStartDef`), and supports escaped quotes inside link titles.
+ * paragraph (`canStartDef`), supports escaped brackets in labels and escaped
+ * quotes inside link titles.
  */
 function parseReferenceDefinition(lines, index, canStartDef) {
   if (!canStartDef) return null;
-  const first = /^ {0,3}\[([^\]]+)\]:[ \t]*(.*)$/.exec(lines[index]);
+  const first = REF_DEF_HEADER.exec(lines[index]);
   if (!first) return null;
   const label = first[1];
   const rest = first[2].trim();
@@ -738,8 +769,7 @@ function findMatchingBracket(text, startIdx, { allowNested = false } = {}) {
     if (ch === '`') {
       let ticks = 1;
       while (i + ticks < text.length && text[i + ticks] === '`') ticks += 1;
-      const closer = '`'.repeat(ticks);
-      const closeIdx = text.indexOf(closer, i + ticks);
+      const closeIdx = findClosingCodeSpan(text, i + ticks, ticks);
       if (closeIdx !== -1) {
         i = closeIdx + ticks;
         continue;
@@ -775,8 +805,7 @@ function collectReferencedLabelsInChunk(text, referenced) {
     if (ch === '`') {
       let ticks = 1;
       while (i + ticks < text.length && text[i + ticks] === '`') ticks += 1;
-      const closer = '`'.repeat(ticks);
-      const closeIdx = text.indexOf(closer, i + ticks);
+      const closeIdx = findClosingCodeSpan(text, i + ticks, ticks);
       i = closeIdx !== -1 ? closeIdx + ticks : i + ticks;
       continue;
     }
@@ -882,6 +911,7 @@ export function extractChangelogSection(markdown, version) {
   const captured = [];
   {
     const state = createMarkdownState();
+    let listIndent = 0;
     for (let i = 0; i < lines.length; i += 1) {
       const line = lines[i];
       const info = classifyMarkdownLine(line, state);
@@ -890,19 +920,30 @@ export function extractChangelogSection(markdown, version) {
         continue;
       }
 
-      const headingMatch = /^ {0,3}(#{1,2})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$/.exec(
-        info.visibleText,
-      );
-      if (headingMatch) {
-        const level = headingMatch[1].length;
-        if (capturing) break;
-        if (level === 2) {
-          const heading = (headingMatch[2] ?? '').trim();
-          const match = /^(?:\[v?([^\s\]]+)\]|v?([^\s(]+))(?:\s|$|\()/.exec(heading);
-          const headingVersion = match ? (match[1] ?? match[2]) : null;
-          if (headingVersion === version) {
-            capturing = true;
-            continue;
+      if (info.visibleText.trim() !== '') {
+        const leadingSpaces = /^ */.exec(info.visibleText)[0].length;
+        if (listIndent > 0 && leadingSpaces < listIndent) {
+          listIndent = 0;
+        }
+        const listMarker = /^( {0,3})(?:[-+*]|\d{1,9}[.)])[ \t]+/.exec(info.visibleText);
+        if (listMarker) {
+          listIndent = listMarker[0].length;
+        } else if (listIndent === 0) {
+          const headingMatch = /^ {0,3}(#{1,2})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$/.exec(
+            info.visibleText,
+          );
+          if (headingMatch) {
+            const level = headingMatch[1].length;
+            if (capturing) break;
+            if (level === 2) {
+              const heading = (headingMatch[2] ?? '').trim();
+              const match = /^(?:\[v?([^\s\]]+)\]|v?([^\s(]+))(?:\s|$|\()/.exec(heading);
+              const headingVersion = match ? (match[1] ?? match[2]) : null;
+              if (headingVersion === version) {
+                capturing = true;
+                continue;
+              }
+            }
           }
         }
       }
@@ -1158,14 +1199,13 @@ function rewriteInlineLinksInText(text, ctx) {
     if (text[i] === '`') {
       let ticks = 1;
       while (i + ticks < text.length && text[i + ticks] === '`') ticks += 1;
-      const closer = '`'.repeat(ticks);
-      const closeIdx = text.indexOf(closer, i + ticks);
+      const closeIdx = findClosingCodeSpan(text, i + ticks, ticks);
       if (closeIdx !== -1) {
         out += text.slice(i, closeIdx + ticks);
         i = closeIdx + ticks;
         continue;
       }
-      out += closer;
+      out += '`'.repeat(ticks);
       i += ticks;
       continue;
     }
@@ -1243,7 +1283,7 @@ export function rewriteRelativeLinks(
     const def = parseReferenceDefinition(lines, i, canStartDef);
     if (def) {
       flushProse();
-      const firstMatch = /^( {0,3}\[[^\]]+\]:[ \t]*)(.*)$/.exec(lines[i]);
+      const firstMatch = /^( {0,3}\[(?:\\.|[^\\\]])+\]:[ \t]*)(.*)$/.exec(lines[i]);
       if (firstMatch[2].trim() !== '') {
         const targetMatch = /^(<[^>\r\n]+>|[^\s<>]+)(.*)$/.exec(firstMatch[2]);
         out.push(`${firstMatch[1]}${rewriteRelativeTarget(targetMatch[1], ctx)}${targetMatch[2]}`);
