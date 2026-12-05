@@ -1214,6 +1214,7 @@ function createMarkdownState() {
     listStack: [],
     blockquoteDepth: 0,
     nestedBqDepth: 0,
+    nestedBqListStack: [],
   };
 }
 
@@ -1472,9 +1473,12 @@ function classifyMarkdownLine(lines, index, state) {
       nestedBqPreIndent = listBase;
       bqDepth = innerBq.depth;
       rest = innerBq.rest;
-      if (bqDepth > prevNestedBqDepth) {
-        enteredBlockquote = true;
-        state.canStartBlock = true;
+      if (bqDepth !== prevNestedBqDepth) {
+        state.nestedBqListStack.length = 0;
+        if (bqDepth > prevNestedBqDepth) {
+          enteredBlockquote = true;
+          state.canStartBlock = true;
+        }
       }
       state.nestedBqDepth = bqDepth;
     }
@@ -1482,6 +1486,7 @@ function classifyMarkdownLine(lines, index, state) {
 
   if (!nestedBqInsideList) {
     state.nestedBqDepth = 0;
+    state.nestedBqListStack.length = 0;
     const strippedTop = stripBlockquoteMarkers(line);
     bqDepth = strippedTop.depth;
     rest = strippedTop.rest;
@@ -1517,22 +1522,17 @@ function classifyMarkdownLine(lines, index, state) {
   }
 
   const leadingIndent = measureLeadingIndent(rest);
+  const activeListStack = nestedBqInsideList ? state.nestedBqListStack : state.listStack;
   let poppedListItem = false;
-  if (!nestedBqInsideList) {
-    while (
-      state.listStack.length > 0 &&
-      leadingIndent < state.listStack[state.listStack.length - 1]
-    ) {
-      state.listStack.pop();
-      poppedListItem = true;
-    }
+  while (
+    activeListStack.length > 0 &&
+    leadingIndent < activeListStack[activeListStack.length - 1]
+  ) {
+    activeListStack.pop();
+    poppedListItem = true;
   }
 
-  const baseIndent = nestedBqInsideList
-    ? 0
-    : state.listStack.length > 0
-      ? state.listStack[state.listStack.length - 1]
-      : 0;
+  const baseIndent = activeListStack.length > 0 ? activeListStack[activeListStack.length - 1] : 0;
   const relIndent = leadingIndent - baseIndent;
 
   if ((state.canStartBlock || state.inIndentedCode) && relIndent >= 4) {
@@ -1557,7 +1557,7 @@ function classifyMarkdownLine(lines, index, state) {
   let content = stripLeadingColumns(rest, baseIndent);
   let matchedListMarker = false;
 
-  if (!nestedBqInsideList && relIndent <= 3) {
+  if (relIndent <= 3) {
     let probe = content.replace(/^[ \t]+/, '');
     while (true) {
       const listMatch = matchListItemMarker(probe, currentIndent);
@@ -1575,7 +1575,7 @@ function classifyMarkdownLine(lines, index, state) {
       }
       matchedListMarker = true;
       state.comment.codeSpanTicks = 0;
-      state.listStack.push(listMatch.contentIndent);
+      activeListStack.push(listMatch.contentIndent);
       content = listMatch.remainingRest;
       const nextExtra = measureLeadingIndent(content);
       currentIndent = listMatch.contentIndent + nextExtra;
@@ -1583,9 +1583,14 @@ function classifyMarkdownLine(lines, index, state) {
       probe = content.replace(/^[ \t]+/, '');
     }
 
-    // Peel a blockquote opening on the same line as a list marker (e.g. `- > ```md`)
-    // so fences, HTML blocks, and comments nested inside quoted list items are tracked.
-    if (matchedListMarker && state.blockquoteDepth === 0 && content.trim() !== '') {
+    // Peel a blockquote opening on the same line as a list marker (e.g. `- > ```md`
+    // or `- > - [ref]: url`) so nested fences, refs, and lists are tracked.
+    if (
+      !nestedBqInsideList &&
+      matchedListMarker &&
+      state.blockquoteDepth === 0 &&
+      content.trim() !== ''
+    ) {
       const innerBq = stripBlockquoteMarkers(content);
       if (innerBq.depth > 0) {
         nestedBqInsideList = true;
@@ -1594,6 +1599,22 @@ function classifyMarkdownLine(lines, index, state) {
         content = innerBq.rest;
         enteredBlockquote = true;
         state.nestedBqDepth = bqDepth;
+        state.nestedBqListStack.length = 0;
+
+        let innerIndent = measureLeadingIndent(content);
+        if (innerIndent <= 3 && content.trim() !== '') {
+          let innerProbe = content.replace(/^[ \t]+/, '');
+          while (true) {
+            const innerListMatch = matchListItemMarker(innerProbe, innerIndent);
+            if (!innerListMatch) break;
+            state.nestedBqListStack.push(innerListMatch.contentIndent);
+            content = innerListMatch.remainingRest;
+            const innerExtra = measureLeadingIndent(content);
+            innerIndent = innerListMatch.contentIndent + innerExtra;
+            if (innerExtra >= 4 || content.trim() === '') break;
+            innerProbe = content.replace(/^[ \t]+/, '');
+          }
+        }
       }
     }
   }
@@ -1609,7 +1630,9 @@ function classifyMarkdownLine(lines, index, state) {
   }
 
   const containerIndent = nestedBqInsideList
-    ? 0
+    ? state.nestedBqListStack.length > 0
+      ? state.nestedBqListStack[state.nestedBqListStack.length - 1]
+      : 0
     : state.listStack.length > 0
       ? state.listStack[state.listStack.length - 1]
       : 0;
@@ -1731,6 +1754,7 @@ function classifyMarkdownLine(lines, index, state) {
     matchedListMarker,
     enteredBlockquote,
     nestedBqPreIndent: nestedBqInsideList ? nestedBqPreIndent : 0,
+    nestedBqInnerIndent: nestedBqInsideList ? baseIndent : 0,
     isFootnoteDefStart,
     isBlockBoundary: blockBoundary,
     listContentIndent: containerIndent,
@@ -1748,8 +1772,10 @@ function splitRefDefContinuation(line, blockquoteDepth, continuationIndent, nest
     if (measureLeadingIndent(line) < nestedBqPreIndent) return null;
     const preSplit = splitContainerPrefix(line, 0, nestedBqPreIndent);
     if (!preSplit) return null;
-    if (isParagraphInterruptingLine(preSplit.content, blockquoteDepth, 0)) return null;
-    const bqSplit = splitContainerPrefix(preSplit.content, blockquoteDepth, 0, {
+    if (isParagraphInterruptingLine(preSplit.content, blockquoteDepth, continuationIndent)) {
+      return null;
+    }
+    const bqSplit = splitContainerPrefix(preSplit.content, blockquoteDepth, continuationIndent, {
       requireExactBq: true,
     });
     if (!bqSplit || bqSplit.content.trim() === '') return null;
@@ -1833,6 +1859,7 @@ function parseReferenceDefinition(
     matchedListMarker = false,
     enteredBlockquote = false,
     nestedBqPreIndent = 0,
+    nestedBqInnerIndent = 0,
     listContentIndent = 0,
     lineContent = null,
     lineContentPrefix = null,
@@ -1843,17 +1870,19 @@ function parseReferenceDefinition(
   if (matchedListMarker && lineContent !== null && lineContentPrefix !== null) {
     // A new list item always begins a fresh block inside the item.
     firstSplit = { prefix: lineContentPrefix, content: lineContent };
-    continuationIndent = nestedBqPreIndent > 0 ? 0 : listContentIndent;
+    continuationIndent = listContentIndent;
   } else {
     if (!canStartDef && !enteredBlockquote) return null;
     if (nestedBqPreIndent > 0 && blockquoteDepth > 0) {
       const preSplit = splitContainerPrefix(lines[index], 0, nestedBqPreIndent);
-      const bqSplit = preSplit ? splitContainerPrefix(preSplit.content, blockquoteDepth, 0) : null;
+      const bqSplit = preSplit
+        ? splitContainerPrefix(preSplit.content, blockquoteDepth, nestedBqInnerIndent)
+        : null;
       firstSplit =
         preSplit && bqSplit
           ? { prefix: preSplit.prefix + bqSplit.prefix, content: bqSplit.content }
           : null;
-      continuationIndent = 0;
+      continuationIndent = nestedBqInnerIndent;
     } else {
       firstSplit = splitContainerPrefix(lines[index], blockquoteDepth, containerBaseIndent);
     }
@@ -3273,8 +3302,9 @@ function decodeCommonMarkDestination(value) {
 function encodePathSegmentPreservingPercent(segment) {
   // `/u` processes full Unicode code points (including astral emoji).
   // `(` and `)` are explicitly percent-encoded (encodeURIComponent leaves them
-  // unescaped) so rewritten URLs remain valid CommonMark inline destinations.
-  return segment.replace(/%[0-9A-Fa-f]{2}|[^A-Za-z0-9._~:@!$&'*+,;=-]/gu, (match) => {
+  // unescaped) and `&` is percent-encoded so literal entity-like filenames
+  // (e.g. `R&copy;.md`) are not decoded as HTML character references by Markdown.
+  return segment.replace(/%[0-9A-Fa-f]{2}|[^A-Za-z0-9._~:@!$'*+,;=-]/gu, (match) => {
     if (match.length === 3 && match[0] === '%') return match;
     if (match === '(') return '%28';
     if (match === ')') return '%29';
@@ -3285,12 +3315,16 @@ function encodePathSegmentPreservingPercent(segment) {
 function encodeInlineUnsafeQueryOrHash(value) {
   // Percent-encode `(` / `)` (breaks inline destinations), whitespace, `<` / `>`
   // (breaks angle-bracketed destinations), and `|` (splits GFM table cells when
-  // rewritten from escaped `\|` inside table links).
-  return value.replace(/[()<>|\s]/g, (ch) => {
-    if (ch === '(') return '%28';
-    if (ch === ')') return '%29';
-    return encodeURIComponent(ch);
-  });
+  // rewritten from escaped `\|` inside table links), and escape `&` before
+  // HTML character-reference syntax (`&amp;`, `&copy;`, `&#58;`) so CommonMark
+  // does not double-decode literal query/hash text.
+  return value
+    .replace(/[()<>|\s]/g, (ch) => {
+      if (ch === '(') return '%28';
+      if (ch === ')') return '%29';
+      return encodeURIComponent(ch);
+    })
+    .replace(/&(?=(?:#[0-9]{1,7}|#[xX][0-9A-Fa-f]{1,6}|[A-Za-z][A-Za-z0-9]{1,31});)/g, '\\&');
 }
 
 function rewriteRelativeTarget(

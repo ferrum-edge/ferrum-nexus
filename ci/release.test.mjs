@@ -2017,3 +2017,91 @@ test('resolveReleaseNotes rewrites links after literal <!-- and inside HTML-attr
     /\[STRASSE\]: https:\/\/github\.com\/ferrum-edge\/ferrum-nexus\/blob\/abc123\/docs\/getting-started\.md/,
   );
 });
+
+test('extractChangelogSection and rewriteRelativeLinks handle list refs inside quoted lists and preserve entity-like filenames/queries', () => {
+  const root = mkdtempSync(join(tmpdir(), 'nexus-release-nested-bq-entity-'));
+  mkdirSync(join(root, 'docs'), { recursive: true });
+  writeFileSync(join(root, 'docs', 'operations.md'), '# Operations\n');
+  writeFileSync(join(root, 'docs', 'api.md'), '# API\n');
+  writeFileSync(join(root, 'docs', 'R&copy;.md'), '# Entity file\n');
+  writeFileSync(join(root, 'README.md'), '# README\n');
+
+  // Inside the selected section: list refs inside a blockquote nested in a list must be rewritten.
+  writeFileSync(
+    join(root, 'CHANGELOG.md'),
+    [
+      '## [1.2.3] - 2026-12-05',
+      '',
+      'See [migration guide][guide], [api][other], [EntityFile](docs/R\\&copy;.md), and [Source](README.md?mode=ops\\&amp;preview=on).',
+      '',
+      '- Context',
+      '',
+      '  > - [guide]: docs/operations.md',
+      '  >   [other]: docs/api.md',
+    ].join('\n'),
+  );
+  const insideNotes = resolveReleaseNotes({
+    root,
+    tag: 'v1.2.3',
+    repo: 'ferrum-edge/ferrum-nexus',
+    ref: 'abc123',
+  });
+  assert.equal(insideNotes.source, 'CHANGELOG.md');
+  assert.match(
+    insideNotes.body,
+    / {2}> - \[guide\]: https:\/\/github\.com\/ferrum-edge\/ferrum-nexus\/blob\/abc123\/docs\/operations\.md/,
+  );
+  assert.match(
+    insideNotes.body,
+    /\[other\]: https:\/\/github\.com\/ferrum-edge\/ferrum-nexus\/blob\/abc123\/docs\/api\.md/,
+  );
+  // Direct rewriteRelativeLinks also rewrites both nested list-inside-blockquote defs in place.
+  const directNested = rewriteRelativeLinks(
+    ['- Context', '', '  > - [guide]: docs/operations.md', '  >   [other]: docs/api.md'].join('\n'),
+    { root, repo: 'ferrum-edge/ferrum-nexus', ref: 'abc123', sourceFile: 'CHANGELOG.md' },
+  );
+  assert.match(
+    directNested,
+    / {2}> {3}\[other\]: https:\/\/github\.com\/ferrum-edge\/ferrum-nexus\/blob\/abc123\/docs\/api\.md/,
+  );
+  assert.match(
+    insideNotes.body,
+    /\[EntityFile\]\(https:\/\/github\.com\/ferrum-edge\/ferrum-nexus\/blob\/abc123\/docs\/R%26copy;\.md\)/,
+  );
+  assert.match(
+    insideNotes.body,
+    /\[Source\]\(https:\/\/github\.com\/ferrum-edge\/ferrum-nexus\/blob\/abc123\/README\.md\?mode=ops\\&amp;preview=on\)/,
+  );
+
+  // Outside the selected section: list refs inside a blockquote nested in a list must be exported.
+  writeFileSync(
+    join(root, 'CHANGELOG.md'),
+    [
+      '## [1.2.3] - 2026-12-05',
+      '',
+      'See [migration guide][guide] and [api][other].',
+      '',
+      '## [1.2.2] - 2026-11-01',
+      '',
+      '- Context',
+      '',
+      '  > - [guide]: docs/operations.md',
+      '  >   [other]: docs/api.md',
+    ].join('\n'),
+  );
+  const outsideNotes = resolveReleaseNotes({
+    root,
+    tag: 'v1.2.3',
+    repo: 'ferrum-edge/ferrum-nexus',
+    ref: 'abc123',
+  });
+  assert.equal(outsideNotes.source, 'CHANGELOG.md');
+  assert.match(
+    outsideNotes.body,
+    /\[guide\]: https:\/\/github\.com\/ferrum-edge\/ferrum-nexus\/blob\/abc123\/docs\/operations\.md/,
+  );
+  assert.match(
+    outsideNotes.body,
+    /\[other\]: https:\/\/github\.com\/ferrum-edge\/ferrum-nexus\/blob\/abc123\/docs\/api\.md/,
+  );
+});
