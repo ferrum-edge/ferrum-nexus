@@ -42,9 +42,10 @@ function escapeRegExp(value) {
 }
 
 function normalizeLabel(label) {
-  // CommonMark §4.7 specifies Unicode default case folding (CaseFolding.txt C+F):
-  // folds `Straße`/`ẞ` <-> `SS` while keeping distinct characters like `ı` vs `i` separate.
-  return unicodeCaseFold(label.trim().replace(/\s+/g, ' '));
+  // CommonMark §4.7 strips and collapses ASCII whitespace (`[ \t\r\n]+`) only
+  // (keeping U+00A0 non-breaking spaces distinct from regular spaces) and
+  // applies Unicode default case folding (CaseFolding.txt C+F).
+  return unicodeCaseFold(label.replace(/^[ \t\r\n]+|[ \t\r\n]+$/g, '').replace(/[ \t\r\n]+/g, ' '));
 }
 
 function trimAsciiHorizontal(line) {
@@ -1564,6 +1565,7 @@ function classifyMarkdownLine(lines, index, state) {
   let content = stripLeadingColumns(rest, baseIndent);
   let matchedListMarker = false;
 
+  let extraNestedBqDepth = 0;
   if (relIndent <= 3) {
     let probe = content.replace(/^[ \t]+/, '');
     while (true) {
@@ -1590,23 +1592,22 @@ function classifyMarkdownLine(lines, index, state) {
       probe = content.replace(/^[ \t]+/, '');
     }
 
-    // Peel a blockquote opening on the same line as a list marker (e.g. `- > ```md`
-    // or `- > - [ref]: url`) so nested fences, refs, and lists are tracked.
-    if (
-      !nestedBqInsideList &&
-      matchedListMarker &&
-      state.blockquoteDepth === 0 &&
-      content.trim() !== ''
-    ) {
-      const innerBq = stripBlockquoteMarkers(content);
-      if (innerBq.depth > 0) {
-        nestedBqInsideList = true;
-        nestedBqPreIndent = state.listStack[state.listStack.length - 1];
-        bqDepth = innerBq.depth;
-        content = innerBq.rest;
+    // Peel any blockquote(s) and nested list markers opening on the same line
+    // after a list marker (e.g. `- > ```md`, `- > - [ref]: url`, `> - > [ref]: url`).
+    if (matchedListMarker && content.trim() !== '') {
+      let innerBq = stripBlockquoteMarkers(content);
+      while (innerBq.depth > 0) {
         enteredBlockquote = true;
-        state.nestedBqDepth = bqDepth;
-        state.nestedBqListStack.length = 0;
+        if (!nestedBqInsideList && state.blockquoteDepth === 0) {
+          nestedBqInsideList = true;
+          nestedBqPreIndent = state.listStack[state.listStack.length - 1];
+          bqDepth = innerBq.depth;
+          state.nestedBqDepth = bqDepth;
+          state.nestedBqListStack.length = 0;
+        } else {
+          extraNestedBqDepth += innerBq.depth;
+        }
+        content = innerBq.rest;
 
         let innerIndent = measureLeadingIndent(content);
         if (innerIndent <= 3 && content.trim() !== '') {
@@ -1614,7 +1615,9 @@ function classifyMarkdownLine(lines, index, state) {
           while (true) {
             const innerListMatch = matchListItemMarker(innerProbe, innerIndent);
             if (!innerListMatch) break;
-            state.nestedBqListStack.push(innerListMatch.contentIndent);
+            if (nestedBqInsideList && extraNestedBqDepth === 0) {
+              state.nestedBqListStack.push(innerListMatch.contentIndent);
+            }
             content = innerListMatch.remainingRest;
             const innerExtra = measureLeadingIndent(content);
             innerIndent = innerListMatch.contentIndent + innerExtra;
@@ -1622,6 +1625,7 @@ function classifyMarkdownLine(lines, index, state) {
             innerProbe = content.replace(/^[ \t]+/, '');
           }
         }
+        innerBq = content.trim() !== '' ? stripBlockquoteMarkers(content) : { depth: 0, rest: '' };
       }
     }
   }
@@ -1643,7 +1647,8 @@ function classifyMarkdownLine(lines, index, state) {
     : state.listStack.length > 0
       ? state.listStack[state.listStack.length - 1]
       : 0;
-  const effectiveBqDepth = nestedBqInsideList ? bqDepth : state.blockquoteDepth;
+  const effectiveBqDepth =
+    (nestedBqInsideList ? bqDepth : state.blockquoteDepth) + extraNestedBqDepth;
   const inContainer = effectiveBqDepth > 0 || state.listStack.length > 0;
 
   if (matchedListMarker && content.trim() !== '' && measureLeadingIndent(content) >= 4) {
@@ -2012,7 +2017,7 @@ function parseReferenceDefinition(
       nestedBqPreIndent,
     );
     if (titleSplit) {
-      const nextTitleMatch = /^( {0,3})(["'(])/.exec(titleSplit.content);
+      const nextTitleMatch = /^([ \t]*)(["'(])/.exec(titleSplit.content);
       if (nextTitleMatch) {
         const titleRes = consumeReferenceTitle(
           lines,

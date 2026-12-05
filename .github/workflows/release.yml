@@ -424,6 +424,47 @@ jobs:
           fi
 
           if release_url=$(gh api --method POST "repos/$GITHUB_REPOSITORY/releases" --input - --jq '.html_url' <<< "$payload" 2>"$create_err"); then
+            # If we published with `legacy` and an external publisher concurrently
+            # published a strictly higher SemVer stable release with an older Git
+            # timestamp, GitHub's date-first `legacy` ordering could move Latest
+            # to this lower release. Detect any newly published higher stable
+            # release (not already published in `releases_before`) and restore it.
+            if [ "$make_latest" = legacy ]; then
+              if after_latest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq '.tag_name' 2>/dev/null) \
+                && [ "$after_latest" = "$TAG" ]; then
+                releases_after="$RUNNER_TEMP/releases-after.json"
+                if gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+                  --jq '.[] | select(.draft == false and .prerelease == false) | {id, tag_name}' \
+                  | jq -s '.' > "$releases_after"; then
+                  concurrent_new_tags=$(jq -r --slurpfile before "$releases_before" \
+                    '($before[0] | map(select(.draft == false and .prerelease == false) | .id)) as $old_ids
+                     | .[] | select((.id as $id | $old_ids | index($id)) == null) | .tag_name' \
+                    "$releases_after")
+                  highest_concurrent=""
+                  if [ -n "$concurrent_new_tags" ]; then
+                    highest_concurrent=$(printf '%s\n' "$concurrent_new_tags" | node ci/release.mjs highest-stable)
+                  fi
+                  if [ -n "$highest_concurrent" ] && [ "$highest_concurrent" != "$TAG" ]; then
+                    still_higher=$(node ci/release.mjs is-latest --tag "$highest_concurrent" --current-latest "$TAG")
+                    if [ "$still_higher" = true ]; then
+                      restore_id=$(jq -r --arg tag "$highest_concurrent" \
+                        '[.[] | select(.tag_name == $tag) | .id] | first // empty' "$releases_after")
+                      if [ -n "$restore_id" ]; then
+                        if gh api --method PATCH "repos/$GITHUB_REPOSITORY/releases/$restore_id" \
+                          -f make_latest=true >/dev/null 2>&1; then
+                          echo "::notice::Restored concurrent higher stable release $highest_concurrent as Latest."
+                        else
+                          echo "::warning::Failed to restore concurrent higher stable release $highest_concurrent as Latest; check GitHub Releases."
+                        fi
+                      fi
+                    fi
+                  fi
+                else
+                  echo "::warning::Could not verify post-publish Latest against concurrent releases; check GitHub Releases."
+                fi
+              fi
+            fi
+
             echo "Created GitHub Release: $release_url"
             printf 'Published GitHub Release for `%s` (notes: `%s`): %s\n' \
               "$TAG" "$NOTES_SOURCE" "$release_url" >> "$GITHUB_STEP_SUMMARY"

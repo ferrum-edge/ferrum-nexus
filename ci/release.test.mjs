@@ -2211,3 +2211,55 @@ test('resolveReleaseNotes decodes full HTML5 entities in destinations and folds 
   );
   assert.doesNotMatch(distinctAndBackslash.body, /\[ı\]:/);
 });
+
+test('extractChangelogSection and rewriteRelativeLinks handle deeply nested blockquotes, NBSP ref labels, and 4-space-indented next-line titles', () => {
+  const root = mkdtempSync(join(tmpdir(), 'nexus-release-nbsp-nested-title-'));
+  mkdirSync(join(root, 'docs'), { recursive: true });
+  writeFileSync(join(root, 'docs', 'operations.md'), '# Operations\n');
+  writeFileSync(join(root, 'README.md'), '# README\n');
+
+  writeFileSync(
+    join(root, 'CHANGELOG.md'),
+    [
+      '## [1.2.3] - 2026-12-05',
+      '',
+      'See [Setup][guide], [NBSP][a\u00a0b], [Space][a b], and [Titled][titled].',
+      '',
+      '[titled]: docs/operations.md',
+      '    "Operations guide"',
+      '',
+      '## [1.2.2] - 2026-11-01',
+      '',
+      '> - > [guide]: docs/operations.md',
+      '',
+      '[a\u00a0b]: docs/operations.md',
+      '[a b]: README.md',
+    ].join('\n'),
+  );
+
+  const resolved = resolveReleaseNotes({
+    root,
+    tag: 'v1.2.3',
+    repo: 'ferrum-edge/ferrum-nexus',
+    ref: 'abc123',
+  });
+  assert.equal(resolved.source, 'CHANGELOG.md');
+  assert.match(
+    resolved.body,
+    /\[guide\]: https:\/\/github\.com\/ferrum-edge\/ferrum-nexus\/blob\/abc123\/docs\/operations\.md/,
+  );
+  assert.match(
+    resolved.body,
+    /\[a\u00a0b\]: https:\/\/github\.com\/ferrum-edge\/ferrum-nexus\/blob\/abc123\/docs\/operations\.md/,
+  );
+  assert.match(
+    resolved.body,
+    /\[a b\]: https:\/\/github\.com\/ferrum-edge\/ferrum-nexus\/blob\/abc123\/README\.md/,
+  );
+  assert.match(
+    resolved.body,
+    /\[titled\]: https:\/\/github\.com\/ferrum-edge\/ferrum-nexus\/blob\/abc123\/docs\/operations\.md\n {4}"Operations guide"/,
+  );
+  // Ensure the 4-space-indented title was NOT left behind in the body as an indented code block.
+  assert.equal(resolved.body.split('"Operations guide"').length - 1, 1);
+});
