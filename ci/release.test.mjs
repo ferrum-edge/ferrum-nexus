@@ -4567,6 +4567,71 @@ test('resolveReleaseNotes and CLI bound oversized release notes to GitHub 125,00
       '[guide]:\nhttps://github.com/ferrum-edge/ferrum-nexus/blob/abc123/docs/operations.md',
     ),
   );
+
+  // 11. verifyReleaseTag rejects an in-tree workspace whose package.json symlinks outside the checkout.
+  if (process.platform !== 'win32') {
+    const manTree = mkdtempSync(join(tmpdir(), 'nexus-release-ext-man-'));
+    t.after(() => rmSync(manTree, { recursive: true, force: true }));
+    const manCheckout = join(manTree, 'repo');
+    mkdirSync(join(manCheckout, 'release'), { recursive: true });
+    mkdirSync(join(manCheckout, 'shared'), { recursive: true });
+    writeFileSync(join(manCheckout, 'release', 'compatibility.env'), 'NEXUS_RELEASE_TAG=v1.2.3\n');
+    writeFileSync(
+      join(manCheckout, 'package.json'),
+      JSON.stringify({ name: 'root-pkg', version: '1.2.3', workspaces: ['shared'] }),
+    );
+    writeFileSync(
+      join(manTree, 'external-package.json'),
+      JSON.stringify({ name: 'shared', version: '1.2.3' }),
+    );
+    symlinkSync(
+      join('..', '..', 'external-package.json'),
+      join(manCheckout, 'shared', 'package.json'),
+    );
+    writeFileSync(
+      join(manCheckout, 'package-lock.json'),
+      JSON.stringify({
+        name: 'root-pkg',
+        version: '1.2.3',
+        lockfileVersion: 3,
+        packages: {
+          '': { name: 'root-pkg', version: '1.2.3', workspaces: ['shared'] },
+          shared: { name: 'shared', version: '1.2.3' },
+        },
+      }),
+    );
+    const extMan = verifyReleaseTag({ root: manCheckout, tag: 'v1.2.3' });
+    assert.equal(extMan.ok, false);
+    assert.ok(extMan.errors.some((e) => e.includes('points outside the repository root')));
+  }
+
+  // 12. Quoted footnote closed by a blank quote line leaves a subsequent 4-space-indented
+  // `[local]: docs/operations.md` as literal code and does not promote it into a link definition.
+  writeFileSync(
+    join(root, 'CHANGELOG.md'),
+    [
+      '## [1.2.3]',
+      '',
+      '> [^fn]: Quoted footnote.',
+      '>',
+      '>     [local]: docs/operations.md',
+      '',
+      'See [^fn] and [local].',
+    ].join('\n'),
+  );
+  const quotedCodeFn = resolveReleaseNotes({
+    root,
+    tag: 'v1.2.3',
+    repo: 'ferrum-edge/ferrum-nexus',
+    ref: 'abc123',
+  });
+  assert.equal(quotedCodeFn.source, 'CHANGELOG.md');
+  assert.ok(quotedCodeFn.body.includes('>     [local]: docs/operations.md'));
+  assert.ok(
+    !quotedCodeFn.body.includes(
+      'https://github.com/ferrum-edge/ferrum-nexus/blob/abc123/docs/operations.md',
+    ),
+  );
 });
 
 test('extractChangelogSection preserves lazy continuation lines and their links in container-nested footnotes', (t) => {

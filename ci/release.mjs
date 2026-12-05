@@ -504,9 +504,12 @@ function readWorkspaceVersions(repoRoot, rootManifest) {
           errors.push(`Resolved workspace path "${relLoc || wsPath}" escapes the repository root.`);
           continue;
         }
+        const absWsDir = resolve(repoRoot, wsPath);
         let realLoc;
+        let realManifest;
         try {
-          realLoc = relative(realRoot, realpathSync(resolve(repoRoot, wsPath)))
+          realLoc = relative(realRoot, realpathSync(absWsDir)).split(sep).join('/');
+          realManifest = relative(realRoot, realpathSync(join(absWsDir, 'package.json')))
             .split(sep)
             .join('/');
         } catch (err) {
@@ -516,6 +519,12 @@ function readWorkspaceVersions(repoRoot, rootManifest) {
         if (!realLoc || realLoc === '..' || realLoc.startsWith('../')) {
           errors.push(
             `Resolved workspace "${relLoc}" points outside the repository root (${realLoc || wsPath}).`,
+          );
+          continue;
+        }
+        if (!realManifest || realManifest === '..' || realManifest.startsWith('../')) {
+          errors.push(
+            `Workspace manifest "${relLoc}/package.json" points outside the repository root (${realManifest}).`,
           );
           continue;
         }
@@ -554,7 +563,22 @@ export function verifyReleaseTag({ root = process.cwd(), tag }) {
     return { ok: false, errors: [error.message], parsed: null };
   }
 
+  const realRoot = realpathSync(repoRoot);
+  function checkInTreeFile(absPath, label) {
+    try {
+      const rel = relative(realRoot, realpathSync(absPath)).split(sep).join('/');
+      if (!rel || rel === '..' || rel.startsWith('../')) {
+        errors.push(`${label} points outside the repository root (${rel}).`);
+        return false;
+      }
+      return true;
+    } catch {
+      return true;
+    }
+  }
+
   const rootManifestPath = join(repoRoot, 'package.json');
+  checkInTreeFile(rootManifestPath, 'package.json');
   let rootManifest;
   try {
     rootManifest = JSON.parse(readFileSync(rootManifestPath, 'utf8'));
@@ -611,6 +635,7 @@ export function verifyReleaseTag({ root = process.cwd(), tag }) {
   if (!existsSync(lockfilePath)) {
     errors.push('Missing package-lock.json.');
   } else {
+    checkInTreeFile(lockfilePath, 'package-lock.json');
     let lockfile;
     let lockfileParsed = false;
     try {
@@ -671,6 +696,7 @@ export function verifyReleaseTag({ root = process.cwd(), tag }) {
   if (!existsSync(compatPath)) {
     errors.push(`Missing ${COMPATIBILITY_ENV_PATH}.`);
   } else {
+    checkInTreeFile(compatPath, COMPATIBILITY_ENV_PATH);
     const compatSource = readFileSync(compatPath, 'utf8');
     const { matches: declaredTags, syntaxErrors } = parseCompatibilityTag(compatSource);
     errors.push(...syntaxErrors);
@@ -1932,11 +1958,15 @@ function classifyMarkdownLine(lines, index, state) {
   }
 
   // GFM footnote definitions (`[^id]: ...`) allow 4-space-indented continuation
-  // paragraphs without turning them into indented code blocks.
+  // paragraphs without turning them into indented code blocks — except inside
+  // blockquotes, where cmark-gfm closes footnotes on a blank quote line.
+  const effectiveBqDepth =
+    (nestedBqInsideList ? bqDepth : state.blockquoteDepth) + extraNestedBqDepth;
   let isFootnoteDefStart = false;
   let isEmptyFootnoteDefStart = false;
   let footnoteListFrames = null;
   let footnoteOuterListFrames = null;
+  let footnoteEnclosingIndent = 0;
   if (relIndent <= 3) {
     const fnMatch = FOOTNOTE_DEF_START_PATTERN.exec(content);
     if (fnMatch) {
@@ -1951,22 +1981,25 @@ function classifyMarkdownLine(lines, index, state) {
       if (nestedBqInsideList) {
         footnoteListFrames = buildFrames(state.nestedBqListStack, state.nestedBqListDelims);
         footnoteOuterListFrames = buildFrames(state.listStack, state.listDelims);
-        const topInner =
+        footnoteEnclosingIndent =
           state.nestedBqListStack.length > 0
             ? state.nestedBqListStack[state.nestedBqListStack.length - 1]
             : 0;
-        state.nestedBqListStack.push(topInner + 4);
-        state.nestedBqListDelims.push(null);
       } else if (!matchedListMarker) {
         footnoteListFrames = buildFrames(state.listStack, state.listDelims);
-        state.listStack.push(baseIndent + 4);
-        state.listDelims.push(null);
+        footnoteEnclosingIndent = baseIndent;
+        if (effectiveBqDepth === 0) {
+          state.listStack.push(baseIndent + 4);
+          state.listDelims.push(null);
+        }
       } else {
         footnoteListFrames = buildFrames(state.listStack, state.listDelims);
-        state.listStack.push(
-          (state.listStack.length > 0 ? state.listStack[state.listStack.length - 1] : 0) + 4,
-        );
-        state.listDelims.push(null);
+        footnoteEnclosingIndent =
+          state.listStack.length > 0 ? state.listStack[state.listStack.length - 1] : 0;
+        if (effectiveBqDepth === 0) {
+          state.listStack.push(footnoteEnclosingIndent + 4);
+          state.listDelims.push(null);
+        }
       }
     }
   }
@@ -1978,8 +2011,6 @@ function classifyMarkdownLine(lines, index, state) {
     : state.listStack.length > 0
       ? state.listStack[state.listStack.length - 1]
       : 0;
-  const effectiveBqDepth =
-    (nestedBqInsideList ? bqDepth : state.blockquoteDepth) + extraNestedBqDepth;
   const inContainer = effectiveBqDepth > 0 || state.listStack.length > 0;
 
   if (matchedListMarker && content.trim() !== '' && measureLeadingIndent(content) >= 4) {
@@ -2119,6 +2150,7 @@ function classifyMarkdownLine(lines, index, state) {
     isFootnoteDefStart,
     footnoteListFrames,
     footnoteOuterListFrames,
+    footnoteEnclosingIndent,
     isBlockBoundary: blockBoundary,
     listContentIndent: containerIndent,
     lineContent: matchedListMarker ? content : null,
@@ -3493,6 +3525,9 @@ function parseFootnoteDefinition(lines, startIndex, containerCtx = {}) {
       continue;
     }
     if (raw.trim() === '') {
+      // In cmark-gfm, a blank line inside a blockquote always closes a footnote
+      // definition; subsequent 4-space-indented quote lines render as code.
+      if ((containerCtx.blockquoteDepth ?? 0) > 0) break;
       hadBlank = true;
       canLazyContinue = false;
       pendingBlanks.push('');
@@ -4086,7 +4121,7 @@ export function extractChangelogSection(markdown, version) {
             ? {}
             : {
                 blockquoteDepth: info.blockquoteDepth,
-                containerBaseIndent: Math.max(0, info.listContentIndent - 4),
+                containerBaseIndent: info.footnoteEnclosingIndent ?? 0,
                 nestedBqPreIndent: info.nestedBqPreIndent,
                 lineContent: info.lineContent,
                 listFrames: info.footnoteListFrames,
@@ -6027,7 +6062,7 @@ function collectDefinitionsInMarkdown(lines) {
           ? {}
           : {
               blockquoteDepth: info.blockquoteDepth,
-              containerBaseIndent: Math.max(0, info.listContentIndent - 4),
+              containerBaseIndent: info.footnoteEnclosingIndent ?? 0,
               nestedBqPreIndent: info.nestedBqPreIndent,
               lineContent: info.lineContent,
               listFrames: info.footnoteListFrames,
