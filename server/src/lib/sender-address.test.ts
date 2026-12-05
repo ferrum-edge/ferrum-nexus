@@ -62,6 +62,14 @@ describe('parseSenderAddress', () => {
     // A quoted local part that is not valid unquoted, with or without a display name.
     ['"ops..desk"@acme.example', '', '"ops..desk"@acme.example'],
     ['Desk <"ops..desk"@acme.example>', 'Desk', '"ops..desk"@acme.example'],
+    // Escaped `"` and `\\` stay escaped, and an empty quoted string is a local part.
+    ['Desk <"ops\\"desk"@acme.example>', 'Desk', '"ops\\"desk"@acme.example'],
+    ['"back\\\\slash"@acme.example', '', '"back\\\\slash"@acme.example'],
+    ['""@acme.example', '', '""@acme.example'],
+    // Obsolete mixed local parts (RFC 5322 §4.4), in the spelling Nodemailer reads.
+    ['"desk ops".oncall@acme.example', '', '"desk ops.oncall"@acme.example'],
+    ['Desk <"desk ops".oncall@acme.example>', 'Desk', '"desk ops.oncall"@acme.example'],
+    ['"a".b@acme.example', '', 'a.b@acme.example'],
     // The 320-character settings bound is the route's; the environment allows a header line.
     [`${'N'.repeat(400)} <portal@acme.example>`, 'N'.repeat(400), 'portal@acme.example'],
   ] as const) {
@@ -87,6 +95,10 @@ describe('parseSenderAddress', () => {
     assert.equal(Buffer.byteLength(quoted.slice(0, quoted.lastIndexOf('@'))), 64);
     assert.equal(parseSenderAddress(UTF8_LOCAL_A_LABELS)?.envelope, UTF8_LOCAL_A_LABELS);
     assert.equal(Buffer.byteLength(UTF8_LOCAL_A_LABELS), 127);
+    // Escapes count toward the 64-octet limit as sent: 31 escaped quotes fit, 32 do not.
+    const quotes = parseSenderAddress(`"${'\\"'.repeat(31)}"@acme.example`)?.envelope ?? '';
+    assert.equal(Buffer.byteLength(quotes.slice(0, quotes.lastIndexOf('@'))), 64);
+    assert.equal(parseSenderAddress(`"${'\\"'.repeat(32)}"@acme.example`), null);
     // Both spellings of one IDNA domain are the same envelope.
     assert.equal(
       parseSenderAddress('p\u00f6rtal@l\u00b7l.example')?.envelope,
@@ -162,10 +174,12 @@ describe('parseSenderAddress', () => {
     // An obsolete phrase starts with a word, never `.`.
     '. <portal@acme.example>',
     '.Acme <portal@acme.example>',
-    // Quoted local parts Nodemailer would alter.
+    // Angle brackets, which Nodemailer alters in the header and refuses in MAIL FROM.
     '"angle<team"@acme.example',
-    '"a\\"b"@acme.example',
-    '"back\\\\slash"@acme.example',
+    // Mixed local parts Nodemailer reads as a different mailbox.
+    '"a b"."c d"@acme.example',
+    'x."a b"@acme.example',
+    // 65 octets once the quoted-pair is resolved.
     `Desk <"x\\ ${'y'.repeat(61)}"@acme.example>`,
     `a@${'b'.repeat(250)}.example`,
   ]) {
@@ -194,6 +208,10 @@ describe('parseSenderAddress', () => {
       'p\u00f6rtal@l\u00b7l.example',
       '"ops..desk"@acme.example',
       'Desk <"ops..desk"@acme.example>',
+      'Desk <"ops\\"desk"@acme.example>',
+      '"back\\\\slash"@acme.example',
+      '""@acme.example',
+      '"desk ops".oncall@acme.example',
       'Portal <no-reply@exämple.de>',
       'Portal <pörtal@exämple.de>',
       'portal@[192.0.2.1]',

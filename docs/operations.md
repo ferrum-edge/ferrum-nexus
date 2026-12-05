@@ -1008,28 +1008,31 @@ it, fails the delivery before any credential or message is sent.
 relay on a trusted local network only. It is environment-only; stored settings
 cannot enable it.
 
-`NEXUS_EMAIL_FROM` and the **From address** setting (`smtp.from_address`) must
-each be exactly one RFC 5322 mailbox that SMTP can carry, such as
-`no-reply@example.com` or `Ferrum Nexus <no-reply@example.com>` (quote a display
-name with a comma: `"Acme, Inc." <no-reply@example.com>`). Comments, quoted
-local parts, internationalised domains and IPv4 or `IPv6:` address literals are
-accepted. Limits:
+`NEXUS_EMAIL_FROM` (default `Ferrum Nexus <no-reply@example.com>`, used when it
+is unset or blank) and a non-blank **From address** setting
+(`smtp.from_address`) must each be exactly one RFC 5322 mailbox that SMTP can
+carry, such as `no-reply@example.com` or `Ferrum Nexus <no-reply@example.com>`
+(quote a display name with a comma: `"Acme, Inc." <no-reply@example.com>`).
+Comments, quoted local parts, internationalised domains and IPv4 or `IPv6:`
+address literals are accepted. Limits:
 
 - At most 64 octets before the `@` and 254 in all, counted as Nexus sends the
-  address: the domain IDNA-encoded, and a quoted local part in its plain
-  spelling (`"service\ desk"` is sent as `"service desk"`, and `"portal"` as
-  `portal`). Domain labels are at most 63 octets.
-- A quoted local part may not contain `"`, `\`, angle brackets or whitespace
-  other than a space.
+  address: the domain IDNA-encoded, and the local part in one canonical
+  spelling, with only `"` and `\` escaped (`"service\ desk"` is sent as
+  `"service desk"`, `"portal"` as `portal`, and the obsolete
+  `"desk ops".oncall` as `"desk ops.oncall"`). Domain labels are at most 63
+  octets.
+- A quoted local part may not contain angle brackets or whitespace other than a
+  space.
 - A UTF-8 local part, quoted or not, works only through a relay that offers
   SMTPUTF8.
 - The whole value, display name and comments included, is at most 998
   characters in `NEXUS_EMAIL_FROM` (one header line) and 320 in the settings
   field.
 
-Startup and `npm run migrate` refuse any other `NEXUS_EMAIL_FROM`, and the
-settings API refuses any other From address with `400 VALIDATION_FAILED`. Nexus
-1.0.0 accepted any text in both, and a value with no address in it sent mail
+Startup and `npm run migrate` refuse any other non-blank `NEXUS_EMAIL_FROM`,
+and the settings API refuses any other From address with
+`400 VALIDATION_FAILED`. Nexus 1.0.0 accepted any text in both, and a value with no address in it sent mail
 with no `From:` header.
 
 **Before upgrading from 1.0.0**, check both sources: `NEXUS_EMAIL_FROM` in the

@@ -28,11 +28,17 @@ import addressparser from 'nodemailer/lib/addressparser';
  */
 const LOCAL_ATOM = /^[A-Za-z0-9!#$%&'*+/=?^_`{|}~\u0080-\u{10ffff}-]+$/u;
 /**
- * What a quoted local part may hold once unescaped: printable ASCII except `"`,
- * `\` and angle brackets, which Nodemailer does not carry through unchanged,
- * plus UTF-8 (RFC 6531 `qtextSMTP`) other than whitespace.
+ * What a quoted local part may hold once unescaped (RFC 5321 `QcontentSMTP`,
+ * RFC 6531 UTF-8): printable ASCII and UTF-8 other than whitespace, except
+ * angle brackets, which Nodemailer's SMTP client refuses in `MAIL FROM`. `"`
+ * and `\` are sent escaped. Empty content (`""`) is allowed.
  */
-const QUOTED_LOCAL_CONTENT = /^[\x20\x21\x23-\x3b\x3d\x3f-\x5b\x5d-\x7e\u0080-\u{10ffff}]+$/u;
+const QUOTED_LOCAL_CONTENT = /^[\x20-\x3b\x3d\x3f-\x7e\u0080-\u{10ffff}]*$/u;
+/**
+ * A local part as Nodemailer's parser or renderer writes it: dot-separated
+ * words, each an atom or a quoted string, with nothing between them.
+ */
+const RAW_LOCAL_WORD = /[^\s".]+|"(?:[^"\\]|\\.)*"/gsu;
 /**
  * What a host-name label as written may not hold: whitespace, control
  * characters, or URL syntax (`/`, `\\`, `?`, `#`, `:`, `@`, `%`, brackets),
@@ -196,23 +202,53 @@ function isDotAtom(text: string): boolean {
   return !OTHER_WHITESPACE.test(text) && text.split('.').every((atom) => LOCAL_ATOM.test(atom));
 }
 
+interface LocalWord {
+  /** The word's text, a quoted string's unescaped. */
+  text: string;
+  quoted: boolean;
+}
+
 /**
- * The local part in the one spelling Nexus sends (RFC 5321 §4.1.2): a dot-atom
- * as written; a quoted string unescaped and re-quoted (`"service\ desk"`
- * becomes `"service desk"`), or unquoted when its content is a dot-atom
- * (`"portal"` becomes `portal`). `null` when it is neither, or holds what
- * Nodemailer would not carry through unchanged.
+ * The local part in the one spelling Nexus sends (RFC 5321 §4.1.2), from its
+ * words (RFC 5322 `local-part`, obsolete mixed forms included): the words'
+ * texts joined with `.`, unquoted when that is a dot-atom (`"portal"` becomes
+ * `portal`, `"a".b` becomes `a.b`), otherwise one quoted string with only `"`
+ * and `\` escaped (`"service\ desk"` becomes `"service desk"`, `"desk ops".oncall`
+ * becomes `"desk ops.oncall"`, as Nodemailer reads it). `null` when it cannot
+ * be carried.
  */
-function canonicalLocalPart(raw: string): string | null {
-  if (raw.startsWith('"')) {
-    if (raw.length < 2 || !raw.endsWith('"')) return null;
-    const content = raw.slice(1, -1).replace(/\\(.)/gsu, '$1');
-    if (isDotAtom(content)) return content;
-    return QUOTED_LOCAL_CONTENT.test(content) && !OTHER_WHITESPACE.test(content)
-      ? `"${content}"`
-      : null;
+function canonicalFromWords(words: readonly LocalWord[]): string | null {
+  if (words.length === 0) return null;
+  if (!words.every((word) => word.quoted || (LOCAL_ATOM.test(word.text) && isDotAtom(word.text)))) {
+    return null;
   }
-  return isDotAtom(raw) ? raw : null;
+  const content = words.map((word) => word.text).join('.');
+  if (isDotAtom(content)) return content;
+  // An unquoted word with no quoted one beside it must be an atom.
+  if (words.every((word) => !word.quoted)) return null;
+  if (!QUOTED_LOCAL_CONTENT.test(content) || OTHER_WHITESPACE.test(content)) return null;
+  return `"${content.replace(/["\\]/gu, '\\$&')}"`;
+}
+
+/** {@link canonicalFromWords} over a local part written as a string. */
+function canonicalLocalPart(raw: string): string | null {
+  const words: LocalWord[] = [];
+  let rest = raw;
+  for (;;) {
+    RAW_LOCAL_WORD.lastIndex = 0;
+    const match = RAW_LOCAL_WORD.exec(rest);
+    if (match === null || match.index !== 0) return null;
+    const word = match[0];
+    words.push(
+      word.startsWith('"')
+        ? { text: word.slice(1, -1).replace(/\\(.)/gsu, '$1'), quoted: true }
+        : { text: word, quoted: false },
+    );
+    rest = rest.slice(word.length);
+    if (rest === '') return canonicalFromWords(words);
+    if (!rest.startsWith('.')) return null;
+    rest = rest.slice(1);
+  }
 }
 
 /**
@@ -337,15 +373,20 @@ export function parseSenderAddress(raw: string): SenderAddress | null {
 
   const at = spec.findIndex((token) => isSpecial(token, '@'));
   if (at === -1) return null;
+  // `word *("." word)`, each word an atom or a quoted string (RFC 5322 §4.4).
   const localTokens = spec.slice(0, at);
-  const [quotedLocal] = localTokens;
-  let local: string | null;
-  if (localTokens.length === 1 && quotedLocal?.kind === 'quoted') {
-    local = canonicalLocalPart(quotedLocal.raw);
-  } else {
-    const atoms = dotAtom(localTokens);
-    local = atoms === null ? null : canonicalLocalPart(atoms.join('.'));
+  const words: LocalWord[] = [];
+  for (const [index, token] of localTokens.entries()) {
+    if (index % 2 === 1) {
+      if (!isSpecial(token, '.')) return null;
+    } else if (token.kind === 'atom' || token.kind === 'quoted') {
+      words.push({ text: token.text, quoted: token.kind === 'quoted' });
+    } else {
+      return null;
+    }
   }
+  if (localTokens.length % 2 === 0) return null;
+  const local = canonicalFromWords(words);
   const domainTokens = spec.slice(at + 1);
   const [literal] = domainTokens;
   const domainAtoms = dotAtom(domainTokens);

@@ -428,6 +428,11 @@ describe('real SMTP transport compatibility', { timeout: 30_000 }, () => {
       ['"portal"@example.test', 'portal@example.test'],
       // Needed quotes are kept, with or without a display name.
       ['"ops..desk"@example.test', '"ops..desk"@example.test'],
+      // Escapes v1.0.0 sent stay escaped; an empty quoted string is kept.
+      ['Desk <"ops\\"desk"@example.test>', '"ops\\"desk"@example.test'],
+      ['""@example.test', '""@example.test'],
+      // An obsolete mixed local part is sent as the one mailbox Nodemailer reads.
+      ['"desk ops".oncall@example.test', '"desk ops.oncall"@example.test'],
       // Either spelling of an IDNA domain is sent A-label encoded (SMTPUTF8 local part).
       ['p\u00f6rtal@xn--ll-0ea.example', 'p\u00f6rtal@xn--ll-0ea.example'],
       ['p\u00f6rtal@l\u00b7l.example', 'p\u00f6rtal@xn--ll-0ea.example'],

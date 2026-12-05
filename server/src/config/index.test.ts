@@ -247,6 +247,10 @@ describe('loadConfig', () => {
       '"Assistance\u00a0Nexus" <portal@acme.example>',
       'p\u00f6rtal@xn--ll-0ea.example',
       'p\u00f6rtal@l\u00b7l.example',
+      'Desk <"ops\\"desk"@acme.example>',
+      '"back\\\\slash"@acme.example',
+      '""@acme.example',
+      '"desk ops".oncall@acme.example',
     ]) {
       it(`accepts ${value}`, () => {
         assert.equal(loadConfig(baseEnv({ NEXUS_EMAIL_FROM: value })).smtp.from, value);
