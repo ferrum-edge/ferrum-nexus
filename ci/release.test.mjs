@@ -3483,3 +3483,110 @@ test('extractChangelogSection dedents 4-space paragraph continuations after drop
   assert.ok(rewritten.includes('> \t  [code1](docs/operations.md)'));
   assert.ok(rewritten.includes('> > \t[code2](docs/operations.md)'));
 });
+
+test('GFM table cells keep double-backslash escaped pipes intact and invisible HTML-only changelog sections fall back to release-notes.md', () => {
+  const commentEnd = ['-', '-', '>'].join('');
+  const root = mkdtempSync(join(tmpdir(), 'nexus-release-table-bs-pipe-invis-html-'));
+  mkdirSync(join(root, 'docs', 'screenshots'), { recursive: true });
+  writeFileSync(join(root, 'docs', 'getting-started.md'), '# Getting Started\n');
+  writeFileSync(join(root, 'docs', 'example.md'), '# Example\n');
+  writeFileSync(join(root, 'docs', 'screenshots', 'catalog.png'), 'png');
+
+  // 1. `a\\|b` inside a GFM table cell stays inside one cell per cmark-gfm so subsequent cells keep refs & inline links.
+  writeFileSync(
+    join(root, 'CHANGELOG.md'),
+    [
+      '## [1.2.3]',
+      '',
+      '| Example | Upgrade guide |',
+      '| --- | --- |',
+      '| a\\\\|b | [Guide][upgrade] |',
+      '| Nexus | [Docs](docs/example.md?filter=a\\\\|b) |',
+      '| Escaped | [Docs3](docs/example.md?filter=a\\\\\\|b) |',
+      '',
+      '## [1.2.2]',
+      '',
+      'Earlier release.',
+      '',
+      '[upgrade]: docs/getting-started.md',
+    ].join('\n'),
+  );
+  const resolved = resolveReleaseNotes({
+    root,
+    tag: 'v1.2.3',
+    repo: 'ferrum-edge/ferrum-nexus',
+    ref: 'abc123',
+  });
+  assert.equal(resolved.source, 'CHANGELOG.md');
+  assert.ok(
+    resolved.body.includes(
+      '[upgrade]: https://github.com/ferrum-edge/ferrum-nexus/blob/abc123/docs/getting-started.md',
+    ),
+  );
+  assert.ok(
+    resolved.body.includes(
+      '[Docs](https://github.com/ferrum-edge/ferrum-nexus/blob/abc123/docs/example.md?filter=a%7Cb)',
+    ),
+  );
+  assert.ok(
+    resolved.body.includes(
+      '[Docs3](https://github.com/ferrum-edge/ferrum-nexus/blob/abc123/docs/example.md?filter=a%5C%7Cb)',
+    ),
+  );
+
+  // 2. A changelog section containing only invisible anchor HTML and comments falls back to docs/release-notes.md.
+  writeFileSync(
+    join(root, 'docs', 'release-notes.md'),
+    ['# Ferrum Nexus v1.2.3', '', 'Fallback release notes body.'].join('\n'),
+  );
+  writeFileSync(
+    join(root, 'CHANGELOG.md'),
+    [
+      '## [1.2.3]',
+      '',
+      '<a id="v1.2.3"></a>',
+      `<!-- placeholder ${commentEnd}`,
+      '<div>',
+      '  <a name="anchor"></a>',
+      '</div>',
+      '',
+      '## [1.2.2]',
+      '',
+      'Earlier release.',
+    ].join('\n'),
+  );
+  const fallback = resolveReleaseNotes({
+    root,
+    tag: 'v1.2.3',
+    repo: 'ferrum-edge/ferrum-nexus',
+    ref: 'abc123',
+  });
+  assert.equal(fallback.source, 'docs/release-notes.md');
+  assert.ok(fallback.body.includes('Fallback release notes body.'));
+
+  // 3. An HTML-only section containing a rendered `<img>` IS visible and stays in CHANGELOG.md.
+  writeFileSync(
+    join(root, 'CHANGELOG.md'),
+    [
+      '## [1.2.3]',
+      '',
+      '<img src="docs/screenshots/catalog.png" alt="Catalog">',
+      '',
+      '## [1.2.2]',
+      '',
+      'Earlier release.',
+    ].join('\n'),
+  );
+  const imgSection = resolveReleaseNotes({
+    root,
+    tag: 'v1.2.3',
+    repo: 'ferrum-edge/ferrum-nexus',
+    ref: 'abc123',
+  });
+  assert.equal(imgSection.source, 'CHANGELOG.md');
+  assert.ok(
+    imgSection.body.includes(
+      '<img src="https://github.com/ferrum-edge/ferrum-nexus/raw/abc123/docs/screenshots/catalog.png" alt="Catalog">',
+    ),
+  );
+});

@@ -2178,20 +2178,131 @@ function parseReferenceDefinition(
   };
 }
 
+const VISIBLE_VOID_HTML_TAGS = new Set([
+  'img',
+  'video',
+  'audio',
+  'svg',
+  'hr',
+  'iframe',
+  'canvas',
+  'object',
+  'embed',
+  'input',
+  'picture',
+  'source',
+]);
+
+function htmlOrProseHasVisibleContent(text, { isHtmlBlock = false, blockquoteDepth = 0 } = {}) {
+  let i = 0;
+  const lower = text.toLowerCase();
+  while (i < text.length) {
+    const ch = text[i];
+    if (ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n') {
+      i += 1;
+      continue;
+    }
+    if (!isHtmlBlock && ch === '`') {
+      return true;
+    }
+    if (text.startsWith('<!--', i)) {
+      const closeIdx = text.indexOf('-->', i + 4);
+      if (closeIdx !== -1) {
+        i = closeIdx + 3;
+        continue;
+      }
+      return false;
+    }
+    if (ch === '<') {
+      if (!isHtmlBlock && findAutolinkEnd(text, i) !== -1) {
+        return true;
+      }
+      const tagEnd = findInlineHtmlTagEnd(text, i, { blockquoteDepth });
+      if (tagEnd !== -1) {
+        const tag = text.slice(i, tagEnd + 1);
+        const rawNonRendering = /^<(script|style)(?:[ \t\r\n/>]|$)/i.exec(tag);
+        if (rawNonRendering) {
+          const closePrefix = `</${rawNonRendering[1].toLowerCase()}`;
+          let searchPos = tagEnd + 1;
+          let closeEndPos = -1;
+          while (searchPos < text.length) {
+            const idx = lower.indexOf(closePrefix, searchPos);
+            if (idx === -1) break;
+            const k = skipHtmlTagWhitespace(text, idx + closePrefix.length, blockquoteDepth);
+            if (text[k] === '>') {
+              closeEndPos = k + 1;
+              break;
+            }
+            searchPos = idx + closePrefix.length;
+          }
+          if (closeEndPos !== -1) {
+            i = closeEndPos;
+            continue;
+          }
+          return false;
+        }
+        const openName = /^<([A-Za-z][A-Za-z0-9-]*)/.exec(tag);
+        if (openName && VISIBLE_VOID_HTML_TAGS.has(openName[1].toLowerCase())) {
+          return true;
+        }
+        i = tagEnd + 1;
+        continue;
+      }
+    }
+    return true;
+  }
+  return false;
+}
+
 function hasVisibleMarkdownContent(lines) {
   const state = createMarkdownState();
+  const htmlBlockBuf = [];
+  let htmlBlockBqDepth = 0;
+
+  function flushHtmlBlockCheck() {
+    if (htmlBlockBuf.length === 0) return false;
+    const blockText = htmlBlockBuf.join('\n');
+    const bqDepth = htmlBlockBqDepth;
+    htmlBlockBuf.length = 0;
+    htmlBlockBqDepth = 0;
+    return htmlOrProseHasVisibleContent(blockText, {
+      isHtmlBlock: true,
+      blockquoteDepth: bqDepth,
+    });
+  }
+
   for (let i = 0; i < lines.length; i += 1) {
     const info = classifyMarkdownLine(lines, i, state);
-    if (info.kind === 'fence' || info.kind === 'indented-code' || info.kind === 'html-block') {
+    if (info.kind === 'html-block') {
+      if (htmlBlockBuf.length > 0 && info.blockquoteDepth !== htmlBlockBqDepth) {
+        if (flushHtmlBlockCheck()) return true;
+      }
+      if (htmlBlockBuf.length === 0) {
+        htmlBlockBqDepth = info.blockquoteDepth ?? 0;
+      }
+      htmlBlockBuf.push(stripReferenceUsageLinePrefix(lines[i], info));
+      if (!state.htmlBlock && flushHtmlBlockCheck()) return true;
+      continue;
+    }
+    if (flushHtmlBlockCheck()) return true;
+    if (info.kind === 'fence' || info.kind === 'indented-code') {
       return true;
     }
     let text = stripReferenceUsageLinePrefix(info.visibleText, info);
     if (info.matchedListMarker) {
       text = text.replace(/^(?:[ \t]*(?:[-+*]|\d{1,9}[.)])(?:[ \t]+|$))+/, '');
     }
-    if (text.trim() !== '') return true;
+    if (
+      text.trim() !== '' &&
+      htmlOrProseHasVisibleContent(text, {
+        isHtmlBlock: false,
+        blockquoteDepth: info.blockquoteDepth ?? 0,
+      })
+    ) {
+      return true;
+    }
   }
-  return false;
+  return flushHtmlBlockCheck();
 }
 
 /**
@@ -2597,11 +2708,10 @@ function splitGfmTableRowSegments(line) {
   const parts = [];
   let start = 0;
   for (let i = 0; i < line.length; i += 1) {
-    if (line[i] === '\\' && i + 1 < line.length) {
-      i += 1;
-      continue;
-    }
-    if (line[i] === '|') {
+    // Per cmark-gfm's table extension (`scan_table_cell`), any `|` immediately
+    // preceded by `\` (even `\\|`) stays inside the current cell rather than
+    // splitting a column.
+    if (line[i] === '|' && (i === 0 || line[i - 1] !== '\\')) {
       parts.push(line.slice(start, i));
       start = i + 1;
     }
@@ -3049,16 +3159,12 @@ function countGfmTableCells(line, { allowPipeFreeSingleCell = false } = {}) {
   }
   let inner = trimmed;
   if (inner.startsWith('|')) inner = inner.slice(1);
-  if (inner.endsWith('|') && !/(?:^|[^\\])(?:\\\\)*\\\|$/.test(inner)) {
+  if (inner.endsWith('|') && !inner.endsWith('\\|')) {
     inner = inner.slice(0, -1);
   }
   let cells = 1;
   for (let i = 0; i < inner.length; i += 1) {
-    if (inner[i] === '\\' && i + 1 < inner.length) {
-      i += 1;
-      continue;
-    }
-    if (inner[i] === '|') cells += 1;
+    if (inner[i] === '|' && (i === 0 || inner[i - 1] !== '\\')) cells += 1;
   }
   return cells;
 }
@@ -3258,7 +3364,7 @@ function decodeHtmlEntitiesOnly(value) {
 function parseGfmTableCells(row) {
   let trimmed = row.trim();
   if (trimmed.startsWith('|')) trimmed = trimmed.slice(1);
-  if (trimmed.endsWith('|') && !/(?:^|[^\\])(?:\\\\)*\\\|$/.test(trimmed)) {
+  if (trimmed.endsWith('|') && !trimmed.endsWith('\\|')) {
     trimmed = trimmed.slice(0, -1);
   }
   return splitGfmTableRowSegments(trimmed).map((cell) => cell.replace(/\\\|/g, '|'));
@@ -4334,9 +4440,11 @@ function rewriteRelativeTarget(
     sourceFile = null,
     forHtml = false,
     alreadyDecoded = false,
+    inGfmTableCell = false,
   },
 ) {
-  const trimmed = rawTarget.trim();
+  const effectiveRaw = inGfmTableCell ? rawTarget.replace(/\\\|/g, '|') : rawTarget;
+  const trimmed = effectiveRaw.trim();
   const isAngleBracketed = !forHtml && trimmed.startsWith('<') && trimmed.endsWith('>');
   const unwrapped = forHtml
     ? (alreadyDecoded ? trimmed : decodeHtmlEntitiesOnly(trimmed)).replace(/[\t\r\n]/g, '')
@@ -4917,7 +5025,11 @@ function rewriteInlineLinksInText(
       }
       const htmlTagEnd = findInlineHtmlTagEnd(text, i, { blockquoteDepth });
       if (htmlTagEnd !== -1) {
-        out += rewriteHtmlTagAttributes(text.slice(i, htmlTagEnd + 1), ctx, { blockquoteDepth });
+        out += rewriteHtmlTagAttributes(
+          text.slice(i, htmlTagEnd + 1),
+          { ...ctx, inGfmTableCell },
+          { blockquoteDepth },
+        );
         i = htmlTagEnd + 1;
         continue;
       }
@@ -4959,7 +5071,11 @@ function rewriteInlineLinksInText(
               inGfmTableCell,
             });
             const rawTarget = text.slice(tail.targetStart, tail.targetEnd);
-            const rewritten = rewriteRelativeTarget(rawTarget, { ...ctx, isImage });
+            const rewritten = rewriteRelativeTarget(rawTarget, {
+              ...ctx,
+              isImage,
+              inGfmTableCell,
+            });
             out +=
               `[${innerLabel}]` +
               text.slice(closeBracket + 1, tail.targetStart) +
