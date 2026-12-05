@@ -3680,3 +3680,34 @@ test('rewriteRelativeLinks preserves entity-like query values with &amp; and ext
     );
   }
 });
+
+test('extractChangelogSection prepends external footnotes that carry a winning link definition shadowed inside the section', () => {
+  const changelog = [
+    '## [1.2.4]',
+    '',
+    '[^note]: Footnote note.',
+    '',
+    '    [guide]: docs/correct.md',
+    '',
+    '[^inline]: [ops]: docs/correct-ops.md',
+    '',
+    '## [1.2.3]',
+    '',
+    'See [the guide][guide] and [operations][ops].[^note][^inline]',
+    '',
+    '- [guide]: docs/wrong.md',
+    '- [ops]: docs/wrong-ops.md',
+  ].join('\n');
+
+  const extracted = extractChangelogSection(changelog, '1.2.3');
+  assert.ok(extracted);
+  assert.ok(
+    extracted.indexOf('[guide]: docs/correct.md') !== -1 &&
+      extracted.indexOf('[guide]: docs/correct.md') < extracted.indexOf('- [guide]: docs/wrong.md'),
+  );
+  assert.ok(
+    extracted.indexOf('[ops]: docs/correct-ops.md') !== -1 &&
+      extracted.indexOf('[ops]: docs/correct-ops.md') <
+        extracted.indexOf('- [ops]: docs/wrong-ops.md'),
+  );
+});

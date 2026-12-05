@@ -4142,10 +4142,21 @@ export function extractChangelogSection(markdown, version) {
 
   const prependedFootnotes = [];
   const appendedFootnotes = [];
+  const prependedFootnoteShadowedLinkKeys = new Set();
   for (const [fnKey, fn] of allFootnotes.entries()) {
     if (resolvedFootnotes.has(fnKey) && !keptFootnoteKeysInSection.has(fnKey)) {
-      if (shadowedFootnoteKeysInSection.has(fnKey) || hasUnclosedTrailingBlock) {
+      const hasShadowedWinningLink = [...fn.winningLinkKeys].some((k) =>
+        shadowedKeysInSection.has(k),
+      );
+      if (
+        shadowedFootnoteKeysInSection.has(fnKey) ||
+        hasShadowedWinningLink ||
+        hasUnclosedTrailingBlock
+      ) {
         prependedFootnotes.push(fn.lines.join('\n'));
+        for (const k of fn.shadowedLinkKeys) {
+          prependedFootnoteShadowedLinkKeys.add(k);
+        }
       } else {
         appendedFootnotes.push(fn.lines.join('\n'));
       }
@@ -4155,8 +4166,15 @@ export function extractChangelogSection(markdown, version) {
   const prependedDefs = [];
   const appendedDefs = [];
   for (const [key, defBlock] of allDefs.entries()) {
-    if (referencedLabels.has(key) && !keptWinningKeysInSection.has(key)) {
-      if (shadowedKeysInSection.has(key) || hasUnclosedTrailingBlock) {
+    if (
+      referencedLabels.has(key) &&
+      (!keptWinningKeysInSection.has(key) || prependedFootnoteShadowedLinkKeys.has(key))
+    ) {
+      if (
+        prependedFootnoteShadowedLinkKeys.has(key) ||
+        shadowedKeysInSection.has(key) ||
+        hasUnclosedTrailingBlock
+      ) {
         prependedDefs.push(defBlock);
       } else {
         appendedDefs.push(defBlock);

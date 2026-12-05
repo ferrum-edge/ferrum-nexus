@@ -457,23 +457,14 @@ jobs:
               }')
           fi
 
-          # Recheck all releases (drafts, concurrent publishes, newly published
-          # higher stable releases) and the main CI run's final attempt/status
-          # concurrently right before POST so neither check sits behind the other.
+          # Recheck all releases (drafts, concurrent publishes, and newly
+          # published higher stable releases) first, then recheck the main CI
+          # run's final attempt/status as the very last API call immediately
+          # before POST so a CI rerun cannot start while pagination is in flight.
           releases_pre_post="$RUNNER_TEMP/releases-pre-post.json"
-          final_ci_run_file="$RUNNER_TEMP/final-ci-run.json"
-          (
-            gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
-              --jq '.[] | {id, tag_name, draft, prerelease, html_url}' \
-              | jq -s '.' > "$releases_pre_post"
-          ) &
-          pid_rel=$!
-          (
-            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$ci_run_id" > "$final_ci_run_file"
-          ) &
-          pid_ci=$!
-          wait "$pid_rel"
-          wait "$pid_ci"
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq '.[] | {id, tag_name, draft, prerelease, html_url}' \
+            | jq -s '.' > "$releases_pre_post"
 
           published_url=$(jq -r --arg tag "$TAG" \
             '[.[] | select(.draft == false and .tag_name == $tag) | .html_url] | first // empty' \
@@ -492,16 +483,6 @@ jobs:
             exit 1
           fi
 
-          final_ci_attempt=$(jq -r '.run_attempt // 1' "$final_ci_run_file")
-          final_ci_status=$(jq -r '.status' "$final_ci_run_file")
-          final_ci_conclusion=$(jq -r '.conclusion // ""' "$final_ci_run_file")
-          if [ "$final_ci_attempt" != "$ci_run_attempt" ] \
-            || [ "$final_ci_status" != completed ] \
-            || [ "$final_ci_conclusion" != success ]; then
-            echo "::error::Main CI run $ci_run_url changed to attempt=$final_ci_attempt status=$final_ci_status conclusion=$final_ci_conclusion before publish; refusing to publish."
-            exit 1
-          fi
-
           if [ "$make_latest" = legacy ]; then
             final_highest=$(jq -r '.[] | select(.draft == false and .prerelease == false) | .tag_name' "$releases_pre_post" \
               | node ci/release.mjs highest-stable)
@@ -514,6 +495,17 @@ jobs:
             fi
           fi
           cp "$releases_pre_post" "$releases_before"
+
+          final_ci_run=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$ci_run_id")
+          final_ci_attempt=$(jq -r '.run_attempt // 1' <<< "$final_ci_run")
+          final_ci_status=$(jq -r '.status' <<< "$final_ci_run")
+          final_ci_conclusion=$(jq -r '.conclusion // ""' <<< "$final_ci_run")
+          if [ "$final_ci_attempt" != "$ci_run_attempt" ] \
+            || [ "$final_ci_status" != completed ] \
+            || [ "$final_ci_conclusion" != success ]; then
+            echo "::error::Main CI run $ci_run_url changed to attempt=$final_ci_attempt status=$final_ci_status conclusion=$final_ci_conclusion before publish; refusing to publish."
+            exit 1
+          fi
 
           if created_json=$(gh api --method POST "repos/$GITHUB_REPOSITORY/releases" --input - <<< "$payload" 2>"$create_err"); then
             release_url=$(jq -r '.html_url' <<< "$created_json")
