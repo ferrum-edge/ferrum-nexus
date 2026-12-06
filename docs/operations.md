@@ -3759,8 +3759,9 @@ what it may delete per environment with `ownership.mode`:
   list them as unmanaged (with the default `ownership.drift_report`) and a
   `routes` API's proxy under **Spec-owned Resources**. Edge's own cleanup
   still runs on its proxy writes, an operator's rows included: updating a
-  proxy removes an upstream it no longer points at if no other proxy does,
-  and any memberships the repository's version omits; updating or deleting
+  proxy removes a hand-managed upstream it no longer points at once no
+  proxy or `mesh_route_dispatch` config references it, and any memberships
+  the repository's version omits; updating or deleting
   a proxy removes every `proxy_group` config in the namespace that no proxy
   lists any more; deleting one also removes its proxy-scoped configs.
   **Use `shared` for the namespace Nexus provisions into.**
@@ -3852,9 +3853,9 @@ To run both safely:
      backup of the namespace (as in [What to back up](#what-to-back-up)).
      If the plan modifies a repository proxy that carries an operator's
      `proxy_group` membership or upstream the repository does not declare,
-     settle that first: declare the config and its membership together in
-     the repository, or move them off that proxy, since recreating them by
-     hand leaves the next apply free to remove them again. After the first
+     settle that first by declaring the config and its membership together
+     in the repository; recreating them by hand leaves the next apply free
+     to remove them again. After the first
      shared apply, compare the namespace's upstreams, plugin configs and
      proxy memberships with the backup, restore what Edge's cleanup removed,
      and check the affected routes' effective policy
