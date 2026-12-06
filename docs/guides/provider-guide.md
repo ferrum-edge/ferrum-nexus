@@ -599,13 +599,16 @@ proxy, authentication and access control from what the portal holds. Grants
 carry over. Existing client credentials keep working only for clients whose
 gateway consumer survived. If the gateway lost its client consumers too (a
 rebuilt gateway, or a GitOps tool such as GitForgeOps in `exclusive` mode
-pruning the namespace), the repair recreated them and revoked their
-credentials, so those clients must issue new ones.
+pruning the namespace), they can issue new credentials only once your
+administrator's repair has recreated their consumers (it revokes the old
+credentials); until then issuing fails. Then those clients must issue new
+ones.
 
 A GitOps tool can also delete only an API's plugin configs. With `routes`
 [enforcement](#enforcement-level) the proxy stays and keeps serving its
-declared operations without the deleted controls, without authentication if
-its authenticator was deleted; tell your administrator at once.
+declared operations without the deleted controls, and unauthenticated
+requests can reach your backend unless the gateway's remaining policy stops
+them; tell your administrator at once.
 
 GitForgeOps must manage the portal's namespace in `shared` mode and must not
 own it in `exclusive` mode, or a later apply can delete again what you

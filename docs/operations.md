@@ -3769,9 +3769,10 @@ each API was published. With the default `incremental` apply:
   configs (an IP restriction, for example) Nexus attached to it afterwards are
   ordinary rows, and the apply deletes them. Edge detaches them from the
   proxy, so **the API keeps serving its declared operations without those
-  controls**: with its authenticator gone and no other one applying, any
-  caller reaches the backend (the spec's own validator still refuses
-  undeclared paths and methods). Reconciliation checks only that the proxy exists, so it reports
+  controls**, and unauthenticated requests reach the backend unless policy
+  that survived (another authenticator, a namespace-global config) still
+  stops them. The spec's own validator still refuses undeclared paths and
+  methods. Reconciliation checks only that the proxy exists, so it reports
   nothing for this API, and **Restore gateway deployment** refuses the proxy
   because it no longer matches the deployment.
 - Every account, application and provider test consumer is deleted, so
@@ -3928,9 +3929,12 @@ If an exclusive apply already deleted Nexus rows:
 4. **Rebuild surviving proxies that no longer match the portal.** First stop
    every other writer to the namespace's gateway configuration (other tools'
    deployments, operators' Admin API changes, and Nexus itself, as in the
-   [paired-backup writer drain](#ordering-and-consistency)) until this step's
-   deletions are done, so the checks, the backup and the deletions all see
-   one state; if a writer intervenes, start the step again. An API with a
+   [paired-backup writer drain](#ordering-and-consistency)), so the checks,
+   the backup and the deletions all see one state; if a writer intervenes,
+   start the step again. Keep the other writers paused through step 7's
+   replay and checks as well, allowing only the repair and restores of
+   step 5 (whose `POST /api/admin/gateway/*` and `restore-gateway` calls need
+   Nexus running) and your own recovery writes. An API with a
    kept [gateway recovery journal](#gateway-recovery-journals) (a
    `gateway_recovery:<namespace>:<api_id>` or
    `gateway_restore_cleanup:<namespace>:<api_id>` row in `app_settings`) is
