@@ -34,12 +34,62 @@ without the web UI. The matching UI steps are noted as you go.
 ## 1. Prerequisites
 
 - **Node.js `^22.22.2 || ^24.15.0 || >=26.0.0`**. Node 23 and 25 are not supported.
+- **Build tools for `npm install`**, when npm runs `better-sqlite3`'s install
+  step (as the npm bundled with Node 22.22.2, 24.15.0 and 26.14.0 does): Python
+  3, plus `make` on Linux and macOS or Build Tools for Visual Studio 2022 on
+  Windows. There is an install without them (see below).
+- **To run from source: Linux, macOS or Windows, on x64 or arm64.** On a glibc
+  Linux, SQLite's prebuilt binary also needs glibc 2.34 and the `libstdc++` of
+  GCC 11 or later; musl Linux (Alpine) has its own. On older Linux, use the
+  Docker image.
 - **Docker**, for the Ferrum Edge gateway.
 - `curl` and `jq` for the examples.
 
 No database server is needed: Nexus defaults to SQLite.
 
 [`.nvmrc`](../.nvmrc) pins Node 22.22.2, the lowest supported version.
+
+#### Installing dependencies
+
+Nexus reaches SQLite through `better-sqlite3`, which ships prebuilt binaries for
+glibc Linux, musl Linux (Alpine), macOS and Windows, on x64 and arm64. With a
+prebuild for your system nothing is compiled, but npm 10 and 11 still run
+`node-gyp rebuild` for the package, and node-gyp fails without its build tools.
+That includes the npm bundled with Node 22.22.2 (npm 10.9.7), 24.15.0 (npm
+11.12.1) and 26.14.0 (npm 11.21.3). An npm that blocks unapproved install
+scripts, such as npm 12, skips that step and needs none of them.
+
+- **Linux and macOS**: Python 3 and `make`. Without Python, `npm install` stops
+  with `gyp ERR! … Could not find any Python installation to use`; without
+  `make`, with `Error: not found: make`. On Debian or Ubuntu,
+  `sudo apt-get install python3 make` provides both. On macOS, the Xcode Command
+  Line Tools (`xcode-select --install`) do.
+- **Windows**: Python 3 and Build Tools for Visual Studio 2022 with the
+  **Desktop development with C++** workload. node-gyp looks for both before it
+  reads the package's build file, so Python alone is not enough. The node-gyp
+  in Node 22.22.2's npm does not recognise Visual Studio 2026 (the one in Node
+  24.15.0's does), so with only the 2026 tools on Node 22, use the install
+  without build tools below. With native ARM64 Node on Windows on Arm, node-gyp
+  builds for ARM64, so the workload also needs its ARM64 C++ build tools
+  component; without it, use the install without build tools. See
+  [node-gyp's installation notes](https://github.com/nodejs/node-gyp#on-windows).
+
+To skip the build tools, install the way the Docker image does, with two
+commands. Run the second only after the first succeeds:
+
+```bash
+npm install --ignore-scripts
+npm rebuild esbuild
+```
+
+This still needs a prebuild that loads on your system.
+
+**Older glibc Linux.** The glibc prebuilds need glibc 2.34 or later and the
+`libstdc++` of GCC 11 or later (`GLIBCXX_3.4.29`): Debian 12, Ubuntu 22.04,
+RHEL 9 or newer. On an older distribution, either install completes, but Nexus
+fails to open its database with `ERR_DLOPEN_FAILED`, naming a missing
+`GLIBC_2.3x` or `GLIBCXX_3.4.29` version. Run the packaged Docker image instead
+(see [Docker in the README](../README.md#docker)).
 
 ---
 
@@ -153,6 +203,12 @@ curl -s -o /dev/null http://127.0.0.1:8000/ && echo "proxy listener up"
 ---
 
 ## 3. Set up Ferrum Nexus
+
+Install the dependencies. Before you do, read
+[Installing dependencies](#installing-dependencies): when npm runs
+`better-sqlite3`'s install step, as the npm bundled with Node 22.22.2, 24.15.0
+and 26.14.0 does, `npm install` needs build tools, and on an older Linux it can
+succeed and still leave SQLite unusable.
 
 ```bash
 npm install
