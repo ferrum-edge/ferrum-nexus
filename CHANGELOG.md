@@ -23,8 +23,9 @@ notes remain at their respective git tags.
   deletions, restore the matching Edge and Nexus backup pair with
   `X-Ferrum-Namespace` (otherwise the gateway repair, which revokes the
   credentials of every client consumer it recreates), then run
-  reconciliation and test each API before reopening it. Edge backup and restore in §5 now send `X-Ferrum-Namespace`
-  for the portal namespace, since without it Edge uses `ferrum`. The provider
+  reconciliation and test each API before reopening it. Edge backup and
+  restore in §5 now send `X-Ferrum-Namespace` for the portal namespace,
+  since without it Edge uses `ferrum`. The provider
   guide's "Gateway deployment missing" now gives one sequence
   (administrator's repair, then restore), says which credentials survive,
   and states that the portal namespace must stay in GitForgeOps `shared`
