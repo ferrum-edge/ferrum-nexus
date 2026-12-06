@@ -3809,8 +3809,9 @@ accepts deletes the same rows, and with `--confirm-api-spec-deletion` the
 `routes` proxies too.
 
 The portal keeps each affected API's catalog status as it was (a published
-API still shows Published). A reconciliation pass ([The signal](#the-signal)) reports deleted proxies and consumers as
-orphaned on the health endpoints and in the log, but a provider's API page
+API still shows Published). A reconciliation pass
+([The signal](#the-signal)) reports deleted proxies and consumers as orphaned
+on the health endpoints and in the log, but a provider's API page
 shows **Gateway deployment missing** only once the API is flagged
 (`gateway_state: repair_required`): in this incident normally by an admin's
 repair, though a provider's own restore attempt that finds the proxy gone
