@@ -2171,7 +2171,13 @@ nothing about accounts, approvals or audit history.
 3. **The Ferrum Edge state** for that namespace: proxies, consumers with
    credentials and ACL groups, plugin configs, upstreams and API specs. Back up
    Edge's database with its own tooling, or use Edge's Admin API `GET /backup`
-   (restore with `POST /restore?confirm=true`; see Edge's
+   with `X-Ferrum-Namespace` set to the portal's namespace (without it Edge
+   exports its default `ferrum` namespace) and no `resources` filter, and
+   check that the response did not carry `X-Data-Source: cached` (a cached
+   export lacks the API specs and their ownership) and that the saved
+   export's resources carry that namespace, or for an empty export that the
+   request (or its Edge audit record) named it (restore with
+   `POST /restore?confirm=true` and the same header; see Edge's
    [backup and restore reference](https://github.com/ferrum-edge/ferrum-edge/blob/v1.0.1/docs/admin_backup_restore.md)).
    Restored into the same namespace on a fresh Edge database (on a SQL backend
    or MongoDB replica set), a full, unfiltered Edge `v1.0.1` database backup of
@@ -2237,8 +2243,9 @@ traffic unless you stop it to copy files):
 
 1. **Stop every Nexus instance.** Pause any other Admin API writers too.
 2. **Back up the Nexus database.**
-3. **Back up Edge** (`GET /backup`, or its database; stop Edge or snapshot
-   consistently if you copy files).
+3. **Back up Edge** (`GET /backup` with `X-Ferrum-Namespace` set to the
+   portal's namespace, checked as in [What to back up](#what-to-back-up), or
+   its database; stop Edge or snapshot consistently if you copy files).
 4. **Start Nexus.**
 
 If Nexus cannot be stopped, back up Nexus first and Edge immediately after.
@@ -2297,7 +2304,10 @@ It is the only way to keep issued credentials working.
 
 1. Stop every Nexus instance.
 2. Restore Edge with its secrets unchanged (its database with Edge stopped, or
-   `POST /restore?confirm=true`) and start it.
+   `POST /restore?confirm=true` with `X-Ferrum-Namespace` set to the portal's
+   namespace, which Edge otherwise takes as `ferrum`, from an export you
+   checked when it was taken as [What to back up](#what-to-back-up)
+   describes: unfiltered, not cached, from that namespace) and start it.
 3. Restore the Nexus database into an **empty** database of the same driver.
 4. Bring Nexus up with the same `NEXUS_SECRET_KEY`, `FERRUM_ADMIN_JWT_SECRET`,
    `FERRUM_ADMIN_JWT_ISSUER` and `FERRUM_NAMESPACE`, and `FERRUM_ADMIN_URL`
@@ -3886,6 +3896,159 @@ If the old Edge database still exists, restoring it is usually better: it keeps
 credentials working, which no repair can. Reconciliation passes never change
 the gateway, so you can run one at any time to decide.
 
+### Sharing the namespace with GitForgeOps
+
+Nexus provisions into the gateway's proxy namespace, so a gateway that is also
+managed with [GitForgeOps](https://github.com/ferrum-edge/ferrum-edge-git-forge-ops)
+has that tool's resources in the same `FERRUM_NAMESPACE`. GitForgeOps decides
+what it may delete per environment with `ownership.mode`:
+
+- **`shared`** directly deletes only rows its own repository applied or
+  adopted (its ledger records them). The proxies, plugins and consumers Nexus
+  creates are left alone unless that ledger records them, for example after
+  an earlier exclusive apply adopted one (step 2 below covers that). Edge
+  still cleans up after any apply's proxy writes, for example an unattached
+  `proxy_group` config that no proxy references any more.
+  **Use `shared` for the namespace Nexus provisions into.**
+- **`exclusive`** prunes every proxy, consumer, upstream and plugin config in
+  its `ownership.namespaces` that its repository does not declare, except rows
+  an API spec import owns, which it deletes only with
+  `--confirm-api-spec-deletion`. Nexus's rows are never in that repository, so
+  the next apply deletes them. The `provisioned-by: ferrum-nexus` label
+  ([attribution](#gateway-resource-attribution)) does not exempt them, and
+  GitForgeOps's large-prune guard (by default 25% of the prunable rows the
+  apply selects) does not stop a few Nexus rows next to a larger repository.
+
+What an exclusive apply with the default `incremental` strategy does to them:
+
+- A `docs_only` API (the default) loses its proxy and its plugin configs, so
+  it answers `404` once each serving data plane has applied the deletion.
+- A `routes` API
+  ([enforcement level](guides/provider-guide.md#enforcement-level)) keeps its
+  proxy, which Edge's spec importer owns, but loses the authentication,
+  access-control and other plugin configs Nexus attached to it. **It keeps
+  serving its declared operations without those controls**: unauthenticated
+  requests reach the backend unless other surviving policy stops them.
+  Reconciliation checks only that the proxy exists, so it reports nothing
+  for this API.
+- Every account, application and provider test consumer is deleted, so
+  issuing credentials or approving access for an affected account fails with
+  `502 EDGE_ERROR`.
+
+The portal keeps each API's catalog status as it was. Every later exclusive
+apply can delete again whatever you restore.
+
+To run both safely:
+
+1. Give the GitForgeOps environment that manages this gateway
+   `ownership.mode: shared` with `apply_strategy: incremental` for the Nexus
+   namespace. GitForgeOps accepts `full_replace` only with `exclusive`, so
+   changing just the mode of a `full_replace` environment leaves an invalid
+   configuration. An `exclusive` environment must not list that namespace in
+   `ownership.namespaces`.
+2. Never declare in the GitForgeOps repository a resource Nexus created
+   (identify them with the inventory in step 3, not only by the label, which
+   an Admin API update can remove). GitForgeOps would overwrite it with the
+   repository's version, or, for a spec-owned row such as a `routes` API's
+   proxy, report an ownership conflict and skip that namespace. When an
+   existing environment switches to `shared`, the switch alone is not enough:
+   shared mode still deletes rows its ledger (`.state/<env>.json`) records
+   once they are no longer declared. Follow GitForgeOps's own procedure for
+   the switch (its `docs/ownership.md`, "Sharing a namespace with other
+   tools", in releases that include
+   ferrum-edge/ferrum-edge-git-forge-ops#808): let older applies finish,
+   remove any Nexus row from the ledger in the same pull request through its
+   [state override](https://github.com/ferrum-edge/ferrum-edge-git-forge-ops/blob/v1.0.1/docs/ownership.md#state-file-trust-model),
+   and check `gitforgeops export` and a live `gitforgeops plan` for the
+   environment before merging.
+3. Before switching any environment to `exclusive`, run `gitforgeops plan`
+   with the new setting against the gateway, with the scope the apply will
+   have (the same environment and credentials, and no local
+   `FERRUM_NAMESPACE`, which GitForgeOps reads as a namespace filter). The
+   plan counts only if it compared live state: it must not report
+   `SKIPPED (no live config available)` or a Live Data Provenance warning.
+   Check every `DELETE` it lists against the portal's own inventory, which holds
+   the ids Nexus created whether or not the gateway kept their labels, and
+   do not switch if one matches or its owner is unclear. On MongoDB the
+   collections and fields have the same names, except that an API's `id` is
+   its document's `_id`:
+
+   ```sql
+   -- Proxies (one per deployed API, including retired APIs).
+   SELECT id, slug, ferrum_proxy_id FROM apis
+     WHERE namespace = '<namespace>' AND ferrum_proxy_id IS NOT NULL;
+   -- Consumers: accounts, applications and provider test consumers. A
+   -- consumer is also the portal's when its live username is one of these
+   -- ferrum_username values (a first consumer's id need not be recorded).
+   SELECT ferrum_consumer_id, ferrum_username FROM consumers
+     WHERE namespace = '<namespace>';
+   SELECT ferrum_consumer_id, ferrum_username FROM gateway_identities
+     WHERE namespace = '<namespace>';
+   -- Plugin configs: first-class, palette, each routes API's spec-generated
+   -- openapi_validator (carrying api_spec_id), and each agent API's five
+   -- spec-owned configs (<ferrum_proxy_id>-nexus-routes, -nexus-mcp,
+   -- -nexus-governor, -nexus-shield, and -nexus-tool-budget).
+   SELECT p.api_id, p.role, p.ferrum_plugin_config_id
+     FROM api_gateway_plugins AS p JOIN apis AS a ON a.id = p.api_id
+     WHERE a.namespace = '<namespace>' AND p.ferrum_plugin_config_id IS NOT NULL;
+   SELECT p.api_id, p.plugin_name, p.ferrum_plugin_config_id
+     FROM api_plugins AS p JOIN apis AS a ON a.id = p.api_id
+     WHERE a.namespace = '<namespace>' AND p.ferrum_plugin_config_id IS NOT NULL;
+   ```
+
+   Nexus also creates the namespace-global `prometheus_metrics` config when
+   a `gateway.metrics_enable` audit event records it (it leaves an operator's
+   existing one alone); that config is the portal's too. A `DELETE` of any
+   other config attached to one of those proxies also breaks that API, so
+   treat it as a match; it may be an operator's policy rather than a Nexus
+   row, so do not move it out of GitForgeOps's management on that ground
+   alone. `plan` cannot preview what `--confirm-api-spec-deletion` deletes on
+   top, which includes every `routes` API's proxy; never run such an apply
+   against the Nexus namespace.
+
+If an exclusive apply already deleted Nexus rows, recovery is not clean:
+
+- **Block first.** Block every route of the Nexus namespace at the ingress in
+  front of Edge, other tools' routes included (the prune may also have
+  deleted a namespace-global policy). A surviving `routes` proxy may be
+  serving without authentication. Keep the block until the end.
+- **Stop the deletions** by switching the GitForgeOps environment to `shared`
+  as step 2 above describes, before restoring anything; otherwise the next
+  apply deletes what you restore.
+- **If consumers were deleted and a backup pair taken before the prune holds
+  the credentials clients use now**, restoring it is the only way to keep
+  those credentials working. A backup brings back only the consumers and
+  credentials it contains: a consumer created, or a key rotated, after it was
+  taken stays lost. Restore the Edge side and the Nexus database together as
+  [Restoring](#restoring) describes. For an Admin API export of the namespace
+  (`GET /backup`), send `POST /restore?confirm=true` with
+  `X-Ferrum-Namespace: <portal namespace>`: without the header Edge selects
+  its default `ferrum` namespace and replaces that instead. That rolls back
+  the whole portal namespace. An Edge database backup instead rolls back every
+  namespace in that Edge database, and a Nexus database restore rolls back
+  everything in the Nexus database; extend the block to everything the restore
+  rolls back. Reapply what changed since the backup (revocations, rotations,
+  the now-shared GitForgeOps apply, other tools' deployments) before reopening
+  ([Recovery and rollback limits](#recovery-and-rollback-limits)).
+- **Otherwise** (no consumer deleted, or no backup holding the current
+  credentials), use the gateway repair (steps 4 to 7 of the [cutover
+  checklist](#cutover-checklist)). Credentials of surviving consumers keep
+  working, but **it revokes the credentials of every account and application
+  consumer it recreates**, so those account holders and applications must
+  issue new ones; providers create new test credentials for their deleted test
+  consumers. **Restore gateway deployment** refuses a surviving `routes` proxy
+  that lost its configs; keep that API blocked until an operator has rebuilt
+  it.
+- **Before lifting the block**, run `POST /api/admin/gateway/reconcile` and
+  check that both `consumers.complete` and `proxies.complete` are `true` with
+  nothing orphaned. Reconciliation does not check plugins, so then confirm
+  that every blocked route has its intended policy back, including any
+  namespace-global controls (such as an IP allowlist) it relied on, and test
+  each API through Edge: a request without credentials is refused, for a
+  requestable API a valid credential without a grant is refused too, and an
+  approved client's request succeeds. Other tools' routes stay blocked until
+  their owners have verified their policy.
+
 ### Keeping this from being a surprise
 
 - Back up the Nexus and Edge databases together ([§5](#5-backup-and-restore)).
@@ -3893,6 +4056,9 @@ the gateway, so you can run one at any time to decide.
 - Use a separate `FERRUM_NAMESPACE` per environment, so a misdirected
   `FERRUM_ADMIN_URL` finds an empty namespace instead of another environment's
   consumers.
+- If GitForgeOps also manages the gateway, keep the Nexus namespace in a
+  `shared` GitForgeOps environment
+  ([Sharing the namespace with GitForgeOps](#sharing-the-namespace-with-gitforgeops)).
 - Alert on `edge.reconciliation.status == "orphaned"` and on the
   `The gateway no longer holds references the portal stored` log line.
 
