@@ -3888,7 +3888,11 @@ To run both safely:
    `--confirm-api-spec-deletion` deletes on top, which includes every
    `routes` API's proxy. Never run such an apply against the Nexus namespace.
 
-If an exclusive apply already deleted Nexus rows:
+If an exclusive apply already deleted Nexus rows, follow the steps below,
+sending every Edge Admin API request in them (reads, backups, restores and
+deletions alike) with `X-Ferrum-Namespace` set to the namespace being
+recovered. Without the header Edge uses its default `ferrum` namespace, where
+the same proxy or spec id can name another row.
 
 1. **Block the traffic first.** Block every route of the Nexus namespace at
    once, at the ingress or load balancer in front of Edge: the Nexus APIs and
@@ -3918,8 +3922,9 @@ If an exclusive apply already deleted Nexus rows:
    backup Edge's tooling took, or a `GET /backup` sent with
    `X-Ferrum-Namespace: <portal namespace>`, with no `resources` filter,
    whose response did not carry `X-Data-Source: cached` (a filtered or
-   cached export omits rows, and `POST /restore` empties the collections it
-   lacks). Without such a pair, use steps 4 and 5. A restore is
+   cached export omits rows, and `POST /restore` clears and repopulates the
+   namespace's proxies, consumers, plugin configs, upstreams and API specs
+   from what the export holds). Without such a pair, use steps 4 and 5. A restore is
    a point-in-time rollback, and its scope depends on the method: Edge's
    `POST /restore?confirm=true` replaces the whole namespace the request
    selects (every row any tool, GitForgeOps included, holds there): send it
@@ -4074,8 +4079,9 @@ If an exclusive apply already deleted Nexus rows:
    carried in the backup, such as `priority_override`. Read each route's
    proxy and effective policy (`GET /proxies/<id>` and
    `GET /plugins/config?applies_to_proxy=<proxy id>`) and check them against
-   that configuration. A complete scan proves only that Edge reported each
-   recorded proxy and consumer it traversed as present, so before reopening a route probe it through Edge
+   that configuration. A complete scan with nothing orphaned proves only
+   that Edge reported every recorded proxy and consumer as present, so
+   before reopening a route probe it through Edge
    with one known-good operation that reaches the backend (not a CORS
    preflight, which the gateway answers itself), and confirm from the
    backend (its log, or a marker in its response) which probes reached it.
