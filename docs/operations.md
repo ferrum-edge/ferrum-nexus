@@ -3891,7 +3891,11 @@ If an exclusive apply already deleted Nexus rows:
 3. **With the matching backup pair**, an Edge backup taken before the prune
    and the Nexus backup taken with it ([§5](#5-backup-and-restore)), restoring
    both keeps client credentials working, which no repair can; skip steps 4
-   and 5. Without the matching Nexus backup, use steps 4 and 5. A restore is
+   and 5. The Edge half must be a full copy of the namespace: a database
+   backup Edge's tooling took, or a `GET /backup` with no `resources` filter
+   whose response did not carry `X-Data-Source: cached` (a filtered or
+   cached export omits rows, and `POST /restore` empties the collections it
+   lacks). Without such a pair, use steps 4 and 5. A restore is
    a point-in-time rollback, and its scope depends on the method: Edge's
    `POST /restore?confirm=true` replaces the whole namespace (every row any
    tool, GitForgeOps included, holds there), while restoring Edge's database
@@ -3954,8 +3958,10 @@ If an exclusive apply already deleted Nexus rows:
    `GET /api-specs?proxy_id=<ferrum_proxy_id>` and
    `DELETE /api-specs/<spec id>`; for a `docs_only` API,
    `DELETE /proxies/<id>?cleanup_orphaned_upstream=false`, which keeps an
-   upstream no other proxy references. If Edge refuses the deletion, keep the
-   API blocked and resolve that first. The repair in step 5 flags the API
+   upstream no other proxy references. Either deletion also removes every
+   `proxy_group` config in the namespace that no proxy references any more,
+   not only this proxy's; step 7 compares the namespace with this backup. If
+   Edge refuses the deletion, keep the API blocked and resolve that first. The repair in step 5 flags the API
    for a rebuild, which gives the proxy a new id and only what the portal
    stores; step 7 puts the operator's settings back from this backup.
 5. **Repair.** A `super_admin` acts first:
@@ -4010,9 +4016,13 @@ If an exclusive apply already deleted Nexus rows:
    settings that survived the prune. Then restore it on every affected
    proxy, rebuilt or not: its configs and memberships (a `proxy_group`
    membership on every intended member), its proxy fields and the upstream
-   it referenced, and any missing global or `proxy_group` config. Leave out configs a spec import generated (they
+   it referenced, and any missing global or `proxy_group` config, including
+   one step 4's deletions swept (compare every config in the namespace with
+   the step 4 backup). Do not re-add configs a spec import generated (they
    carry an `api_spec_id`, like a `routes` API's `openapi_validator`): the
-   rebuild's own import recreated them under new ids. Read each route's
+   rebuild's own import recreated them under new ids. Instead reapply to
+   each new generated config the operator-owned fields its predecessor
+   carried in the backup, such as `priority_override`. Read each route's
    proxy and effective policy (`GET /proxies/<id>` and
    `GET /plugins/config?applies_to_proxy=<proxy id>`) and check them against
    that configuration. A complete scan proves only that the recorded proxies
