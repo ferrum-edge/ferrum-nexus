@@ -3810,8 +3810,10 @@ To run both safely:
 3. Before switching any environment to `exclusive`, run `gitforgeops plan`
    with the new setting against the gateway, with the scope the apply will
    have (the same environment and credentials, and no local
-   `FERRUM_NAMESPACE`, which GitForgeOps reads as a namespace filter). Check
-   every `DELETE` it lists against the portal's own inventory, which holds
+   `FERRUM_NAMESPACE`, which GitForgeOps reads as a namespace filter). The
+   plan counts only if it compared live state: it must not report
+   `SKIPPED (no live config available)` or a Live Data Provenance warning.
+   Check every `DELETE` it lists against the portal's own inventory, which holds
    the ids Nexus created whether or not the gateway kept their labels, and
    do not switch if one matches or its owner is unclear. On MongoDB the
    collections and fields have the same names, except that an API's `id` is
@@ -3838,8 +3840,13 @@ To run both safely:
      WHERE a.namespace = '<namespace>' AND p.ferrum_plugin_config_id IS NOT NULL;
    ```
 
-   Any other config attached to one of those proxies belongs to that API as
-   well. `plan` cannot preview what `--confirm-api-spec-deletion` deletes on
+   Nexus also creates the namespace-global `prometheus_metrics` config when
+   a `gateway.metrics_enable` audit event records it (it leaves an operator's
+   existing one alone); that config is the portal's too. A `DELETE` of any
+   other config attached to one of those proxies also breaks that API, so
+   treat it as a match; it may be an operator's policy rather than a Nexus
+   row, so do not move it out of GitForgeOps's management on that ground
+   alone. `plan` cannot preview what `--confirm-api-spec-deletion` deletes on
    top, which includes every `routes` API's proxy; never run such an apply
    against the Nexus namespace.
 
@@ -3863,15 +3870,19 @@ If an exclusive apply already deleted Nexus rows, recovery is not clean:
   now-shared GitForgeOps apply, other tools' deployments) before reopening
   ([Recovery and rollback limits](#recovery-and-rollback-limits)).
 - **Without one**, use the gateway repair (steps 4 to 7 of the
-  [cutover checklist](#cutover-checklist)). **It revokes every credential the
-  deleted consumers held**, so every affected account holder and application
-  must issue new ones. **Restore gateway deployment** refuses a surviving
+  [cutover checklist](#cutover-checklist)). **It revokes the credentials of
+  every account and application consumer it recreates**, so those account
+  holders and applications must issue new ones; providers create new test
+  credentials for their deleted test consumers. **Restore gateway deployment** refuses a surviving
   `routes` proxy that lost its configs; keep that API blocked until an
   operator has rebuilt it.
 - **Before lifting the block**, run `POST /api/admin/gateway/reconcile` and
   check that both `consumers.complete` and `proxies.complete` are `true` with
-  nothing orphaned, then test each API through Edge: a request without
-  credentials is refused and an approved client's request succeeds.
+  nothing orphaned. Reconciliation does not check plugins, so then test each
+  API through Edge: a request without credentials is refused, for a
+  requestable API a valid credential without a grant is refused too, and an
+  approved client's request succeeds. Keep other tools' routes blocked until
+  their owners have verified their policy.
 
 ### Keeping this from being a surprise
 

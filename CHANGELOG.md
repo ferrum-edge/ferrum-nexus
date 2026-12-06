@@ -21,9 +21,9 @@ notes remain at their respective git tags.
   plan against the portal's own inventory before any switch to exclusive,
   and a short recovery path: block the namespace's routes, stop the
   deletions, restore the matching Edge and Nexus backup pair with
-  `X-Ferrum-Namespace` (otherwise the gateway repair, which revokes every
-  client credential), then run reconciliation and test each API before
-  reopening it. Edge backup and restore in §5 now send `X-Ferrum-Namespace`
+  `X-Ferrum-Namespace` (otherwise the gateway repair, which revokes the
+  credentials of every client consumer it recreates), then run
+  reconciliation and test each API before reopening it. Edge backup and restore in §5 now send `X-Ferrum-Namespace`
   for the portal namespace, since without it Edge uses `ferrum`. The provider
   guide's "Gateway deployment missing" now gives one sequence
   (administrator's repair, then restore), says which credentials survive,
