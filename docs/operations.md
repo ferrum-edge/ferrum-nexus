@@ -2020,7 +2020,11 @@ nothing about accounts, approvals or audit history.
 3. **The Ferrum Edge state** for that namespace: proxies, consumers with
    credentials and ACL groups, plugin configs, upstreams and API specs. Back up
    Edge's database with its own tooling, or use Edge's Admin API `GET /backup`
-   (restore with `POST /restore?confirm=true`; see Edge's
+   with `X-Ferrum-Namespace` set to the portal's namespace (without it Edge
+   exports its default `ferrum` namespace), and check that the saved export's
+   resources carry that namespace, or for an empty export that the request
+   (or its Edge audit record) named it (restore with
+   `POST /restore?confirm=true` and the same header; see Edge's
    [backup and restore reference](https://github.com/ferrum-edge/ferrum-edge/blob/v1.0.1/docs/admin_backup_restore.md)).
    Restored into the same namespace on a fresh Edge database (on a SQL backend
    or MongoDB replica set), a full, unfiltered Edge `v1.0.1` database backup of
@@ -2086,8 +2090,9 @@ traffic unless you stop it to copy files):
 
 1. **Stop every Nexus instance.** Pause any other Admin API writers too.
 2. **Back up the Nexus database.**
-3. **Back up Edge** (`GET /backup`, or its database; stop Edge or snapshot
-   consistently if you copy files).
+3. **Back up Edge** (`GET /backup` with `X-Ferrum-Namespace` set to the
+   portal's namespace, checked as in [What to back up](#what-to-back-up), or
+   its database; stop Edge or snapshot consistently if you copy files).
 4. **Start Nexus.**
 
 If Nexus cannot be stopped, back up Nexus first and Edge immediately after.
@@ -2147,7 +2152,8 @@ It is the only way to keep issued credentials working.
 1. Stop every Nexus instance.
 2. Restore Edge with its secrets unchanged (its database with Edge stopped, or
    `POST /restore?confirm=true` with `X-Ferrum-Namespace` set to the portal's
-   namespace, which Edge otherwise takes as `ferrum`) and start it.
+   namespace, which Edge otherwise takes as `ferrum`, from an export whose
+   source namespace you checked when it was taken) and start it.
 3. Restore the Nexus database into an **empty** database of the same driver.
 4. Bring Nexus up with the same `NEXUS_SECRET_KEY`, `FERRUM_ADMIN_JWT_SECRET`,
    `FERRUM_ADMIN_JWT_ISSUER` and `FERRUM_NAMESPACE`, and `FERRUM_ADMIN_URL`
@@ -4015,9 +4021,12 @@ If an exclusive apply already deleted Nexus rows:
    report a complete scan, so check the rest against Edge by id from the
    inventory. Neither `all: true` nor a repair by `user_ids` or `api_ids`
    reaches a reference outside the scan, so a missing one found that way has
-   no repair through this endpoint: keep the affected routes blocked and
-   recover it separately (from a backup, or by rebuilding the account's or
-   API's gateway rows by hand). For a repair entry with an
+   no repair through this endpoint. For a missing proxy, the owner or an
+   admin runs `POST /api/apis/:id/restore-gateway`, which confirms the
+   absence itself and rebuilds the API wherever it sits in the scan. For a
+   missing consumer, keep its routes blocked and recover it from a backup;
+   do not recreate it by hand, since an empty consumer passes the scan while
+   its old credential rows still read active. For a repair entry with an
    `error`, re-scan and repair again, by `user_ids` or `api_ids`, whatever is
    still reported orphaned. Some errors leave nothing to retry: a consumer
    whose repair failed after it was recreated is no longer orphaned, but its
