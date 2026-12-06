@@ -598,8 +598,11 @@ it and choose the recovery in the operations guide,
 which may be a backup restore rather than the repair; otherwise they run the
 repair.
 
-Once the banner shows, choose **Restore gateway deployment**. It rebuilds the
-proxy, authentication and access control from what the portal holds. Grants
+Once the banner shows, choose **Restore gateway deployment**. If a GitOps
+prune may be the cause, wait first, even if the banner was already shown,
+until your administrator confirms that the deletions have stopped and that
+this restore is part of their recovery. It rebuilds the proxy,
+authentication and access control from what the portal holds. Grants
 carry over. Existing client credentials keep working only for clients whose
 gateway consumer survived. If the gateway lost its client consumers too (a
 rebuilt gateway, or a GitOps tool such as GitForgeOps in `exclusive` mode

@@ -27,10 +27,11 @@ notes remain at their respective git tags.
   every client consumer it recreates), then run reconciliation and test each
   API before reopening it. Edge backup and restore in §5 now send
   `X-Ferrum-Namespace` for the portal namespace, since without it Edge uses
-  `ferrum`. The provider guide's "Gateway deployment missing" now gives one
-  sequence (administrator's repair, then restore), says which credentials
-  survive, and states that the portal namespace must stay in GitForgeOps
-  `shared` mode (#790; GitForgeOps side:
+  `ferrum`. The provider guide's "Gateway deployment missing" now has
+  providers wait for the administrator's recovery after a suspected
+  GitForgeOps prune, gives the repair path (administrator's repair, then
+  restore), says which credentials survive, and states that the portal
+  namespace must stay in GitForgeOps `shared` mode (#790; GitForgeOps side:
   ferrum-edge/ferrum-edge-git-forge-ops#808).
 
 ## [1.0.0] - 2026-12-04
