@@ -14,8 +14,8 @@ notes remain at their respective git tags.
   deletes, with its default incremental apply, the client consumers and
   plugin configs Nexus created and the proxy of every `docs_only` API, which
   then answers `404`. A `routes` API keeps its spec-owned proxy but loses its
-  authentication, access-control and other configs, so it serves without
-  them. The section says to use GitForgeOps `shared` mode with `incremental`
+  authentication, access-control and other configs, so it serves its
+  declared operations without them. The section says to use GitForgeOps `shared` mode with `incremental`
   apply, which ledger (through GitForgeOps's state override), declaration and
   plan checks a switch to shared needs, how to check a correctly scoped plan
   against the portal's own inventory before switching to exclusive, and a

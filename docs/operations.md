@@ -3768,8 +3768,10 @@ each API was published. With the default `incremental` apply:
   above). The authentication, access-control, rate-limit, CORS and palette
   configs (an IP restriction, for example) Nexus attached to it afterwards are
   ordinary rows, and the apply deletes them. Edge detaches them from the
-  proxy, so **the API keeps serving without them**: any caller reaches the
-  backend. Reconciliation checks only that the proxy exists, so it reports
+  proxy, so **the API keeps serving its declared operations without those
+  controls**: with its authenticator gone and no other one applying, any
+  caller reaches the backend (the spec's own validator still refuses
+  undeclared paths and methods). Reconciliation checks only that the proxy exists, so it reports
   nothing for this API, and **Restore gateway deployment** refuses the proxy
   because it no longer matches the deployment.
 - Every account, application and provider test consumer is deleted, so
@@ -3786,8 +3788,10 @@ does). Otherwise it deletes the same rows, and with
 The portal keeps showing every affected API as published. A reconciliation
 pass ([The signal](#the-signal)) reports deleted proxies and consumers as
 orphaned on the health endpoints and in the log, but a provider's API page
-shows **Gateway deployment missing** only after an admin's repair has flagged
-the API (`gateway_state: repair_required`). A later exclusive apply can
+shows **Gateway deployment missing** only once the API is flagged
+(`gateway_state: repair_required`): in this incident normally by an admin's
+repair, though a provider's own restore attempt that finds the proxy gone
+and then fails leaves the same flag. A later exclusive apply can
 delete again whatever you restore.
 
 To run both safely:
@@ -4017,8 +4021,11 @@ If an exclusive apply already deleted Nexus rows:
    proxy, rebuilt or not: its configs and memberships (a `proxy_group`
    membership on every intended member), its proxy fields and the upstream
    it referenced, and any missing global or `proxy_group` config, including
-   one step 4's deletions swept (compare every config in the namespace with
-   the step 4 backup). Do not re-add configs a spec import generated (they
+   one step 4's deletions swept. Edge removes every `proxy_group` config no
+   proxy references whenever a proxy is updated or deleted, so attach each
+   recreated group to its members before any other proxy write, recreate a
+   deliberately unattached group only after the last one, and finally
+   compare every config in the namespace with the step 4 backup. Do not re-add configs a spec import generated (they
    carry an `api_spec_id`, like a `routes` API's `openapi_validator`): the
    rebuild's own import recreated them under new ids. Instead reapply to
    each new generated config the operator-owned fields its predecessor

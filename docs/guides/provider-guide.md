@@ -587,10 +587,12 @@ metrics credential; see the operations guide.
 
 The Overview shows **Gateway deployment missing** when the portal has flagged
 your API's deployment for a rebuild (`gateway_state: repair_required`). After
-a gateway rebuild or a GitOps tool's prune, that flag is set by your
-administrator's gateway repair, which finds the proxy gone; a recovery after
-an interrupted enforcement change can set it too. If your URL fails and the
-banner is not shown, ask your administrator: the repair has to run first.
+a gateway rebuild or a GitOps tool's prune, that flag is normally set by your
+administrator's gateway repair, which finds the proxy gone and also recreates
+lost client consumers; a recovery after an interrupted enforcement change, or
+a restore that found the proxy gone and then failed, can set it too. If your
+URL fails and the banner is not shown, ask your administrator to run the
+repair first.
 
 Once the banner shows, choose **Restore gateway deployment**. It rebuilds the
 proxy, authentication and access control from what the portal holds. Grants
@@ -600,9 +602,10 @@ rebuilt gateway, or a GitOps tool such as GitForgeOps in `exclusive` mode
 pruning the namespace), the repair recreated them and revoked their
 credentials, so those clients must issue new ones.
 
-A GitOps tool can also delete only an API's authentication and access-control
-configs. With `routes` [enforcement](#enforcement-level) the proxy stays and
-the API serves without authentication; tell your administrator at once.
+A GitOps tool can also delete only an API's plugin configs. With `routes`
+[enforcement](#enforcement-level) the proxy stays and keeps serving its
+declared operations without the deleted controls, without authentication if
+its authenticator was deleted; tell your administrator at once.
 
 GitForgeOps must manage the portal's namespace in `shared` mode and must not
 own it in `exclusive` mode, or a later apply can delete again what you
