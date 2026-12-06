@@ -3931,9 +3931,9 @@ the same proxy or spec id can name another row.
    pause every other writer to the namespace's gateway configuration: other
    tools' deployments, operators' Admin API changes, and portal changes
    (keep the portal closed to everyone but the recovery operators). Allow
-   only the recovery's own writes: step 2's shared GitForgeOps apply, step
-   3's restore and replays, step 5's repair, restores and probe credentials,
-   and step 7's replay.
+   only the writes this procedure prescribes: step 2's shared GitForgeOps
+   apply, step 3's restore and replays, step 4's deletions, step 5's repair,
+   restores and probe credentials, and step 7's replay.
 2. **Stop the deletions.** Switch that GitForgeOps environment to `shared`
    with `incremental` apply as step 2 above describes,
    older applies drained and the ledger, declaration and plan checks done,
@@ -3957,9 +3957,11 @@ the same proxy or spec id can name another row.
    resources belong to that namespace, since without the header Edge
    selects `ferrum` and rewrites the restored rows into it. Restoring Edge's
    database with its own tooling rolls back every namespace in that
-   database. Across
-   that scope, rows added since the backup disappear, and grants, accounts,
-   keys and credentials revoked or rotated since come back. Stopping Nexus
+   database. Across that scope, rows added since the backup disappear, and
+   grants, accounts, keys and credentials revoked or rotated since come back;
+   a full export also rolls back the namespace's gateway trust bundles (a
+   root revoked since comes back, one installed since goes) and its
+   registry record, which no GitForgeOps apply sends. Stopping Nexus
    does not stop Edge from serving, so **extend the block of step 1 to Edge's
    traffic, and its writer pause, to the whole restore scope** before
    restoring, and hold both through the replay and step 7. Then restore the
@@ -3968,9 +3970,10 @@ the same proxy or spec id can name another row.
    every change made since the snapshot across the restored scope: re-run the
    GitForgeOps apply (only with step 2's shared configuration merged; an
    exclusive one would prune the restored rows again) and any other tool's
-   deployment, and reapply every later
-   account, grant and credential revocation and rotation
-   ([Recovery and rollback limits](#recovery-and-rollback-limits)). The
+   deployment, reapply every later account, grant and credential revocation
+   and rotation ([Recovery and rollback limits](#recovery-and-rollback-limits)),
+   and reapply later trust bundle and namespace registry changes, checking
+   the intended trust on every serving data plane. The
    restore also brings back rows retired since the snapshot, such as routes
    and consumers any tool deleted; GitForgeOps no longer tracks the ones it
    deleted and leaves them live as unmanaged. Compare the restored inventory,
@@ -4062,12 +4065,10 @@ the same proxy or spec id can name another row.
    no repair through this endpoint. For a missing proxy, the owner or an
    admin runs `POST /api/apis/:id/restore-gateway`, which confirms the
    absence itself and rebuilds the API wherever it sits in the scan. For a
-   missing consumer, keep its routes blocked and recover it from a backup;
-   do not recreate it by hand, since an empty consumer passes the scan while
-   its old credential rows still read active. A restored consumer comes back
-   as it was then, so [reconcile](#reconciling-one) its credentials and
-   check its ACL groups against its current active grants, removing what
-   Nexus has since revoked, before its routes reopen. For a repair entry with an
+   missing consumer, keep its routes blocked: this procedure has no safe
+   way to recover it short of step 3's paired restore. Do not recreate it
+   by hand, since an empty consumer passes the scan while its old credential
+   rows still read active. For a repair entry with an
    `error`, re-scan and repair again, by `user_ids` or `api_ids`, whatever is
    still reported orphaned. Some errors leave nothing to retry: a consumer
    whose repair failed after it was recreated is no longer orphaned, but its
@@ -4102,11 +4103,14 @@ the same proxy or spec id can name another row.
    deliberately unattached group only after the last one, and finally
    compare every config in the namespace with the step 4 backup (after a
    paired restore, with the restored configuration plus the changes
-   replayed in step 3). Do not re-add configs a spec import generated (they
-   carry an `api_spec_id`, like a `routes` API's `openapi_validator`): the
-   rebuild's own import recreated them under new ids. Instead reapply to
-   each new generated config the operator-owned fields its predecessor
-   carried in the backup, such as `priority_override`. Read each route's
+   replayed in step 3). Do not re-add configs the rebuild recreated under
+   new ids: those a spec import generated (they carry an `api_spec_id`, like
+   a `routes` API's `openapi_validator`) and the authentication,
+   access-control, rate-limit, CORS and palette configs Nexus rebuilt from
+   its settings. Instead match each old config to its replacement (by
+   generated name, or by the portal's role or palette entry) and reapply the
+   operator-owned fields its predecessor carried in the backup, such as
+   `priority_override`, to the current id. Read each route's
    proxy and effective policy (`GET /proxies/<id>` and
    `GET /plugins/config?applies_to_proxy=<proxy id>`) and check them against
    that configuration. A complete scan with nothing orphaned proves only
