@@ -5081,7 +5081,11 @@ function rewriteRelativeTarget(
     : decodeCommonMarkDestination(
         isAngleBracketed ? trimmed.slice(1, -1).replace(/^[ \t]+|[ \t]+$/g, '') : trimmed,
       );
-  if (!unwrapped || unwrapped.startsWith('//') || /^[A-Za-z][A-Za-z0-9+.-]*:/.test(unwrapped)) {
+  if (
+    (!unwrapped && isImage) ||
+    unwrapped.startsWith('//') ||
+    /^[A-Za-z][A-Za-z0-9+.-]*:/.test(unwrapped)
+  ) {
     return rawTarget;
   }
 
@@ -5231,7 +5235,13 @@ function parseInlineLinkTail(text, openParenIdx, { allowBlockquoteContinuation =
   }
 
   const targetEnd = j;
-  if (targetEnd <= targetStart) return null;
+  if (targetEnd <= targetStart) {
+    // CommonMark §6.3 allows empty inline destinations such as `[Changelog]()` or `[Space]( )`.
+    if (text[j] === ')') {
+      return { targetStart, targetEnd, closeIdx: j };
+    }
+    return null;
+  }
 
   let k = skipInlineWhitespace(text, targetEnd, allowBlockquoteContinuation);
   const hadWhitespace = k > targetEnd;
@@ -6350,6 +6360,197 @@ function scanSingleLineUnclosedHtml(str) {
   return { cutBeforeUnclosedLt, closeTags };
 }
 
+function markMultilineLinksAtomic(lines, midAtomicLine) {
+  const state = createMarkdownState();
+  const commentEnd = ['-', '-', '>'].join('');
+  let paraLines = [];
+  let paraIndices = [];
+  let paraBqDepth = 0;
+
+  function flushPara() {
+    if (paraLines.length < 2) {
+      paraLines = [];
+      paraIndices = [];
+      paraBqDepth = 0;
+      return;
+    }
+    const joined = paraLines.join('\n');
+    const lineStarts = [];
+    let offset = 0;
+    for (let k = 0; k < paraLines.length; k += 1) {
+      lineStarts.push(offset);
+      offset += paraLines[k].length + 1;
+    }
+    const indexToParaPos = (charIdx) => {
+      let lo = 0;
+      let hi = lineStarts.length - 1;
+      while (lo < hi) {
+        const mid = Math.ceil((lo + hi) / 2);
+        if (lineStarts[mid] <= charIdx) lo = mid;
+        else hi = mid - 1;
+      }
+      return lo;
+    };
+    const allowBq = paraBqDepth > 0;
+    let i = 0;
+    while (i < joined.length) {
+      const ch = joined[i];
+      if (ch === '\\' && i + 1 < joined.length) {
+        i += 2;
+        continue;
+      }
+      if (ch === '`') {
+        let ticks = 1;
+        while (i + ticks < joined.length && joined[i + ticks] === '`') ticks += 1;
+        const closeIdx = findClosingCodeSpan(joined, i + ticks, ticks);
+        if (closeIdx !== -1) {
+          i = closeIdx + ticks;
+          continue;
+        }
+        i += ticks;
+        continue;
+      }
+      if (joined.startsWith('<!--', i)) {
+        const closeIdx = joined.indexOf(commentEnd, i + 4);
+        if (closeIdx !== -1) {
+          i = closeIdx + 3;
+          continue;
+        }
+        i += 4;
+        continue;
+      }
+      if (ch === '<') {
+        const autoEnd = findAutolinkEnd(joined, i);
+        if (autoEnd !== -1) {
+          i = autoEnd + 1;
+          continue;
+        }
+        const tagEnd = findInlineHtmlTagEnd(joined, i, { blockquoteDepth: paraBqDepth });
+        if (tagEnd !== -1) {
+          const startPos = indexToParaPos(i);
+          const endPos = indexToParaPos(tagEnd);
+          for (let p = startPos; p < endPos; p += 1) {
+            midAtomicLine[paraIndices[p]] = 1;
+          }
+          i = tagEnd + 1;
+          continue;
+        }
+      }
+      if (ch === '[') {
+        const closeBracket = findMatchingBracket(joined, i, {
+          allowNested: true,
+          allowBlockquoteContinuation: allowBq,
+        });
+        if (closeBracket !== -1) {
+          let endIdx = -1;
+          if (joined[closeBracket + 1] === '(') {
+            const tail = parseInlineLinkTail(joined, closeBracket + 1, {
+              allowBlockquoteContinuation: allowBq,
+            });
+            if (tail) endIdx = tail.closeIdx;
+          } else if (joined[closeBracket + 1] === '[') {
+            const refClose = findMatchingBracket(joined, closeBracket + 1, {
+              allowNested: false,
+              allowBlockquoteContinuation: allowBq,
+            });
+            if (refClose !== -1) endIdx = refClose;
+          } else {
+            endIdx = closeBracket;
+          }
+          if (endIdx !== -1) {
+            const startPos = indexToParaPos(i);
+            const endPos = indexToParaPos(endIdx);
+            for (let p = startPos; p < endPos; p += 1) {
+              midAtomicLine[paraIndices[p]] = 1;
+            }
+          }
+        }
+      }
+      i += 1;
+    }
+    paraLines = [];
+    paraIndices = [];
+    paraBqDepth = 0;
+  }
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const info = classifyMarkdownLine(lines, i, state);
+    if (
+      info.kind === 'fence' ||
+      info.kind === 'indented-code' ||
+      info.kind === 'html-block' ||
+      info.isBlank ||
+      info.isBlockBoundary
+    ) {
+      flushPara();
+      continue;
+    }
+    if (info.matchedListMarker || info.isFootnoteDefStart) {
+      flushPara();
+    }
+    if (paraLines.length === 0) {
+      paraBqDepth = info.blockquoteDepth;
+    } else if (info.blockquoteDepth > paraBqDepth) {
+      flushPara();
+      paraBqDepth = info.blockquoteDepth;
+    }
+    paraLines.push(lines[i]);
+    paraIndices.push(i);
+  }
+  flushPara();
+}
+
+function findUnclosedInlineLinkStart(str) {
+  const commentEnd = ['-', '-', '>'].join('');
+  let i = 0;
+  while (i < str.length) {
+    const ch = str[i];
+    if (ch === '\\' && i + 1 < str.length) {
+      i += 2;
+      continue;
+    }
+    if (ch === '`') {
+      let ticks = 1;
+      while (i + ticks < str.length && str[i + ticks] === '`') ticks += 1;
+      const closeIdx = findClosingCodeSpan(str, i + ticks, ticks);
+      if (closeIdx !== -1) {
+        i = closeIdx + ticks;
+        continue;
+      }
+      i += ticks;
+      continue;
+    }
+    if (str.startsWith('<!--', i)) {
+      const closeIdx = str.indexOf(commentEnd, i + 4);
+      if (closeIdx !== -1) {
+        i = closeIdx + 3;
+        continue;
+      }
+      break;
+    }
+    if (ch === '[') {
+      const closeBracket = findMatchingBracket(str, i, { allowNested: true });
+      if (closeBracket === -1) return i;
+      if (str[closeBracket + 1] === '(') {
+        const tail = parseInlineLinkTail(str, closeBracket + 1);
+        if (!tail) return i;
+        i = tail.closeIdx + 1;
+        continue;
+      }
+      if (str[closeBracket + 1] === '[') {
+        const refClose = findMatchingBracket(str, closeBracket + 1, { allowNested: false });
+        if (refClose === -1) return i;
+        i = refClose + 1;
+        continue;
+      }
+      i = closeBracket + 1;
+      continue;
+    }
+    i += 1;
+  }
+  return -1;
+}
+
 /**
  * Bound a release notes body to GitHub's 125,000-character Releases API cap,
  * cutting on a clean Markdown block boundary whenever possible, preserving any
@@ -6388,14 +6589,15 @@ export function boundReleaseNotesBody(
   const lines = body.split('\n');
   const commentEnd = ['-', '-', '>'].join('');
   const allBodyDefs = collectDefinitionsInMarkdown(lines);
-  // Treat multiline footnotes and multiline link definitions as atomic blocks
-  // so truncation never publishes a half-cut footnote or broken link definition.
+  // Treat multiline footnotes, multiline link definitions, and multiline inline
+  // links/HTML tags as atomic blocks so truncation never cuts them in half.
   const midAtomicLine = new Uint8Array(lines.length);
   for (const [start, end] of allBodyDefs.atomicRanges) {
     for (let k = start; k < end && k < lines.length; k += 1) {
       midAtomicLine[k] = 1;
     }
   }
+  markMultilineLinksAtomic(lines, midAtomicLine);
 
   function buildCandidatePrefix(prefixBudget) {
     if (prefixBudget <= 0) return '';
@@ -6517,11 +6719,17 @@ export function boundReleaseNotesBody(
       return '';
     }
 
-    // Single oversized first line: drop incomplete fence openers, and close any
-    // open raw/collapsible HTML containers (e.g. `<pre>`, `<details>`, `<!--`)
-    // preserving any leading blockquote markers before appending the notice.
+    // Single oversized first line: never slice through a multiline atomic block
+    // (footnote/link def/multiline link), a footnote definition, or a fence opener;
+    // close any open raw/collapsible HTML containers preserving blockquote markers.
     const firstBq = stripBlockquoteMarkers(lines[0]);
-    if (/^ {0,3}(?:`{3,}|~{3,})/.test(firstBq.rest)) return '';
+    if (
+      midAtomicLine[0] === 1 ||
+      FOOTNOTE_DEF_START_PATTERN.test(firstBq.rest) ||
+      /^ {0,3}(?:`{3,}|~{3,})/.test(firstBq.rest)
+    ) {
+      return '';
+    }
     const singleBqPrefix = firstBq.depth > 0 ? '> '.repeat(firstBq.depth) : '';
     let sliceLimit = Math.max(0, prefixBudget - 1);
     for (let pass = 0; pass < 4; pass += 1) {
@@ -6530,6 +6738,12 @@ export function boundReleaseNotesBody(
       let scan = scanSingleLineUnclosedHtml(rawSlice);
       if (scan.cutBeforeUnclosedLt !== -1) {
         rawSlice = rawSlice.slice(0, scan.cutBeforeUnclosedLt).trimEnd();
+        if (rawSlice === '' || stripBlockquoteMarkers(rawSlice).rest.trim() === '') return '';
+        scan = scanSingleLineUnclosedHtml(rawSlice);
+      }
+      const unclosedLinkIdx = findUnclosedInlineLinkStart(rawSlice);
+      if (unclosedLinkIdx !== -1) {
+        rawSlice = rawSlice.slice(0, unclosedLinkIdx).trimEnd();
         if (rawSlice === '' || stripBlockquoteMarkers(rawSlice).rest.trim() === '') return '';
         scan = scanSingleLineUnclosedHtml(rawSlice);
       }

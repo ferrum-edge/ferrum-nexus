@@ -3861,8 +3861,14 @@ test('verifyReleaseTag rejects stale package-lock.json versions and rewriteRelat
       '[Keep angle](<https://github.com/ferrum-edge/ferrum-nexus/blob/abc123/docs/operations.md>)',
     ),
   );
-  assert.ok(out.includes('[Empty]()'));
-  assert.ok(out.includes('[Empty angle](<>)'));
+  assert.ok(
+    out.includes('[Empty](https://github.com/ferrum-edge/ferrum-nexus/blob/abc123/CHANGELOG.md)'),
+  );
+  assert.ok(
+    out.includes(
+      '[Empty angle](<https://github.com/ferrum-edge/ferrum-nexus/blob/abc123/CHANGELOG.md>)',
+    ),
+  );
 });
 
 test('verifyReleaseTag validates lockfile entries by resolved workspace path and rewriteRelativeLinks resolves cross-branch GitHub links', (t) => {
@@ -4887,6 +4893,81 @@ test('resolveReleaseNotes and CLI bound oversized release notes to GitHub 125,00
     },
   );
   assert.match(npxOut, /Verified release tag v1\.2\.3/);
+
+  // 21. Truncation never cuts a multiline blockquoted Markdown link in half and never slices
+  // an oversized first-line multiline footnote definition.
+  const bqLinkCutoff = [
+    '> Intro summary.',
+    '>',
+    '> [Upgrade guide](',
+    `> https://github.com/ferrum-edge/ferrum-nexus/blob/abc123/docs/operations.md?p=${'x'.repeat(300)})`,
+  ].join('\n');
+  const boundedBqLink = boundReleaseNotesBody(bqLinkCutoff, {
+    source: 'CHANGELOG.md',
+    repo: 'ferrum-edge/ferrum-nexus',
+    ref: 'abc123',
+    maxChars: 340,
+  });
+  assert.equal(boundedBqLink.truncated, true);
+  assert.ok(boundedBqLink.body.length <= 340);
+  assert.ok(boundedBqLink.body.includes('> Intro summary.'));
+  assert.ok(!boundedBqLink.body.includes('[Upgrade guide]('));
+
+  const oversizedFirstFn = [
+    `[^huge]: ${'z'.repeat(600)}`,
+    '',
+    '    Second paragraph of the huge footnote.',
+  ].join('\n');
+  const boundedHugeFn = boundReleaseNotesBody(oversizedFirstFn, {
+    source: 'CHANGELOG.md',
+    repo: 'ferrum-edge/ferrum-nexus',
+    ref: 'abc123',
+    maxChars: 340,
+  });
+  assert.equal(boundedHugeFn.truncated, true);
+  assert.ok(boundedHugeFn.body.length <= 340);
+  assert.ok(!boundedHugeFn.body.includes('[^huge]:'));
+
+  // 22. Empty self-links (`[Changelog]()`, `[Angle](<>)`, `[here]: <>`, `<a href="">`) rewrite
+  // to the commit-pinned source file while empty image `src=""` remains untouched.
+  writeFileSync(
+    join(root, 'CHANGELOG.md'),
+    [
+      '## [2.0.0]',
+      '',
+      'See [Changelog](), [Angle](<>), [Ref][here], <a href="">Html</a>, and <img src="" alt="x">.',
+      '',
+      '[here]: <>',
+    ].join('\n'),
+  );
+  const selfLinks = resolveReleaseNotes({
+    root,
+    tag: 'v2.0.0',
+    repo: 'ferrum-edge/ferrum-nexus',
+    ref: 'abc123',
+  });
+  assert.equal(selfLinks.source, 'CHANGELOG.md');
+  assert.ok(
+    selfLinks.body.includes(
+      '[Changelog](https://github.com/ferrum-edge/ferrum-nexus/blob/abc123/CHANGELOG.md)',
+    ),
+  );
+  assert.ok(
+    selfLinks.body.includes(
+      '[Angle](<https://github.com/ferrum-edge/ferrum-nexus/blob/abc123/CHANGELOG.md>)',
+    ),
+  );
+  assert.ok(
+    selfLinks.body.includes(
+      '[here]: <https://github.com/ferrum-edge/ferrum-nexus/blob/abc123/CHANGELOG.md>',
+    ),
+  );
+  assert.ok(
+    selfLinks.body.includes(
+      '<a href="https://github.com/ferrum-edge/ferrum-nexus/blob/abc123/CHANGELOG.md">Html</a>',
+    ),
+  );
+  assert.ok(selfLinks.body.includes('<img src="" alt="x">'));
 });
 
 test('extractChangelogSection preserves lazy continuation lines and their links in container-nested footnotes', (t) => {
