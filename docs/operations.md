@@ -3759,15 +3759,14 @@ what it may delete per environment with `ownership.mode`:
   still cleans up after any apply's proxy writes, for example an unattached
   `proxy_group` config that no proxy references any more.
   **Use `shared` for the namespace Nexus provisions into.**
-- **`exclusive`** prunes every row in its `ownership.namespaces` that its
-  repository does not declare, except rows an API spec import owns, which it
-  deletes only with `--confirm-api-spec-deletion`. Nexus's rows are never in
-  that repository, so the next apply deletes them. The
-  `provisioned-by: ferrum-nexus` label
+- **`exclusive`** prunes every proxy, consumer, upstream and plugin config in
+  its `ownership.namespaces` that its repository does not declare, except rows
+  an API spec import owns, which it deletes only with
+  `--confirm-api-spec-deletion`. Nexus's rows are never in that repository, so
+  the next apply deletes them. The `provisioned-by: ferrum-nexus` label
   ([attribution](#gateway-resource-attribution)) does not exempt them, and
   GitForgeOps's large-prune guard (by default 25% of the prunable rows the
-  apply selects) does not stop a few Nexus rows next to a larger
-  repository.
+  apply selects) does not stop a few Nexus rows next to a larger repository.
 
 What an exclusive apply with the default `incremental` strategy does to them:
 
@@ -3861,27 +3860,27 @@ If an exclusive apply already deleted Nexus rows, recovery is not clean:
 - **Stop the deletions** by switching the GitForgeOps environment to `shared`
   as step 2 above describes, before restoring anything; otherwise the next
   apply deletes what you restore.
-- **With a backup pair taken before the prune**, restore it: the only way to
-  keep client credentials working. Restore the Edge side and the Nexus
-  database together as [Restoring](#restoring) describes. For an Admin API
-  export of the namespace (`GET /backup`), send
-  `POST /restore?confirm=true` with
+- **If consumers were deleted and you have a backup pair taken before the
+  prune**, restoring it is the only way to keep their credentials working.
+  Restore the Edge side and the Nexus database together as
+  [Restoring](#restoring) describes. For an Admin API export of the namespace
+  (`GET /backup`), send `POST /restore?confirm=true` with
   `X-Ferrum-Namespace: <portal namespace>`: without the header Edge selects
   its default `ferrum` namespace and replaces that instead. That rolls back
-  the whole portal namespace. An Edge database backup instead rolls back
-  every namespace in that Edge database, and a Nexus database restore rolls
-  back everything in the Nexus database; extend the block to everything the
-  restore rolls back. Reapply what changed since the backup (revocations,
-  rotations, the now-shared GitForgeOps apply, other tools' deployments)
-  before reopening
+  the whole portal namespace. An Edge database backup instead rolls back every
+  namespace in that Edge database, and a Nexus database restore rolls back
+  everything in the Nexus database; extend the block to everything the restore
+  rolls back. Reapply what changed since the backup (revocations, rotations,
+  the now-shared GitForgeOps apply, other tools' deployments) before reopening
   ([Recovery and rollback limits](#recovery-and-rollback-limits)).
-- **Without one**, use the gateway repair (steps 4 to 7 of the
-  [cutover checklist](#cutover-checklist)). **It revokes the credentials of
-  every account and application consumer it recreates**, so those account
-  holders and applications must issue new ones; providers create new test
-  credentials for their deleted test consumers. **Restore gateway
-  deployment** refuses a surviving `routes` proxy that lost its configs; keep
-  that API blocked until an operator has rebuilt it.
+- **Otherwise**, use the gateway repair (steps 4 to 7 of the [cutover
+  checklist](#cutover-checklist)). Credentials of surviving consumers keep
+  working, but **it revokes the credentials of every account and application
+  consumer it recreates**, so those account holders and applications must
+  issue new ones; providers create new test credentials for their deleted test
+  consumers. **Restore gateway deployment** refuses a surviving `routes` proxy
+  that lost its configs; keep that API blocked until an operator has rebuilt
+  it.
 - **Before lifting the block**, run `POST /api/admin/gateway/reconcile` and
   check that both `consumers.complete` and `proxies.complete` are `true` with
   nothing orphaned. Reconciliation does not check plugins, so then confirm

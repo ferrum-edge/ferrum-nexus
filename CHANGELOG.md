@@ -11,25 +11,26 @@ notes remain at their respective git tags.
 
 - `docs/operations.md` §13 gains "Sharing the namespace with GitForgeOps". A
   GitForgeOps environment in `exclusive` mode that owns the portal's namespace
-  deletes, with its default incremental apply, the client consumers and
-  plugin configs Nexus created and the proxy of every `docs_only` API, which
-  then answers `404`. A `routes` API keeps its spec-owned proxy but loses its
-  authentication, access-control and other configs, so it serves its
-  declared operations without them. The section says to use GitForgeOps
-  `shared` mode with `incremental` apply, what a switch to shared must also
-  change (the ledger, through GitForgeOps's state override), how to check a
-  plan against the portal's own inventory before any switch to exclusive,
-  and a short recovery path: block the namespace's routes, stop the
-  deletions, restore the matching Edge and Nexus backup pair with
-  `X-Ferrum-Namespace` (otherwise the gateway repair, which revokes the
-  credentials of every client consumer it recreates), then run
+  deletes, with its default incremental apply, the client consumers and plugin
+  configs Nexus created and the proxy of every `docs_only` API, which then
+  answers `404`. A `routes` API keeps its spec-owned proxy but loses its
+  authentication, access-control and other configs, so it serves its declared
+  operations without them. The section says to use GitForgeOps `shared` mode
+  with `incremental` apply, what a switch to shared must also change (the
+  ledger, through GitForgeOps's state override), how to check a plan against
+  the portal's own inventory before any switch to exclusive, and a short
+  recovery path: block the namespace's routes, stop the deletions, restore the
+  matching Edge and Nexus backup pair (an Edge Admin API export restored with
+  `X-Ferrum-Namespace`, or a database backup that rolls back every namespace
+  in it) if consumers were deleted (otherwise the gateway repair, which
+  revokes the credentials of every client consumer it recreates), then run
   reconciliation and test each API before reopening it. Edge backup and
-  restore in §5 now send `X-Ferrum-Namespace` for the portal namespace,
-  since without it Edge uses `ferrum`. The provider
-  guide's "Gateway deployment missing" now gives one sequence
-  (administrator's repair, then restore), says which credentials survive,
-  and states that the portal namespace must stay in GitForgeOps `shared`
-  mode (#790; GitForgeOps side: ferrum-edge/ferrum-edge-git-forge-ops#808).
+  restore in §5 now send `X-Ferrum-Namespace` for the portal namespace, since
+  without it Edge uses `ferrum`. The provider guide's "Gateway deployment
+  missing" now gives one sequence (administrator's repair, then restore), says
+  which credentials survive, and states that the portal namespace must stay in
+  GitForgeOps `shared` mode (#790; GitForgeOps side:
+  ferrum-edge/ferrum-edge-git-forge-ops#808).
 
 ## [1.0.0] - 2026-12-04
 
