@@ -423,10 +423,52 @@ jobs:
             fi
           fi
 
+          # Pre-generate GitHub release notes when falling back so oversized
+          # generated notes can be bounded to GitHub's 125,000-character limit
+          # before calling POST /releases (which rejects >125,000 chars with 422).
+          notes_truncated="$NOTES_TRUNCATED"
+          use_notes_file="$HAS_NOTES"
+          if [ "$use_notes_file" != true ]; then
+            generated_notes_file="$RUNNER_TEMP/generated-release-notes.md"
+            generated_notes_err="$RUNNER_TEMP/generated-release-notes.err"
+            if gh api --method POST "repos/$GITHUB_REPOSITORY/releases/generate-notes" \
+              -f tag_name="$TAG" \
+              --jq '.body // ""' > "$generated_notes_file" 2>"$generated_notes_err"; then
+              generated_truncated=$(node --input-type=module -e '
+                import { readFileSync, writeFileSync } from "node:fs";
+                import {
+                  boundReleaseNotesBody,
+                  GITHUB_RELEASE_BODY_MAX_CHARS,
+                } from "./ci/release.mjs";
+                const [filePath, repo, tag, serverUrl] = process.argv.slice(1);
+                const raw = readFileSync(filePath, "utf8").replace(/\r?\n$/, "");
+                const bounded = boundReleaseNotesBody(raw, {
+                  source: "generate-notes",
+                  repo,
+                  ref: tag,
+                  serverUrl,
+                });
+                const out =
+                  bounded.body.length > 0 && bounded.body.length < GITHUB_RELEASE_BODY_MAX_CHARS
+                    ? `${bounded.body}\n`
+                    : bounded.body;
+                writeFileSync(filePath, out, "utf8");
+                process.stdout.write(bounded.truncated ? "true" : "false");
+              ' -- "$generated_notes_file" "$GITHUB_REPOSITORY" "$TAG" "$GITHUB_SERVER_URL")
+              notes_file="$generated_notes_file"
+              use_notes_file=true
+              if [ "$generated_truncated" = true ]; then
+                notes_truncated=true
+              fi
+            else
+              echo "::warning::Failed to pre-generate release notes via releases/generate-notes; falling back to generate_release_notes=true: $(tr '\n' ' ' < "$generated_notes_err")"
+            fi
+          fi
+
           # Omit `target_commitish` because the live immutable tag was already
           # verified above; passing a SHA whose workflow files differ from main
           # causes GitHub's create-release API to reject GITHUB_TOKEN (403/404).
-          if [ "$HAS_NOTES" = true ]; then
+          if [ "$use_notes_file" = true ]; then
             payload=$(jq -n \
               --arg tag_name "$TAG" \
               --arg name "$title" \
@@ -595,8 +637,12 @@ jobs:
             echo "Created GitHub Release: $release_url"
             printf 'Published GitHub Release for `%s` (notes: `%s`): %s\n' \
               "$TAG" "$NOTES_SOURCE" "$release_url" >> "$GITHUB_STEP_SUMMARY"
-            if [ "$NOTES_TRUNCATED" = true ]; then
-              truncation_warning="Release notes from \`$NOTES_SOURCE\` exceeded GitHub's 125,000-character body limit and were truncated with a link to the full file at commit \`$COMMIT_SHA\`."
+            if [ "$notes_truncated" = true ]; then
+              if [ "$NOTES_SOURCE" = generate-notes ]; then
+                truncation_warning="Generated release notes exceeded GitHub's 125,000-character body limit and were truncated with a link to the commit history for \`$TAG\`."
+              else
+                truncation_warning="Release notes from \`$NOTES_SOURCE\` exceeded GitHub's 125,000-character body limit and were truncated with a link to the full file at commit \`$COMMIT_SHA\`."
+              fi
               echo "::warning::$truncation_warning"
               printf '\n> [!WARNING]\n> %s\n' "$truncation_warning" >> "$GITHUB_STEP_SUMMARY"
             fi

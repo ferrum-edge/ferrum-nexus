@@ -4968,6 +4968,44 @@ test('resolveReleaseNotes and CLI bound oversized release notes to GitHub 125,00
     ),
   );
   assert.ok(selfLinks.body.includes('<img src="" alt="x">'));
+
+  // 23. Truncation never splits a multiline inline code span across the 125,000-char cutoff
+  // (which would turn literal `[options](docs/options.md)` inside backticks into a live link).
+  const fillerLine = `- ${'A'.repeat(99)}\n`;
+  const multilineCodeExample = `The template is \`[options](docs/options.md)\n${'wrapped continuation '.repeat(30)}\`.`;
+  writeFileSync(
+    join(root, 'CHANGELOG.md'),
+    `## [1.2.3]\n\n${fillerLine.repeat(1220)}\n${multilineCodeExample}\n`,
+  );
+  const codeSpanTrunc = resolveReleaseNotes({
+    root,
+    tag: 'v1.2.3',
+    repo: 'ferrum-edge/ferrum-nexus',
+    ref: 'abc123',
+  });
+  assert.equal(codeSpanTrunc.source, 'CHANGELOG.md');
+  assert.equal(codeSpanTrunc.truncated, true);
+  assert.ok(codeSpanTrunc.body.length <= GITHUB_RELEASE_BODY_MAX_CHARS);
+  assert.ok(!codeSpanTrunc.body.includes('[options](docs/options.md)'));
+
+  // 24. Bounding oversized generated release notes links to the commit history for the tag.
+  const hugeGenerated = Array.from(
+    { length: 2000 },
+    (_, idx) => `* feat: change #${idx} ${'x'.repeat(60)}`,
+  ).join('\n');
+  const boundedGenerated = boundReleaseNotesBody(hugeGenerated, {
+    source: 'generate-notes',
+    repo: 'ferrum-edge/ferrum-nexus',
+    ref: 'v2.0.0',
+    serverUrl: 'https://github.com',
+  });
+  assert.equal(boundedGenerated.truncated, true);
+  assert.ok(boundedGenerated.body.length <= GITHUB_RELEASE_BODY_MAX_CHARS);
+  assert.ok(
+    boundedGenerated.body.includes(
+      '[commit history](https://github.com/ferrum-edge/ferrum-nexus/commits/v2.0.0)',
+    ),
+  );
 });
 
 test('extractChangelogSection preserves lazy continuation lines and their links in container-nested footnotes', (t) => {

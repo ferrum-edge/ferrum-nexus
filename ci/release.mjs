@@ -6404,6 +6404,11 @@ function markMultilineLinksAtomic(lines, midAtomicLine) {
         while (i + ticks < joined.length && joined[i + ticks] === '`') ticks += 1;
         const closeIdx = findClosingCodeSpan(joined, i + ticks, ticks);
         if (closeIdx !== -1) {
+          const startPos = indexToParaPos(i);
+          const endPos = indexToParaPos(closeIdx + ticks - 1);
+          for (let p = startPos; p < endPos; p += 1) {
+            midAtomicLine[paraIndices[p]] = 1;
+          }
           i = closeIdx + ticks;
           continue;
         }
@@ -6500,7 +6505,7 @@ function markMultilineLinksAtomic(lines, midAtomicLine) {
   flushPara();
 }
 
-function findUnclosedInlineLinkStart(str) {
+function findUnclosedInlineConstructStart(str, fullLine = str) {
   const commentEnd = ['-', '-', '>'].join('');
   let i = 0;
   while (i < str.length) {
@@ -6516,6 +6521,11 @@ function findUnclosedInlineLinkStart(str) {
       if (closeIdx !== -1) {
         i = closeIdx + ticks;
         continue;
+      }
+      // Only treat as an unclosed code span if the full original line actually closed it
+      // beyond the slice point (avoiding false positives on standalone literal backticks).
+      if (findClosingCodeSpan(fullLine, i + ticks, ticks) !== -1) {
+        return i;
       }
       i += ticks;
       continue;
@@ -6572,7 +6582,11 @@ export function boundReleaseNotesBody(
   }
 
   let notice;
-  if (repo && ref && source) {
+  if (repo && ref && source === 'generate-notes') {
+    const baseUrl = String(serverUrl || 'https://github.com').replace(/\/+$/, '');
+    const commitsUrl = `${baseUrl}/${repo}/commits/${encodeURIComponent(ref)}`;
+    notice = `\n\n---\n\n_Release notes truncated to fit GitHub's 125,000-character limit. See the full [commit history](${commitsUrl})._`;
+  } else if (repo && ref && source) {
     const baseUrl = String(serverUrl || 'https://github.com').replace(/\/+$/, '');
     const encodedPath = source.split('/').map(encodePathSegmentPreservingPercent).join('/');
     const fullNotesUrl = `${baseUrl}/${repo}/blob/${encodeURIComponent(ref)}/${encodedPath}`;
@@ -6741,9 +6755,9 @@ export function boundReleaseNotesBody(
         if (rawSlice === '' || stripBlockquoteMarkers(rawSlice).rest.trim() === '') return '';
         scan = scanSingleLineUnclosedHtml(rawSlice);
       }
-      const unclosedLinkIdx = findUnclosedInlineLinkStart(rawSlice);
-      if (unclosedLinkIdx !== -1) {
-        rawSlice = rawSlice.slice(0, unclosedLinkIdx).trimEnd();
+      const unclosedConstructIdx = findUnclosedInlineConstructStart(rawSlice, lines[0]);
+      if (unclosedConstructIdx !== -1) {
+        rawSlice = rawSlice.slice(0, unclosedConstructIdx).trimEnd();
         if (rawSlice === '' || stripBlockquoteMarkers(rawSlice).rest.trim() === '') return '';
         scan = scanSingleLineUnclosedHtml(rawSlice);
       }
