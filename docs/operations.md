@@ -3879,8 +3879,8 @@ If an exclusive apply already deleted Nexus rows:
    such as an IP restriction, weakens all of them. A surviving proxy may be
    serving without its policy, and the next steps take time. Keep Edge's
    proxy listener running behind the block and leave yourself an isolated
-   path to it (from an operator host the block admits, for example) for the
-   probes in step 7. Keep each route blocked to everyone else until step 7
+   path through the same ingress (admitting only an operator host, for
+   example) for the probes in step 7. Keep each route blocked to everyone else until step 7
    has verified it.
 2. **Stop the deletions.** Switch that GitForgeOps environment to `shared`
    with `incremental` apply (or stop its applies) as step 2 above describes,
@@ -3910,8 +3910,20 @@ If an exclusive apply already deleted Nexus rows:
    and consumers any tool deleted; GitForgeOps no longer tracks the ones it
    deleted and leaves them live as unmanaged. Compare the restored inventory,
    unmanaged rows included, with what should exist, and delete retired rows
-   again. Then continue with steps 6 and 7.
-4. **Rebuild surviving proxies that no longer match the portal.** For each
+   again. Then continue with steps 6 and 7, and keep every namespace the
+   restore covered blocked until its routes have passed the step 7 probes,
+   including requests that a revocation or rotation reapplied since the
+   snapshot must refuse.
+4. **Rebuild surviving proxies that no longer match the portal.** First stop
+   every other writer to the namespace's gateway configuration (other tools'
+   deployments, operators' Admin API changes, and Nexus itself, as in the
+   [paired-backup writer drain](#ordering-and-consistency)) until this step's
+   deletions are done, so the checks, the backup and the deletions all see
+   one state; if a writer intervenes, start the step again. An API with a
+   kept [gateway recovery journal](#gateway-recovery-journals) (a
+   `gateway_recovery:<namespace>:<api_id>` or
+   `gateway_restore_cleanup:<namespace>:<api_id>` row in `app_settings`) is
+   resolved by that procedure, never deleted here. For each other
    API in the Nexus namespace that still has a proxy, read the proxy and each
    config id the inventory records for it (`GET /proxies/<id>` and
    `GET /plugins/config/<id>` with the namespace header). The API no longer
@@ -3922,13 +3934,8 @@ If an exclusive apply already deleted Nexus rows:
    the saved settings, not the stored fields themselves: a rate limit saved
    as `limit` and `window_seconds`, for example, is held as `limits[]`. If a
    read fails, or a difference has no explanation, keep the API blocked and
-   settle that first rather than deleting. Before deleting anything, stop
-   every other writer to the namespace's gateway configuration (other tools'
-   deployments, operators' Admin API changes, and Nexus itself, as in the
-   [paired-backup writer drain](#ordering-and-consistency)) until the
-   deletions are done, so nothing changes between the backup and the
-   deletion; if something does, take the backup again. Then take an Edge
-   backup of the namespace (`GET /backup` with the namespace header) and
+   settle that first rather than deleting. Before deleting anything, take an
+   Edge backup of the namespace (`GET /backup` with the namespace header) and
    keep it as the secret it is ([§5](#5-backup-and-restore)): it is the only
    full copy of what the deletion removes besides the Nexus rows, such as an
    operator's own configs on the proxy, its `proxy_group` memberships,
@@ -4022,9 +4029,12 @@ If an exclusive apply already deleted Nexus rows:
    request from a source it denies). Test other tools' routes in the
    namespace the same way against their own intended policy. When several
    Edge data planes serve the namespace, run the probes against each one
-   that will take traffic, addressing it directly: a replica that missed the
-   restored configuration keeps serving the old one. Keep any replica that
-   has not passed out of rotation. Reopen each route, and the portal, once
+   that will take traffic: a replica that missed the restored configuration
+   keeps serving the old one. Reach each replica through an isolated path of
+   the same ingress that selects it, not by its own address, so the probes
+   keep the production hop's client-address forwarding (forwarded headers or
+   PROXY protocol) and TLS, which Edge's IP policy depends on. Keep any
+   replica that has not passed out of rotation. Reopen each route, and the portal, once
    these hold.
 
 ### Keeping this from being a surprise
