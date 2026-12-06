@@ -64,6 +64,7 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
+      - run: node --test ci/release.test.mjs
       - name: Check formatting and show required changes
         run: |
           if ! npm run format:check; then

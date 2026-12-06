@@ -141,6 +141,14 @@ See [`docs/architecture.md`](docs/architecture.md) for the full design.
 
 ## Quickstart
 
+Read
+[Installing dependencies](docs/getting-started.md#installing-dependencies)
+first: when npm runs `better-sqlite3`'s install step, as the npm bundled with
+Node 22.22.2, 24.15.0 and 26.14.0 does, `npm install` needs node-gyp's build
+tools (Python 3, plus `make` on Linux and macOS or Build Tools for Visual Studio
+2022 on Windows), and on glibc Linux SQLite's prebuilt binary needs glibc 2.34
+and GCC 11's `libstdc++` or later at run time.
+
 ```bash
 # Node ^22.22.2 || ^24.15.0 || >=26.0.0 (see .nvmrc)
 npm install
@@ -246,18 +254,40 @@ refuses to start against a standalone server unless
 
 ## Docker
 
+This runs the portal against the gateway from
+[Getting started, step 2](docs/getting-started.md#2-start-a-ferrum-edge-gateway)
+(container `ferrum-edge`, with `FERRUM_ADMIN_JWT_SECRET` still exported). Nexus
+joins a shared Docker network and reaches the gateway's Admin API by container
+name. The gateway's own port bindings from that step are unchanged and stay on
+host loopback (`127.0.0.1`). By default Nexus publishes only to a
+gateway that proves it reaches public backend addresses only, so **add
+`-e FERRUM_BACKEND_ALLOW_IPS=public` when you start that gateway** (the Compose
+example below sets it too). Without it, `/api/health` reports `degraded` (an
+admin session sees `edge.reason: "backend_egress_unverified"`) and publishing
+a valid API fails with `502 EDGE_ERROR`.
+
 ```bash
+docker network create ferrum-nexus
+docker network connect ferrum-nexus ferrum-edge
 docker build -t ferrum-nexus -f docker/Dockerfile .
 docker run --rm -p 127.0.0.1:8787:8787 \
-  --add-host=host.docker.internal:host-gateway \
+  --network ferrum-nexus \
   -e NEXUS_SECRET_KEY=$(openssl rand -hex 32) \
   -e NEXUS_PUBLIC_URL=http://127.0.0.1:8787 \
   -e NEXUS_COOKIE_SECURE=false \
-  -e FERRUM_ADMIN_URL=http://host.docker.internal:9000 \
+  -e FERRUM_ADMIN_URL=http://ferrum-edge:9000 \
   -e FERRUM_ADMIN_ALLOW_INSECURE_HTTP=true \
   -e FERRUM_ADMIN_JWT_SECRET="$FERRUM_ADMIN_JWT_SECRET" \
+  -e FERRUM_GATEWAY_PUBLIC_URL=http://127.0.0.1:8000 \
   ferrum-nexus
 ```
+
+To publish private upstreams on purpose instead, keep the gateway's default
+egress mode and add `-e NEXUS_ALLOW_PRIVATE_UPSTREAMS=true` to the portal (see
+[backend egress admission](docs/operations.md#backend-egress-admission-and-the-public-only-guarantee)).
+Nexus still refuses an upstream on a gateway host, `ferrum-edge` here, whatever
+the port. Run a private backend as its own container on the `ferrum-nexus`
+network and use its name as the upstream host.
 
 - Both secrets must be at least 32 characters, or the server refuses to start.
   `FERRUM_ADMIN_JWT_SECRET` must also match the gateway's; a mismatch does not
@@ -268,6 +298,14 @@ docker run --rm -p 127.0.0.1:8787:8787 \
   set `NEXUS_PUBLIC_URL` to the `https://` origin and drop it.
 - The container listens on `0.0.0.0`, so publish the port on loopback as shown
   rather than `-p 8787:8787`, which exposes it on every host interface.
+- `FERRUM_GATEWAY_PUBLIC_URL` is the origin of the gateway's proxy listener as
+  API clients reach it. Nexus appends each API's listen path to it to build the
+  API's `invoke_url`, unless a **Gateway** URL saved in the admin settings takes
+  precedence. With neither, `invoke_url` is `null`.
+- Nexus refuses an upstream on any gateway host: the saved Gateway URL,
+  `FERRUM_GATEWAY_PUBLIC_URL` and `FERRUM_ADMIN_URL`. Every one of those host
+  names must resolve inside the container, or a publish that reaches that check
+  fails with `400 SPEC_INVALID` (`details.reason: "gateway_unresolvable"`).
 - Without a volume on `/app/data`, the SQLite database is lost with the
   container.
 
@@ -279,17 +317,15 @@ The bootstrap token is printed to the container log (`docker logs`). Pass
 The Compose example runs Nexus, PostgreSQL and Ferrum Edge. The
 [compatibility record](release/compatibility.env) selects the Edge image by
 digest, the same image CI tests for that checkout. The Nexus image is built from
-your checkout, so check out the release you install first. In a fresh clone,
-`git checkout --detach "$(git describe --tags --abbrev=0 --match 'v[0-9]*')"` checks
-out the latest release tag on `main`; name another tag from the
-[releases page](https://github.com/ferrum-edge/ferrum-nexus/releases) to install that
-release instead.
+your checkout, so check out a published release tag from the
+[releases page](https://github.com/ferrum-edge/ferrum-nexus/releases) first
+(for example, `git checkout --detach v1.0.0`).
 
 The four secrets and the Edge image are required. Keep the secrets stable for
 the life of the stack: store them in a secret manager instead of generating new
-ones on restart. Run from the repository root. The
-[verbatim quickstart gate](docs/release-notes.md#release-step) runs this exact
-block in a clean runner for every release tag:
+ones on restart. Run from the repository root. The [verbatim quickstart gate](docs/release-notes.md#release-step) runs this exact
+block in a clean runner before each release is published (and can be run on demand
+for earlier tags):
 
 <!-- compose-quickstart:start -->
 

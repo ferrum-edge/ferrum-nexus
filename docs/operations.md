@@ -328,8 +328,9 @@ still degrades the portal.
 **`FERRUM_NAMESPACE` on the portal must equal the active namespace of the
 gateway process that serves your traffic.** The Admin API accepts writes in any
 namespace, but one gateway data plane serves only its own `FERRUM_NAMESPACE`
-(default `ferrum`). A mismatch publishes successfully and shows an `invoke_url`
-that answers `404`.
+(default `ferrum`). A route written into any other namespace is accepted by the
+Admin API but never routed: its URL answers `404`. Nexus refuses to publish
+once it detects that mismatch (below).
 
 Nexus detects this from the `namespace` block of the gateway's authenticated
 `GET /health` (read at startup and on every health probe) and from the
@@ -347,7 +348,8 @@ route. While the namespace is unrouted:
 
 To see the gateway's side (on Ferrum Edge v0.9.17 and later, with an admin JWT that
 carries no `ns` claim; the portal's own token sees `active: null` whenever its
-claim does not cover the active namespace):
+claim does not cover the active namespace, unless the gateway also grants it
+detailed health, for example through an allowlisted source address):
 
 ```bash
 curl -s "$FERRUM_ADMIN_URL/health" -H "Authorization: Bearer $ADMIN_JWT" | jq .namespace
@@ -367,7 +369,9 @@ block is unknown, not a mismatch. A block that stops appearing ends an earlier
 "served" verdict; it becomes unknown. An earlier "unserved" verdict stays until
 the gateway reports the namespace as served. On Ferrum Edge v0.9.17 and later, the
 portal's namespace-scoped token gets the block with `active` withheld (`null`)
-whenever its claim does not cover the gateway's active namespace (see
+whenever its claim does not cover the gateway's active namespace, unless the
+gateway grants the portal's requests its detailed health by other means, in
+which case `active` is named (see
 [Namespace-bounded admin tokens](#namespace-bounded-admin-tokens-ferrum-edge-v0917)).
 A single-namespace data plane that withholds its `active` name serves a
 namespace the claim does not cover, which is `unserved`: health degrades and
@@ -1007,6 +1011,69 @@ it, fails the delivery before any credential or message is sent.
 `NEXUS_SMTP_ALLOW_PLAINTEXT=true` turns that requirement off, for a plaintext
 relay on a trusted local network only. It is environment-only; stored settings
 cannot enable it.
+
+`NEXUS_EMAIL_FROM` (default `Ferrum Nexus <no-reply@example.com>`, used when it
+is unset or blank) and a non-blank **From address** setting
+(`smtp.from_address`) must each be exactly one RFC 5322 mailbox that SMTP can
+carry, such as `no-reply@example.com` or `Ferrum Nexus <no-reply@example.com>`
+(quote a display name with a comma: `"Acme, Inc." <no-reply@example.com>`).
+Comments, quoted local parts, internationalised domains (labels separated by
+`.` or by the ideographic and fullwidth full stops IDNA treats as `.`) and IPv4
+or `IPv6:` address literals are accepted. An IPv4 address must be in brackets
+(`portal@[192.0.2.1]`): a domain whose last label is a number, such as
+`portal@192.0.2.1` or `portal@0300.0.2.1`, is refused. Limits:
+
+- At most 64 octets before the `@` and 254 in all, counted as Nexus sends the
+  address: the domain IDNA-encoded, and the local part in one canonical
+  spelling, with only `"` and `\` escaped (`"service\ desk"` is sent as
+  `"service desk"`, `"portal"` as `portal`, and the obsolete
+  `"desk ops".oncall` as `"desk ops.oncall"`). Domain labels are at most 63
+  octets.
+- A quoted local part may not contain angle brackets, control characters (tab
+  included) or the line and paragraph separators U+2028 and U+2029. Other
+  UTF-8, Unicode spaces such as U+00A0 included, is kept as written.
+- A UTF-8 local part, quoted or not, needs a relay that lists `SMTPUTF8` among
+  its EHLO extensions; Nexus refuses to send it through one that does not. A relay may also refuse other
+  valid but unusual senders, such as an empty quoted local part
+  (`""@example.com`). **Send test email** shows whether yours accepts the
+  sender.
+- An IPv4 literal may write its octets with leading zeros (`[192.000.002.001]`);
+  it is sent as `[192.0.2.1]`.
+- Nexus first trims whitespace, line breaks included, from both ends of the
+  value. What remains must be one line: a folded value (a line break inside it)
+  is refused. Nexus limits that trimmed value, display name and comments
+  included, to 998 UTF-16 code units in `NEXUS_EMAIL_FROM` and 320 in the
+  settings field (a character outside the Basic Multilingual Plane, such as an
+  emoji, counts as two). These are input limits of its own, separate from
+  SMTP's. Each line of the `From:` header Nexus writes from it must fit 998
+  octets. Nexus folds that header only at spaces and tabs (never at a Unicode
+  space such as U+00A0, which stays as written), and non-ASCII names are
+  MIME-encoded, so only a long run without a space, such as many `"` in a row,
+  can exceed it.
+
+Startup and `npm run migrate` refuse any other non-blank `NEXUS_EMAIL_FROM`,
+and the settings API refuses any other From address with
+`400 VALIDATION_FAILED`. Nexus 1.0.0 accepted any text in both, and a value with no address in it sent mail
+with no `From:` header.
+
+**Before upgrading from 1.0.0**, check both sources: `NEXUS_EMAIL_FROM` in the
+deployment's environment, and the From address under Administration → Settings
+→ Email. Correct an invalid `NEXUS_EMAIL_FROM` (for example, put a folded value
+on one line, shorten or quote the display name, or choose another sender
+address) before you run the migration. A stored From address that is not valid does not stop the server,
+and the outbox holds every message as `pending` without spending its retries.
+Once an SMTP host is configured, **Send test email** reports `Invalid SMTP
+sender` and the server logs the problem once; with no host it reports that SMTP
+is not configured, and mail is held for that reason first. Save a valid address
+in Settings → Email, or clear the field to fall back to `NEXUS_EMAIL_FROM`, and delivery resumes on the next poll. Each
+held message goes out once it is due: mail that 1.0.0 already scheduled for a
+later retry waits for that time, and a long queue drains a batch per poll.
+
+Held mail can still arrive too late to use: a password-reset link expires after
+one hour, and a verification link after 24 hours. Mail that 1.0.0 already sent
+without a `From:` header, or that its relay refused until the outbox gave up,
+is not resent. Ask those users to request a new password reset or verification
+email.
 
 `NEXUS_SMTP_PASSWORD` is only sent with the environment's own host, port, TLS
 mode and username. If stored settings change any of those, they need their own
@@ -1820,6 +1887,8 @@ investigating.
 
 ### Single container
 
+Build the image and create the deployment's environment file once:
+
 ```bash
 docker build -t ferrum-nexus -f docker/Dockerfile .
 
@@ -1830,32 +1899,21 @@ if [ ! -e nexus.env ]; then
     umask 077
     printf 'NEXUS_SECRET_KEY=%s\n' "$(openssl rand -hex 32)" > nexus.env
     cat >> nexus.env <<'ENV'
-FERRUM_ADMIN_URL=http://host.docker.internal:9000
+FERRUM_ADMIN_URL=http://ferrum-edge:9000
 FERRUM_ADMIN_ALLOW_INSECURE_HTTP=true
 FERRUM_ADMIN_JWT_SECRET=change-me-at-least-32-characters-long
+FERRUM_GATEWAY_PUBLIC_URL=https://api.example.com
 NEXUS_PUBLIC_URL=https://portal.example.com
 ENV
   )
 fi
-
-# Every start, including after the container is removed, reuses that file.
-# Publish on loopback only and put a TLS terminator in front (see §4).
-# A bare -p 8787:8787 exposes an unbootstrapped portal on every interface.
-docker run -d --rm --name nexus -p 127.0.0.1:8787:8787 \
-  --env-file nexus.env \
-  -v nexus-data:/app/data \
-  ferrum-nexus
-
-# First run only: the generated bootstrap token is in the log.
-docker logs nexus 2>&1 | grep -A8 'FIRST-RUN BOOTSTRAP'
 ```
 
 `nexus.env` holds the only copy of `NEXUS_SECRET_KEY`. Back it up with the
 volume and never regenerate it for an existing volume: a different key leaves
 the stored SMTP password, CAPTCHA secret, single sign-on client secrets and
 gateway recovery records unreadable and signs everyone out
-([§7](#7-rotating-nexus_secret_key)). `docker stop nexus` followed by the same
-`docker run` resumes the same portal.
+([§7](#7-rotating-nexus_secret_key)).
 
 The checkout ignores `/nexus.env` because it contains deployment secrets.
 Keep it out of version control; an ignore rule does not remove a file that
@@ -1865,8 +1923,101 @@ If it was committed and exposed, rotate its credentials
 and follow the master-key rotation procedure in §7 while retaining the key
 needed for existing backups.
 
-`FERRUM_ADMIN_ALLOW_INSECURE_HTTP=true` is needed because
-`host.docker.internal` is not loopback. The recipe leaves `NEXUS_BOOTSTRAP_TOKEN`
+Before the first start, edit `nexus.env`:
+
+- **`FERRUM_ADMIN_JWT_SECRET`**: replace the placeholder with the gateway's own
+  `FERRUM_ADMIN_JWT_SECRET`. A mismatch does not prevent startup, but gateway
+  operations fail authentication.
+- **`FERRUM_ADMIN_URL`**: the gateway's Admin API as reached from inside the
+  Nexus container. The value above suits a gateway container named
+  `ferrum-edge` on the same host, such as the one from
+  [Getting started, step 2](getting-started.md#2-start-a-ferrum-edge-gateway):
+  the start command below puts both containers on one Docker network and
+  reaches the gateway by container name. For a gateway elsewhere, use its
+  `https://` Admin URL and remove `FERRUM_ADMIN_ALLOW_INSECURE_HTTP`: over plain
+  `http://`, Nexus sends its Admin API bearer tokens in cleartext, so keep that
+  override for a trusted private network such as this shared Docker network
+  ([security guide](security.md#9-ferrum-edge-admin-jwt-hygiene)).
+  `host.docker.internal` is provided by Docker Desktop and Rancher Desktop. On
+  Linux Docker Engine, `--add-host=host.docker.internal:host-gateway` maps it
+  to the default bridge's gateway address by default, which does not reach a
+  port the gateway publishes only on `127.0.0.1`.
+- **`FERRUM_GATEWAY_PUBLIC_URL`**: the origin of the gateway's proxy listener
+  as API clients reach it. Nexus appends each API's listen path to it to build
+  the API's `invoke_url` (for example `https://api.example.com/nexus/orders`),
+  unless a **Gateway** URL is saved in the admin settings, which takes
+  precedence; with neither, `invoke_url` is `null`. Nexus refuses an upstream
+  on any gateway host (the saved Gateway URL, this value and `FERRUM_ADMIN_URL`,
+  whatever the port), so every one of those host names must resolve from inside
+  the container. A publish that reaches that
+  check fails with `400 SPEC_INVALID` (`details.reason: "gateway_unresolvable"`)
+  while any of them does not, even if the others resolve.
+- **`NEXUS_PUBLIC_URL`**: the `https://` origin of the TLS terminator in front
+  of the portal (§4).
+- **Backend egress.** Choose the gateway's egress mode with the portal's:
+  - **Default (`NEXUS_ALLOW_PRIVATE_UPSTREAMS` unset or `false`).** Run the
+    gateway with `FERRUM_BACKEND_ALLOW_IPS=public` and no
+    `FERRUM_BACKEND_ALLOW_CIDRS` override, as the [Compose](#compose) example
+    does. Nexus publishes only to a gateway that proves public-only backend
+    egress. Against one that cannot, such as Edge's default `both`,
+    `/api/health` reports `degraded` (an admin session sees
+    `edge.reason: "backend_egress_unverified"`; other callers see
+    `"unspecified"`), and a publish that reaches the gateway fails with
+    `502 EDGE_ERROR` (`details.kind: "backend_egress_unverified"`).
+  - **Private upstreams on purpose.** Add `NEXUS_ALLOW_PRIVATE_UPSTREAMS=true`
+    to `nexus.env` and configure the gateway to admit those upstreams. Its
+    default mode does; under `FERRUM_BACKEND_ALLOW_IPS=public`, list them in
+    `FERRUM_BACKEND_ALLOW_CIDRS`. Nexus still refuses an upstream on a gateway
+    host. See
+    [backend egress admission](#backend-egress-admission-and-the-public-only-guarantee).
+
+Then start the portal:
+
+```bash
+# Once, for a gateway container on this host: share a Docker network with it.
+docker network create ferrum-nexus
+docker network connect ferrum-nexus ferrum-edge
+
+# Every start, including after the container is removed, reuses nexus.env.
+# Publish on loopback only and put a TLS terminator in front (see §4).
+# A bare -p 8787:8787 exposes an unbootstrapped portal on every interface.
+docker run -d --rm --name nexus -p 127.0.0.1:8787:8787 \
+  --network ferrum-nexus \
+  --env-file nexus.env \
+  -v nexus-data:/app/data \
+  ferrum-nexus
+
+# First run only: wait for the portal to answer (about a minute at most), then
+# read the generated bootstrap token from the log.
+deadline=$((SECONDS + 60))
+until curl -sf --max-time 2 http://127.0.0.1:8787/api/health >/dev/null; do
+  if ! docker container inspect nexus >/dev/null 2>&1; then
+    echo 'Nexus exited: run the same docker run without -d to see why.' >&2
+    break
+  fi
+  if [ "$SECONDS" -ge "$deadline" ]; then
+    echo 'Nexus is still starting: read docker logs nexus.' >&2
+    break
+  fi
+  sleep 1
+done
+docker logs nexus 2>&1 | grep -A8 'FIRST-RUN BOOTSTRAP'
+```
+
+If the block prints `Nexus exited`, Nexus refused to start and `--rm` removed
+the container with its log. Run the same `docker run` without `-d` to see the
+error in the terminal, correct `nexus.env`, and start it again. If it prints
+`Nexus is still starting`, the container is still running: read
+`docker logs nexus`, and once the portal answers, run the last line again for
+the token.
+
+For a gateway on another host, skip the two network commands and drop
+`--network ferrum-nexus`. Joining the network changes how Nexus reaches the
+gateway only: the gateway's own `-p 127.0.0.1:…` bindings stay as they were,
+on host loopback. `docker stop nexus` followed by the same `docker run` resumes
+the same portal.
+
+The recipe leaves `NEXUS_BOOTSTRAP_TOKEN`
 unset, so each start generates a token and logs it while the portal has no
 super admin ([First run](#first-run-and-the-bootstrap-token)); a restart before
 you register replaces it. If you set `NEXUS_BOOTSTRAP_TOKEN` instead, put it in

@@ -25,14 +25,23 @@ without the web UI. The matching UI steps are noted as you go.
 >   `NEXUS_ALLOW_PRIVATE_UPSTREAMS`), so step 5's `servers[0].url` must be a
 >   public HTTPS backend.
 >
-> Every release's [verbatim quickstart gate](release-notes.md#release-step)
-> follows this path.
+> The [verbatim quickstart gate](release-notes.md#release-step) follows this path
+> automatically before each release is published (and can be run on demand for
+> earlier tags).
 
 ---
 
 ## 1. Prerequisites
 
 - **Node.js `^22.22.2 || ^24.15.0 || >=26.0.0`**. Node 23 and 25 are not supported.
+- **Build tools for `npm install`**, when npm runs `better-sqlite3`'s install
+  step (as the npm bundled with Node 22.22.2, 24.15.0 and 26.14.0 does): Python
+  3, plus `make` on Linux and macOS or Build Tools for Visual Studio 2022 on
+  Windows. There is an install without them (see below).
+- **To run from source: Linux, macOS or Windows, on x64 or arm64.** On a glibc
+  Linux, SQLite's prebuilt binary also needs glibc 2.34 and the `libstdc++` of
+  GCC 11 or later; musl Linux (Alpine) has its own. On older Linux, use the
+  Docker image.
 - **Docker**, for the Ferrum Edge gateway.
 - `curl` and `jq` for the examples.
 
@@ -40,14 +49,57 @@ No database server is needed: Nexus defaults to SQLite.
 
 [`.nvmrc`](../.nvmrc) pins Node 22.22.2, the lowest supported version.
 
+#### Installing dependencies
+
+Nexus reaches SQLite through `better-sqlite3`, which ships prebuilt binaries for
+glibc Linux, musl Linux (Alpine), macOS and Windows, on x64 and arm64. With a
+prebuild for your system nothing is compiled, but npm 10 and 11 still run
+`node-gyp rebuild` for the package, and node-gyp fails without its build tools.
+That includes the npm bundled with Node 22.22.2 (npm 10.9.7), 24.15.0 (npm
+11.12.1) and 26.14.0 (npm 11.21.3). An npm that blocks unapproved install
+scripts, such as npm 12, skips that step and needs none of them.
+
+- **Linux and macOS**: Python 3 and `make`. Without Python, `npm install` stops
+  with `gyp ERR! … Could not find any Python installation to use`; without
+  `make`, with `Error: not found: make`. On Debian or Ubuntu,
+  `sudo apt-get install python3 make` provides both. On macOS, the Xcode Command
+  Line Tools (`xcode-select --install`) do.
+- **Windows**: Python 3 and Build Tools for Visual Studio 2022 with the
+  **Desktop development with C++** workload. node-gyp looks for both before it
+  reads the package's build file, so Python alone is not enough. The node-gyp
+  in Node 22.22.2's npm does not recognise Visual Studio 2026 (the one in Node
+  24.15.0's does), so with only the 2026 tools on Node 22, use the install
+  without build tools below. With native ARM64 Node on Windows on Arm, node-gyp
+  builds for ARM64, so the workload also needs its ARM64 C++ build tools
+  component; without it, use the install without build tools. See
+  [node-gyp's installation notes](https://github.com/nodejs/node-gyp#on-windows).
+
+To skip the build tools, install the way the Docker image does, with two
+commands. Run the second only after the first succeeds:
+
+```bash
+npm install --ignore-scripts
+npm rebuild esbuild
+```
+
+This still needs a prebuild that loads on your system.
+
+**Older glibc Linux.** The glibc prebuilds need glibc 2.34 or later and the
+`libstdc++` of GCC 11 or later (`GLIBCXX_3.4.29`): Debian 12, Ubuntu 22.04,
+RHEL 9 or newer. On an older distribution, either install completes, but Nexus
+fails to open its database with `ERR_DLOPEN_FAILED`, naming a missing
+`GLIBC_2.3x` or `GLIBCXX_3.4.29` version. Run the packaged Docker image instead
+(see [Docker in the README](../README.md#docker)).
+
 ---
 
 ## 2. Start a Ferrum Edge gateway
 
 Nexus is a front end for a gateway, so the gateway comes first.
 
-Clone Nexus, check out a release tag (the command below picks the latest one on
-`main`; name another tag to install that release), and load the
+Clone Nexus, check out a published release tag from the
+[releases page](https://github.com/ferrum-edge/ferrum-nexus/releases) (replace
+`v1.0.0` below with the release you want to install), and load the
 [compatibility record](../release/compatibility.env). The record names the
 exact Edge image this release was tested with, the same one the
 [Compose example](operations.md#compose) uses:
@@ -55,7 +107,7 @@ exact Edge image this release was tested with, the same one the
 ```bash
 git clone https://github.com/ferrum-edge/ferrum-nexus.git
 cd ferrum-nexus
-git checkout --detach "$(git describe --tags --abbrev=0 --match 'v[0-9]*')"
+git checkout --detach v1.0.0
 set -a
 . ./release/compatibility.env
 set +a
@@ -112,9 +164,10 @@ Three settings need explaining:
 
 - **`FERRUM_NAMESPACE` must be the same on the gateway and the portal.** The
   Admin API accepts writes into any namespace, but a gateway's proxy listener
-  routes only its own (`ferrum` when unset). If the two differ, publishing
-  still succeeds and the catalog still shows an invoke URL, but every call
-  answers `404`. This walkthrough uses `nexus` on both sides;
+  routes only its own (`ferrum` when unset), so a route written into another
+  namespace would answer every call with `404`. Nexus checks this before it
+  writes: on a mismatch it refuses to publish with
+  `409 EDGE_NAMESPACE_UNSERVED`. This walkthrough uses `nexus` on both sides;
   [step 3](#3-set-up-ferrum-nexus) shows how the portal reports a mismatch.
 - **`--add-host=host.docker.internal:host-gateway`** lets the container reach
   services on your host by that name. Docker Desktop provides it anyway; plain
@@ -150,6 +203,12 @@ curl -s -o /dev/null http://127.0.0.1:8000/ && echo "proxy listener up"
 ---
 
 ## 3. Set up Ferrum Nexus
+
+Install the dependencies. Before you do, read
+[Installing dependencies](#installing-dependencies): when npm runs
+`better-sqlite3`'s install step, as the npm bundled with Node 22.22.2, 24.15.0
+and 26.14.0 does, `npm install` needs build tools, and on an older Linux it can
+succeed and still leave SQLite unusable.
 
 ```bash
 npm install
@@ -202,11 +261,11 @@ until `npm run build --workspace shared` has run.
 Confirm that Nexus can reach its database and the gateway:
 
 ```bash
-curl -s http://127.0.0.1:8787/api/health | jq '{status, db: .database.status, edge: .edge.status}'
+curl -s http://127.0.0.1:8787/api/health | jq '{status, db: .database.status, edge: .edge.status, reason: .edge.reason}'
 ```
 
 ```json
-{ "status": "ok", "db": "ok", "edge": "ok" }
+{ "status": "ok", "db": "ok", "edge": "ok", "reason": null }
 ```
 
 If `edge` is not `ok`, the overall `status` is `degraded`:
@@ -214,11 +273,17 @@ If `edge` is not `ok`, the overall `status` is `degraded`:
 - **`edge: "down"`**: Nexus cannot reach or authenticate to the Admin API.
   Check `FERRUM_ADMIN_URL`, that the JWT secret matches on both sides, and that
   `FERRUM_ADMIN_JWT_ISSUER` matches the gateway's issuer.
-- **`edge: "degraded"`** with `edge.reason: "namespace_unserved"`: the gateway
+- **`edge: "degraded"`** with `reason: "namespace_unserved"`: the gateway
   is healthy but does not route the namespace this portal publishes into. An
-  anonymous request sees only that verdict. The gateway's own namespace is
-  shown to admins only, so [step 4](#4-first-run-register-the-founding-super-admin)
-  reads it once you have an admin session.
+  anonymous request sees only that verdict; an admin session also sees the
+  portal's configured namespace
+  ([step 4](#if-edgereason-was-namespace_unserved-read-the-namespace-detail)). With
+  this walkthrough's gateway, the gateway does not tell the portal its own
+  namespace, so read that from the gateway's configuration (step 4 shows how).
+- **`edge: "degraded"`** with any other `reason` (`unspecified` to an anonymous
+  request, `backend_egress_unverified` to an admin): Nexus could not verify the
+  gateway's backend egress policy. See
+  [backend egress admission](operations.md#backend-egress-admission-and-the-public-only-guarantee).
 
 While the namespaces disagree, publishing is refused with
 `409 EDGE_NAMESPACE_UNSERVED`. To fix it, set the portal's `FERRUM_NAMESPACE`
@@ -283,7 +348,7 @@ needs the CSRF token in a header, so save it:
 ADMIN_CSRF=$(curl -sS -b admin.txt http://127.0.0.1:8787/api/auth/me | jq -r .csrf_token)
 ```
 
-### If `edge.status` reported `degraded`: read the namespace detail
+### If `edge.reason` was `namespace_unserved`: read the namespace detail
 
 With an admin session, the health route includes the gateway's side of the
 namespace check:
@@ -298,18 +363,69 @@ curl -s http://127.0.0.1:8787/api/health -b admin.txt | jq '.edge | {status, rea
   "reason": "namespace_unserved",
   "namespace_routing": {
     "configured": "nexusiso",
-    "active": "nexus",
+    "active": null,
     "serving_scope": "single-namespace-data-plane",
     "data_plane_single_namespace": true,
     "unserved": true,
-    "unserved_mutation_observed": false,
+    "unserved_mutation_observed": true,
     "checked_at": "2026-09-12T09:12:44.117Z"
   }
 }
 ```
 
-`configured` is the portal's `FERRUM_NAMESPACE` and `active` is the gateway's.
-Make them match as described in [step 3](#3-set-up-ferrum-nexus).
+`unserved` is the verdict. `unserved_mutation_observed` is `true` once the
+gateway has flagged a write from Nexus as one it will not route; Nexus writes
+some resources at startup, so it is often already `true` here, and `false` when
+only the health check has seen the mismatch.
+
+`configured` is the portal's `FERRUM_NAMESPACE`. `active` is `null` because
+the portal's admin token is scoped to the portal's own namespace, and a gateway
+set up as in this walkthrough does not name a namespace outside that scope to
+it. (A gateway that also grants the portal's requests its detailed health, for
+example by allowlisting the portal's address, reports `active` by name.)
+
+Read the gateway's namespace from its container. For the container you started
+with `docker run` in step 2:
+
+```bash
+docker inspect ferrum-edge --format '{{range .Config.Env}}{{println .}}{{end}}' | grep '^FERRUM_NAMESPACE='
+```
+
+For the Compose stack, find the gateway by the labels Compose puts on its
+containers. Unlike `docker compose ps`, this works in any shell, without the
+variables the Compose file needs:
+
+```bash
+docker ps --filter label=com.docker.compose.service=ferrum-edge --format '{{.ID}}  {{.Label "com.docker.compose.project"}}  {{.Names}}'
+```
+
+Take the ID on the line for your stack's project (by default, the name of the
+directory that holds its `docker-compose.yml`) and inspect it:
+
+```bash
+docker inspect <container-id> --format '{{range .Config.Env}}{{println .}}{{end}}' | grep '^FERRUM_NAMESPACE='
+```
+
+Either `docker inspect` prints the variable when it is set:
+
+```
+FERRUM_NAMESPACE=nexus
+```
+
+If `docker inspect` succeeds but prints no `FERRUM_NAMESPACE` line, the gateway
+uses its default, `ferrum`. If `docker inspect` fails instead (for example
+`No such object`), it did not find the gateway: check the container name with
+`docker ps`, or the Compose container ID, before reading anything into the
+result. An operator holding a fleet admin token (one without an `ns` claim) can
+also read it from the gateway's own `GET /health`; see
+[namespace routability](operations.md#namespace-routability). Make the two
+match as described in [step 3](#3-set-up-ferrum-nexus).
+
+On the Compose stack, `.env` plays no part: the Compose file sets
+`FERRUM_NAMESPACE` on both the `nexus` and `ferrum-edge` services. Give them the
+same value there, then run `docker compose up -d` again from the same directory
+with the same exported variables, so Compose recreates the changed containers.
+`docker compose restart` keeps the old environment.
 
 > Create a **second** `super_admin` before you go to production. The last
 > active super admin cannot be demoted or disabled, so with only one you have

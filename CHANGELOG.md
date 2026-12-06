@@ -7,6 +7,29 @@ notes remain at their respective git tags.
 
 ## [Unreleased]
 
+### Fixed
+
+- **The email sender must be one valid mailbox** (#789). Admin → Settings →
+  Email accepted any text as the From address. A value with no address in it
+  was sent with no `From:` header and an empty envelope sender, and **Send
+  test email** still reported success. The settings API now refuses a From
+  address that is not exactly one RFC 5322 mailbox within SMTP's length limits
+  with `400 VALIDATION_FAILED`. Startup and `npm run migrate` refuse such a
+  `NEXUS_EMAIL_FROM`, or one whose trimmed value is longer than Nexus's input
+  limit of 998 UTF-16 code units. While an invalid From address stored by 1.0.0
+  remains, the outbox holds mail unsent instead of sending it without a sender,
+  and the SMTP test reports it once a relay host is configured. A message whose
+  sender or recipient needs UTF-8 in the envelope now fails before `MAIL FROM`
+  when the relay does not offer `SMTPUTF8`, instead of being sent without it.
+  The `From:` header is folded only at spaces and tabs, so a Unicode space such
+  as U+00A0 in a quoted local part no longer starts a malformed continuation
+  line.
+
+  **Upgrade note:** check `NEXUS_EMAIL_FROM` and the stored From address before
+  upgrading. See
+  [Email](docs/operations.md#email) in the
+  operations guide.
+
 ### Documentation
 
 - `docs/operations.md` §13 gains "Sharing the namespace with GitForgeOps". A
