@@ -3934,7 +3934,8 @@ If an exclusive apply already deleted Nexus rows:
    start the step again. Keep the other writers paused through step 7's
    replay and checks as well, allowing only the repair and restores of
    step 5 (whose `POST /api/admin/gateway/*` and `restore-gateway` calls need
-   Nexus running) and your own recovery writes. An API with a
+   Nexus running; keep the portal closed to other changes meanwhile) and
+   your own recovery writes. An API with a
    kept [gateway recovery journal](#gateway-recovery-journals) (a
    `gateway_recovery:<namespace>:<api_id>` or
    `gateway_restore_cleanup:<namespace>:<api_id>` row in `app_settings`) is
