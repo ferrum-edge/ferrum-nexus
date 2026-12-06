@@ -3757,11 +3757,12 @@ what it may delete per environment with `ownership.mode`:
   creates are left alone unless that ledger records them, for example after
   an earlier exclusive apply adopted one (step 2 below covers that); plans
   list them as unmanaged (with the default `ownership.drift_report`) and a
-  `routes` API's proxy under **Spec-owned Resources**. One Edge side effect
-  remains: whenever an apply updates or deletes a proxy, Edge removes rows
-  that lost their last reference, namely every `proxy_group` config in the
-  namespace that no proxy lists and an upstream the proxy no longer points
-  at, an operator's own included.
+  `routes` API's proxy under **Spec-owned Resources**. Edge's own cleanup
+  still runs on its proxy writes, an operator's rows included: updating a
+  proxy removes an upstream it no longer points at if no other proxy does,
+  and any memberships the repository's version omits; updating or deleting
+  a proxy removes every `proxy_group` config in the namespace that no proxy
+  lists any more; deleting one also removes its proxy-scoped configs.
   **Use `shared` for the namespace Nexus provisions into.**
 - **`exclusive`** prunes every proxy, consumer, upstream and plugin config
   in its `ownership.namespaces` that its repository does not declare, except rows an API spec import owns, which it
@@ -3849,10 +3850,15 @@ To run both safely:
      `routes` proxies may be listed under **Spec-owned Resources**).
    - **Backup:** before the switch merges, take a database-backed Edge
      backup of the namespace (as in [What to back up](#what-to-back-up)).
-     After the first shared apply, compare the namespace's upstreams and
-     plugin configs with it and recreate what Edge's last-reference cleanup
-     removed (an operator's unattached `proxy_group` config, or an upstream
-     a repository proxy stopped pointing at).
+     If the plan modifies a repository proxy that carries an operator's
+     `proxy_group` membership or upstream the repository does not declare,
+     settle that first: declare the config and its membership together in
+     the repository, or move them off that proxy, since recreating them by
+     hand leaves the next apply free to remove them again. After the first
+     shared apply, compare the namespace's upstreams, plugin configs and
+     proxy memberships with the backup, restore what Edge's cleanup removed,
+     and check the affected routes' effective policy
+     (`GET /plugins/config?applies_to_proxy=<proxy id>`).
 3. Before switching any environment to `exclusive`, run `gitforgeops plan`
    with the new setting against the gateway and check every `DELETE` it
    lists. Run it with the scope the apply will have: the same environment,
