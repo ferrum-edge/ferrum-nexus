@@ -591,8 +591,12 @@ a gateway rebuild or a GitOps tool's prune, that flag is normally set by your
 administrator's gateway repair, which finds the proxy gone and also recreates
 lost client consumers; a recovery after an interrupted enforcement change, or
 a restore that found the proxy gone and then failed, can set it too. If your
-URL fails and the banner is not shown, ask your administrator to run the
-repair first.
+URL fails and the banner is not shown, tell your administrator. If a GitOps
+tool such as GitForgeOps may have pruned the namespace, they must first stop
+it and choose the recovery in the operations guide,
+[Sharing the namespace with GitForgeOps](../operations.md#sharing-the-namespace-with-gitforgeops),
+which may be a backup restore rather than the repair; otherwise they run the
+repair.
 
 Once the banner shows, choose **Restore gateway deployment**. It rebuilds the
 proxy, authentication and access control from what the portal holds. Grants
@@ -611,10 +615,8 @@ requests can reach your backend unless the gateway's remaining policy stops
 them; tell your administrator at once.
 
 GitForgeOps must manage the portal's namespace in `shared` mode and must not
-own it in `exclusive` mode, or a later apply can delete again what you
-restore. Ask your administrator to confirm that before you restore; see the
-operations guide,
-[Sharing the namespace with GitForgeOps](../operations.md#sharing-the-namespace-with-gitforgeops).
+own it in `exclusive` mode, or a later apply can delete again what the repair
+and your restore rebuild, including the clients' new credentials.
 
 ---
 

@@ -3798,11 +3798,13 @@ To run both safely:
 2. Never declare in the GitForgeOps repository a resource Nexus created
    (identify them with the inventory in step 3, not only by the label, which
    an Admin API update can remove). GitForgeOps would overwrite it with the
-   repository's version. When an existing environment switches to `shared`,
-   the switch alone is not enough: shared mode still deletes rows its ledger
-   (`.state/<env>.json`) records once they are no longer declared. Follow
-   GitForgeOps's own procedure for the switch (its `docs/ownership.md`,
-   "Sharing a namespace with other tools", in releases that include
+   repository's version, or, for a spec-owned row such as a `routes` API's
+   proxy, report an ownership conflict and skip that namespace. When an
+   existing environment switches to `shared`, the switch alone is not enough:
+   shared mode still deletes rows its ledger (`.state/<env>.json`) records
+   once they are no longer declared. Follow GitForgeOps's own procedure for
+   the switch (its `docs/ownership.md`, "Sharing a namespace with other
+   tools", in releases that include
    ferrum-edge/ferrum-edge-git-forge-ops#808): let older applies finish,
    remove any Nexus row from the ledger in the same pull request through its
    [state override](https://github.com/ferrum-edge/ferrum-edge-git-forge-ops/blob/v1.0.1/docs/ownership.md#state-file-trust-model),
