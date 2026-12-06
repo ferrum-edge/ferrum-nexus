@@ -2146,7 +2146,8 @@ It is the only way to keep issued credentials working.
 
 1. Stop every Nexus instance.
 2. Restore Edge with its secrets unchanged (its database with Edge stopped, or
-   `POST /restore?confirm=true`) and start it.
+   `POST /restore?confirm=true` with `X-Ferrum-Namespace` set to the portal's
+   namespace, which Edge otherwise takes as `ferrum`) and start it.
 3. Restore the Nexus database into an **empty** database of the same driver.
 4. Bring Nexus up with the same `NEXUS_SECRET_KEY`, `FERRUM_ADMIN_JWT_SECRET`,
    `FERRUM_ADMIN_JWT_ISSUER` and `FERRUM_NAMESPACE`, and `FERRUM_ADMIN_URL`
@@ -3903,18 +3904,24 @@ If an exclusive apply already deleted Nexus rows:
    and the Nexus backup taken with it ([§5](#5-backup-and-restore)), restoring
    both keeps client credentials working, which no repair can; skip steps 4
    and 5. The Edge half must be a full copy of the namespace: a database
-   backup Edge's tooling took, or a `GET /backup` with no `resources` filter
+   backup Edge's tooling took, or a `GET /backup` sent with
+   `X-Ferrum-Namespace: <portal namespace>`, with no `resources` filter,
    whose response did not carry `X-Data-Source: cached` (a filtered or
    cached export omits rows, and `POST /restore` empties the collections it
    lacks). Without such a pair, use steps 4 and 5. A restore is
    a point-in-time rollback, and its scope depends on the method: Edge's
-   `POST /restore?confirm=true` replaces the whole namespace (every row any
-   tool, GitForgeOps included, holds there), while restoring Edge's database
-   with its own tooling rolls back every namespace in that database. Across
+   `POST /restore?confirm=true` replaces the whole namespace the request
+   selects (every row any tool, GitForgeOps included, holds there): send it
+   with `X-Ferrum-Namespace: <portal namespace>` and check that the export's
+   resources belong to that namespace, since without the header Edge
+   selects `ferrum` and rewrites the restored rows into it. Restoring Edge's
+   database with its own tooling rolls back every namespace in that
+   database. Across
    that scope, rows added since the backup disappear, and grants, accounts,
    keys and credentials revoked or rotated since come back. Stopping Nexus
    does not stop Edge from serving, so **extend the block of step 1 to Edge's
-   traffic for the whole restore scope** before restoring. Then restore the
+   traffic, and its writer pause, to the whole restore scope** before
+   restoring, and hold both through the replay and step 7. Then restore the
    pair with its preserved secrets as [Restoring](#restoring) describes, and
    keep both the portal and the data plane closed until you have reconciled
    every change made since the snapshot across the restored scope: re-run the
@@ -4006,7 +4013,11 @@ If an exclusive apply already deleted Nexus rows:
    that kind, restart Nexus, and repeat steps 5 and 6. The sample cannot
    exceed 100 000; with more references than that, this endpoint cannot
    report a complete scan, so check the rest against Edge by id from the
-   inventory. For a repair entry with an
+   inventory. Neither `all: true` nor a repair by `user_ids` or `api_ids`
+   reaches a reference outside the scan, so a missing one found that way has
+   no repair through this endpoint: keep the affected routes blocked and
+   recover it separately (from a backup, or by rebuilding the account's or
+   API's gateway rows by hand). For a repair entry with an
    `error`, re-scan and repair again, by `user_ids` or `api_ids`, whatever is
    still reported orphaned. Some errors leave nothing to retry: a consumer
    whose repair failed after it was recreated is no longer orphaned, but its
