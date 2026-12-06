@@ -3961,12 +3961,18 @@ the same proxy or spec id can name another row.
    database. Across that scope, rows added since the backup disappear, and
    grants, accounts, keys and credentials revoked or rotated since come back;
    a full export also rolls back the namespace's gateway trust bundles (a
-   root revoked since comes back, one installed since goes) and its
-   registry record, which no GitForgeOps apply sends. Stopping Nexus
+   root revoked since comes back, one installed since goes) and, when it
+   holds a `namespace_registry` section, its registry record, neither of
+   which any GitForgeOps apply sends. Stopping Nexus
    does not stop Edge from serving, so **extend the block of step 1 to Edge's
    traffic, and its writer pause, to the whole restore scope** before
-   restoring, and hold both through the replay and step 7. Then restore the
-   pair with its preserved secrets as [Restoring](#restoring) describes, and
+   restoring, and hold both through the replay and step 7. Before
+   replacing anything, take a protected copy of the current Edge and Nexus
+   state across that scope (a database-backed export of each namespace and
+   a Nexus database backup) and confirm that you can replay from it every
+   change you need, such as a consumer and key issued after the snapshot;
+   if you cannot, use steps 4 and 5 instead, which leave unrelated live rows
+   alone. Then restore the pair with its preserved secrets as [Restoring](#restoring) describes, and
    keep both the portal and the data plane closed until you have reconciled
    every change made since the snapshot across the restored scope: re-run the
    GitForgeOps apply (only with step 2's shared configuration merged; an
@@ -4028,7 +4034,9 @@ the same proxy or spec id can name another row.
    stores; step 7 puts the operator's settings back from this backup.
 5. **Repair.** First save the results of the step 3 inventory queries: the
    repair and the restores replace the recorded proxy and config ids, and
-   step 7 needs the old role and palette mappings to match configs. Then a
+   step 7 needs the old role and palette mappings to match configs. Keep
+   this first saved mapping for each API through any return to this step
+   from step 6, and save later inventories separately. Then a
    `super_admin` acts:
    `POST /api/admin/gateway/reconcile`, then `POST /api/admin/gateway/repair`
    with `{ "all": true, "reason": "…" }` ([The repair](#the-repair)). The
