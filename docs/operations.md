@@ -3860,9 +3860,11 @@ If an exclusive apply already deleted Nexus rows, recovery is not clean:
 - **Stop the deletions** by switching the GitForgeOps environment to `shared`
   as step 2 above describes, before restoring anything; otherwise the next
   apply deletes what you restore.
-- **If consumers were deleted and you have a backup pair taken before the
-  prune**, restoring it is the only way to keep their credentials working.
-  Restore the Edge side and the Nexus database together as
+- **If consumers were deleted and a backup pair taken before the prune holds
+  the credentials clients use now**, restoring it is the only way to keep
+  those credentials working. A backup brings back only the consumers and
+  credentials it contains: a consumer created, or a key rotated, after it was
+  taken stays lost. Restore the Edge side and the Nexus database together as
   [Restoring](#restoring) describes. For an Admin API export of the namespace
   (`GET /backup`), send `POST /restore?confirm=true` with
   `X-Ferrum-Namespace: <portal namespace>`: without the header Edge selects
@@ -3873,7 +3875,8 @@ If an exclusive apply already deleted Nexus rows, recovery is not clean:
   rolls back. Reapply what changed since the backup (revocations, rotations,
   the now-shared GitForgeOps apply, other tools' deployments) before reopening
   ([Recovery and rollback limits](#recovery-and-rollback-limits)).
-- **Otherwise**, use the gateway repair (steps 4 to 7 of the [cutover
+- **Otherwise** (no consumer deleted, or no backup holding the current
+  credentials), use the gateway repair (steps 4 to 7 of the [cutover
   checklist](#cutover-checklist)). Credentials of surviving consumers keep
   working, but **it revokes the credentials of every account and application
   consumer it recreates**, so those account holders and applications must
