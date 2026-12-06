@@ -3823,7 +3823,7 @@ To run both safely:
    its document's `_id`:
 
    ```sql
-   -- Proxies (one per published API).
+   -- Proxies (one per deployed API, including retired APIs).
    SELECT id, slug, ferrum_proxy_id FROM apis
      WHERE namespace = '<namespace>' AND ferrum_proxy_id IS NOT NULL;
    -- Consumers: accounts, applications and provider test consumers. A
@@ -3833,8 +3833,10 @@ To run both safely:
      WHERE namespace = '<namespace>';
    SELECT ferrum_consumer_id, ferrum_username FROM gateway_identities
      WHERE namespace = '<namespace>';
-   -- Plugin configs: first-class, palette, and each agent API's tool budget,
-   -- whose id is <ferrum_proxy_id>-nexus-tool-budget.
+   -- Plugin configs: first-class, palette, each routes API's spec-generated
+   -- openapi_validator (carrying api_spec_id), and each agent API's five
+   -- spec-owned configs (<ferrum_proxy_id>-nexus-routes, -nexus-mcp,
+   -- -nexus-governor, -nexus-shield, and -nexus-tool-budget).
    SELECT p.api_id, p.role, p.ferrum_plugin_config_id
      FROM api_gateway_plugins AS p JOIN apis AS a ON a.id = p.api_id
      WHERE a.namespace = '<namespace>' AND p.ferrum_plugin_config_id IS NOT NULL;
