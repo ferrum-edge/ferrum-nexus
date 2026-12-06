@@ -3931,9 +3931,10 @@ the same proxy or spec id can name another row.
    pause every other writer to the namespace's gateway configuration: other
    tools' deployments, operators' Admin API changes, and portal changes
    (keep the portal closed to everyone but the recovery operators). Allow
-   only the writes this procedure prescribes: step 2's shared GitForgeOps
-   apply, step 3's restore and replays, step 4's deletions, step 5's repair,
-   restores and probe credentials, and step 7's replay.
+   the writes this procedure prescribes: step 2's shared GitForgeOps apply,
+   step 3's restore and replays, step 4's deletions, the repairs, restores,
+   reconciliations, journal recoveries and probe credentials of steps 5 and
+   6, and step 7's replay.
 2. **Stop the deletions.** Switch that GitForgeOps environment to `shared`
    with `incremental` apply as step 2 above describes,
    older applies drained and the ledger, declaration and plan checks done,
@@ -4025,7 +4026,10 @@ the same proxy or spec id can name another row.
    Edge refuses the deletion, keep the API blocked and resolve that first. The repair in step 5 flags the API
    for a rebuild, which gives the proxy a new id and only what the portal
    stores; step 7 puts the operator's settings back from this backup.
-5. **Repair.** A `super_admin` acts first:
+5. **Repair.** First save the results of the step 3 inventory queries: the
+   repair and the restores replace the recorded proxy and config ids, and
+   step 7 needs the old role and palette mappings to match configs. Then a
+   `super_admin` acts:
    `POST /api/admin/gateway/reconcile`, then `POST /api/admin/gateway/repair`
    with `{ "all": true, "reason": "…" }` ([The repair](#the-repair)). The
    repair recreates the deleted consumers and flags each API whose proxy is
@@ -4108,7 +4112,8 @@ the same proxy or spec id can name another row.
    a `routes` API's `openapi_validator`) and the authentication,
    access-control, rate-limit, CORS and palette configs Nexus rebuilt from
    its settings. Instead match each old config to its replacement (by
-   generated name, or by the portal's role or palette entry) and reapply the
+   generated name, or by the portal's role or palette entry, using the
+   mappings saved in step 5 and the current ones) and reapply the
    operator-owned fields its predecessor carried in the backup, such as
    `priority_override`, to the current id. Read each route's
    proxy and effective policy (`GET /proxies/<id>` and
