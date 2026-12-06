@@ -360,7 +360,10 @@ function readWorkspaceVersions(repoRoot, rootManifest) {
 
   const cleanEnv = {};
   for (const [key, value] of Object.entries(process.env)) {
-    if (/^npm_config_(?:workspaces?|include_workspace_root|userconfig|globalconfig)$/i.test(key)) {
+    // Strip all inherited npm_config_* variables (including npm_config_call /
+    // npm_config_package set by `npx -c` and workspace/prefix filters) so the
+    // isolated offline workspace probe is deterministic.
+    if (/^npm_config_/i.test(key)) {
       continue;
     }
     cleanEnv[key] = value;
@@ -6153,6 +6156,7 @@ function sliceSurrogateSafe(str, maxLen) {
 function collectDefinitionsInMarkdown(lines) {
   const defs = new Map();
   const footnotes = new Map();
+  const atomicRanges = [];
   const state = createMarkdownState();
   let canStartDef = true;
   for (let i = 0; i < lines.length; i += 1) {
@@ -6181,6 +6185,9 @@ function collectDefinitionsInMarkdown(lines) {
             },
       );
       if (fn) {
+        if (fn.endIndex > fn.startIndex) {
+          atomicRanges.push([fn.startIndex, fn.endIndex]);
+        }
         if (!footnotes.has(fn.key)) {
           footnotes.set(fn.key, fn);
         }
@@ -6222,6 +6229,9 @@ function collectDefinitionsInMarkdown(lines) {
     }
     const def = parseReferenceDefinition(lines, i, canStartDef, info);
     if (def) {
+      if (def.endIndex > i) {
+        atomicRanges.push([i, def.endIndex]);
+      }
       if (def.key && !defs.has(def.key)) {
         defs.set(def.key, { text: def.lines.join('\n'), startIndex: i, fromFootnoteKey: null });
       }
@@ -6238,7 +6248,7 @@ function collectDefinitionsInMarkdown(lines) {
     }
     canStartDef = state.canStartBlock;
   }
-  return { defs, footnotes };
+  return { defs, footnotes, atomicRanges };
 }
 
 function scanSingleLineUnclosedHtml(str) {
@@ -6378,6 +6388,14 @@ export function boundReleaseNotesBody(
   const lines = body.split('\n');
   const commentEnd = ['-', '-', '>'].join('');
   const allBodyDefs = collectDefinitionsInMarkdown(lines);
+  // Treat multiline footnotes and multiline link definitions as atomic blocks
+  // so truncation never publishes a half-cut footnote or broken link definition.
+  const midAtomicLine = new Uint8Array(lines.length);
+  for (const [start, end] of allBodyDefs.atomicRanges) {
+    for (let k = start; k < end && k < lines.length; k += 1) {
+      midAtomicLine[k] = 1;
+    }
+  }
 
   function buildCandidatePrefix(prefixBudget) {
     if (prefixBudget <= 0) return '';
@@ -6472,8 +6490,8 @@ export function boundReleaseNotesBody(
       if (nextLen + closingSuffix.length > prefixBudget) break;
       keptLines.push(line);
       keptLen = nextLen;
-      const midMultilineTag = detailsSkip.untilLine > i;
-      if (!midMultilineTag) {
+      const midMultilineBlock = detailsSkip.untilLine > i || midAtomicLine[i] === 1;
+      if (!midMultilineBlock) {
         lastSafeCount = keptLines.length;
         lastClosingSuffix = closingSuffix;
         if (

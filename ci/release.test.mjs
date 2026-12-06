@@ -4846,6 +4846,47 @@ test('resolveReleaseNotes and CLI bound oversized release notes to GitHub 125,00
     ),
   );
   assert.ok(quotedEmptyFn.body.includes('>     [code-only](docs/getting-started.md)'));
+
+  // 19. Truncation never splits a multiline footnote definition mid-block: if the footnote's
+  // continuation paragraph would cross the cap, truncation cuts before the footnote and appends
+  // the complete definition (shrinking earlier prose as needed).
+  const fnCutoffBody = [
+    'See [^migration] before upgrading.',
+    '',
+    ...Array.from({ length: 14 }, (_, idx) => `- Item ${idx}: ${'a'.repeat(30)}`),
+    '',
+    '[^migration]: Migration overview.',
+    '',
+    '    Back up the database first before running migrations.',
+  ].join('\n');
+  const boundedFnWhole = boundReleaseNotesBody(fnCutoffBody, {
+    source: 'CHANGELOG.md',
+    repo: 'ferrum-edge/ferrum-nexus',
+    ref: 'abc123',
+    maxChars: 700,
+  });
+  assert.equal(boundedFnWhole.truncated, true);
+  assert.ok(boundedFnWhole.body.length <= 700);
+  assert.ok(boundedFnWhole.body.includes('See [^migration] before upgrading.'));
+  assert.ok(boundedFnWhole.body.includes('[^migration]: Migration overview.'));
+  assert.ok(boundedFnWhole.body.includes('Back up the database first before running migrations.'));
+
+  // 20. verifyReleaseTag succeeds even when invoked with inherited npm_config_call / npm_config_package
+  // (as happens when launched through `npx -c`).
+  const npxEnvDir = makeFixture(t, { version: '1.2.3' });
+  const npxOut = execFileSync(
+    process.execPath,
+    [CLI_PATH, 'verify-tag', '--root', npxEnvDir, '--tag', 'v1.2.3'],
+    {
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        npm_config_call: 'node ci/release.mjs verify-tag --tag v1.2.3',
+        npm_config_package: 'some-launcher-pkg',
+      },
+    },
+  );
+  assert.match(npxOut, /Verified release tag v1\.2\.3/);
 });
 
 test('extractChangelogSection preserves lazy continuation lines and their links in container-nested footnotes', (t) => {
