@@ -3808,8 +3808,8 @@ hand-managed upstream, are still attached, for example. A replacement Edge
 accepts deletes the same rows, and with `--confirm-api-spec-deletion` the
 `routes` proxies too.
 
-The portal keeps showing every affected API as published. A reconciliation
-pass ([The signal](#the-signal)) reports deleted proxies and consumers as
+The portal keeps each affected API's catalog status as it was (a published
+API still shows Published). A reconciliation pass ([The signal](#the-signal)) reports deleted proxies and consumers as
 orphaned on the health endpoints and in the log, but a provider's API page
 shows **Gateway deployment missing** only once the API is flagged
 (`gateway_state: repair_required`): in this incident normally by an admin's
@@ -3967,14 +3967,18 @@ the same proxy or spec id can name another row.
    does not stop Edge from serving, so **extend the block of step 1 to Edge's
    traffic, and its writer pause, to the whole restore scope** before
    restoring, and hold both through the replay and step 7. Before
-   replacing anything, take a protected copy of the current Edge and Nexus
-   state across that scope (a database-backed export of each namespace and
-   a Nexus database backup) and confirm that you can replay from it every
-   change you need, such as a consumer and key issued after the snapshot;
-   if you cannot, use steps 4 and 5 instead, which leave unrelated live rows
-   alone. Then restore the pair with its preserved secrets as [Restoring](#restoring) describes, and
-   keep both the portal and the data plane closed until you have reconciled
-   every change made since the snapshot across the restored scope: re-run the
+   replacing anything, take a protected copy of the current state: a backup
+   of the current Edge database for a database restore (namespace exports
+   omit what else it holds, such as its audit events), or a full
+   database-backed export of the namespace for `POST /restore`, plus a
+   Nexus database backup either way. Confirm that you can replay from it
+   every change you need, such as a consumer and key issued after the
+   snapshot; if you cannot, use steps 4 and 5 instead, which avoid a full
+   rollback (step 4's deletions can still sweep unreferenced `proxy_group`
+   configs, which step 7 restores). Then restore the pair with its
+   preserved secrets as [Restoring](#restoring) describes, and keep both
+   the portal and the data plane closed until you have reconciled every
+   change made since the snapshot across the restored scope: re-run the
    GitForgeOps apply (only with step 2's shared configuration merged; an
    exclusive one would prune the restored rows again) and any other tool's
    deployment, reapply every later account, grant and credential revocation
