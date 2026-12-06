@@ -3916,17 +3916,26 @@ If an exclusive apply already deleted Nexus rows:
    the saved settings, not the stored fields themselves: a rate limit saved
    as `limit` and `window_seconds`, for example, is held as `limits[]`. If a
    read fails, or a difference has no explanation, keep the API blocked and
-   settle that first rather than deleting. For an API that does not match,
-   record every entry of its proxy's `plugins` that the inventory does not
-   list (an operator's own config, or its membership of a `proxy_group`
-   config) and every `proxy_group` config in the namespace that no other
-   proxy references, since the deletion below removes those too. Then find the spec that owns the proxy
-   with `GET /api-specs?proxy_id=<ferrum_proxy_id>` and
-   `DELETE /api-specs/<spec id>` (a `docs_only` proxy: `DELETE /proxies/<id>`).
-   If Edge refuses the deletion, keep the API blocked and resolve that first.
-   The repair in step 5 flags the API for a rebuild, which gives the proxy a
-   new id; after the rebuild, re-add the recorded operator configs and
-   memberships to the new proxy.
+   settle that first rather than deleting. Before deleting anything, take an
+   Edge backup of the namespace (`GET /backup` with the namespace header) and
+   keep it: it is the only full copy of what the deletion removes besides
+   the Nexus rows, such as an operator's own configs on the proxy, its
+   `proxy_group` memberships, operator-set proxy fields (an `upstream_id`,
+   backend TLS, host restrictions) and the upstream it references. Then
+   delete the proxy: for a `routes` API, find the spec that owns it with
+   `GET /api-specs?proxy_id=<ferrum_proxy_id>` and
+   `DELETE /api-specs/<spec id>`; for a `docs_only` API,
+   `DELETE /proxies/<id>?cleanup_orphaned_upstream=false`, which keeps an
+   upstream no other proxy references. If Edge refuses the deletion, keep the
+   API blocked and resolve that first. The repair in step 5 flags the API
+   for a rebuild, which gives the proxy a new id and only what the portal
+   stores. Afterwards, from the backup, re-add to the new proxy the operator
+   configs and memberships it carried, restore the operator-set proxy fields
+   and any upstream the deletion removed, and recreate any `proxy_group`
+   config that lost its last member. Leave out configs the spec import
+   generated (they carry an `api_spec_id`, like a `routes` API's
+   `openapi_validator`): the rebuild's own spec import recreates them under
+   new ids.
 5. **Repair.** A `super_admin` acts first:
    `POST /api/admin/gateway/reconcile`, then `POST /api/admin/gateway/repair`
    with `{ "all": true, "reason": "…" }` ([The repair](#the-repair)). The
@@ -3963,25 +3972,27 @@ If an exclusive apply already deleted Nexus rows:
 7. **Restore the operator's own policy, then test each API through Edge.**
    The apply may also have deleted policy outside Nexus's inventory: a
    namespace-global config (which applies to every proxy) or a `proxy_group`
-   config, such as an IP restriction, and a rebuilt proxy has lost its
-   `proxy_group` memberships (a `proxy_group` config applies only to proxies
-   that list it in `plugins`). Compare the namespace's plugin configs and each
-   proxy's operator entries with a pre-incident snapshot or the operator's
-   intended configuration, and recreate what is missing. Then read each
-   API's effective policy with
+   config, such as an IP restriction (a `proxy_group` config applies only to
+   proxies that list it in `plugins`). Compare the namespace's plugin configs
+   and each proxy's operator entries with a pre-incident snapshot or the
+   operator's intended configuration, and recreate what is missing. Then
+   read each API's effective policy with
    `GET /plugins/config?applies_to_proxy=<proxy id>` and check it against
    that intended configuration. A complete scan proves only that the
    recorded proxies and consumers exist, so before reopening an API probe it
-   through Edge with a known-good operation that reaches the backend (not a
-   CORS preflight, which the gateway answers itself), and confirm from the
-   backend (its log, or a marker in its response) which probes reached it: a
-   request with a known valid credential (one that survived, was restored, or
-   was reissued) must reach it and succeed; a request without credentials,
-   and for an API that requires an approved access request a valid
-   credential of an identity without a grant, must be refused by Edge
-   without reaching it; and so must a request each restored deny control,
-   such as an IP restriction, should stop. Reopen the API, and the portal,
-   once these hold.
+   through Edge with one known-good operation that reaches the backend (not
+   a CORS preflight, which the gateway answers itself), and confirm from the
+   backend (its log, or a marker in its response) which probes reached it.
+   Start from a request that satisfies every control: a known valid
+   credential (one that survived, was restored, or was reissued) of an
+   identity with a grant, sent from an allowed source. It must reach the
+   backend and succeed. Then change one input at a time, keeping the others
+   valid, and check that Edge refuses each without reaching the backend: no
+   credential; for an API that requires an approved access request, a valid
+   credential of an identity without a grant; and for each restored deny
+   control, the input it should stop (for an IP restriction, the same
+   credential from a source it denies). Reopen the API, and the portal, once
+   these hold.
 
 ### Keeping this from being a surprise
 
