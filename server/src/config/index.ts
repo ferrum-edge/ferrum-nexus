@@ -26,6 +26,7 @@ import {
 import type { CaptchaEnforcement, DbDriver } from '@ferrum-nexus/shared';
 import { NexusError } from '../lib/errors.js';
 import { GATEWAY_PUBLIC_URL_RULE, normalizeGatewayPublicUrl } from '../lib/gateway-url.js';
+import { parseSenderAddress, SENDER_ADDRESS_RULE } from '../lib/sender-address.js';
 import { parseEnvSsoProviders, type SsoEnvConfig } from '../sso/config.js';
 
 const CIDR_PREFIX_LENGTH = /^\d{1,3}$/;
@@ -877,6 +878,13 @@ export function loadConfig(env: EnvRecord): NexusConfig {
     } else {
       gatewayPublicUrl = normalized;
     }
+  }
+
+  // ── Email sender ─────────────────────────────────────────────────────────
+  // Nodemailer silently drops a `From:` header it cannot parse an address out
+  // of, so a typo here would send every message without a sender (#789).
+  if (parseSenderAddress(raw.NEXUS_EMAIL_FROM) === null) {
+    problems.push(`NEXUS_EMAIL_FROM ${SENDER_ADDRESS_RULE}`);
   }
 
   // ── Proxy trust and cookie policy ────────────────────────────────────────

@@ -84,6 +84,7 @@ import {
 import type { NexusCrypto } from '../lib/crypto.js';
 import { conflict, forbidden, validationFailed } from '../lib/errors.js';
 import { GATEWAY_PUBLIC_URL_RULE, normalizeGatewayPublicUrl } from '../lib/gateway-url.js';
+import { parseSenderAddress, SENDER_ADDRESS_RULE } from '../lib/sender-address.js';
 import { newId, nowIso } from '../lib/ids.js';
 import { REGISTRATION_POLICY_LOCK_KEY, type KeyedSerializer } from '../lib/keyed-serializer.js';
 
@@ -728,6 +729,20 @@ export function createSettingsService(deps: SettingsServiceDeps): SettingsServic
             throw validationFailed(`gateway.public_url ${GATEWAY_PUBLIC_URL_RULE}`);
           }
         }
+      }
+
+      // The sender is checked here too, not only in the route schema, so no
+      // caller can store a value Nodemailer would send without a `From:`
+      // header (#789). Blank and `null` clear the override, which restores
+      // `NEXUS_EMAIL_FROM`.
+      const fromAddress = patch.smtp?.from_address;
+      if (
+        fromAddress !== undefined &&
+        fromAddress !== null &&
+        fromAddress.trim() !== '' &&
+        parseSenderAddress(fromAddress) === null
+      ) {
+        throw validationFailed(`smtp.from_address ${SENDER_ADDRESS_RULE}`);
       }
 
       // Resolved, validated and — when the change would move the challenge —

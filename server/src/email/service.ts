@@ -39,6 +39,13 @@ import type { NexusConfig } from '../config/index.js';
 import { OUTBOX_PRIORITY, type EmailOutboxRecord, type NexusStore } from '../db/store.js';
 import type { NexusCrypto } from '../lib/crypto.js';
 import { memoizeByRevision } from '../lib/revision-memo.js';
+import {
+  parseSenderAddress,
+  reversePathProblem,
+  refoldFromHeader,
+  sameEnvelopeSender,
+  SENDER_ADDRESS_RULE,
+} from '../lib/sender-address.js';
 import { readBoundToSetting } from '../lib/setting-generation.js';
 import { isBearerTemplate, sealedEnqueueInput } from './sealed-outbox.js';
 import {
@@ -57,6 +64,8 @@ import {
 
 const DOMAIN_CHARACTER = /[A-Za-z0-9.:-]/;
 const WHITESPACE_OR_ANGLE_BRACKET = /[\s<>]/;
+/** Any character outside ASCII: an address holding one needs SMTPUTF8 (RFC 6531). */
+const NON_ASCII = /[^\x00-\x7f]/u;
 
 /* ── Transport abstraction ──────────────────────────────────────────────── */
 
@@ -278,6 +287,11 @@ function assertSingleMailboxRecipient(to: string): void {
   }
 }
 
+/** A refusal raised before any SMTP I/O, so the attempt never claims delivery. */
+function invalidSenderError(reason: string): Error {
+  return Object.assign(new Error(`Invalid SMTP sender: ${reason}`), { code: 'EENVELOPE' });
+}
+
 /** Build a Nodemailer MIME renderer and an explicitly cancellable SMTP connection. */
 export function createSmtpTransport(
   settings: ResolvedSmtpSettings,
@@ -324,8 +338,20 @@ export function createSmtpTransport(
     const work = (async (): Promise<void> => {
       checkDeadline();
       assertSingleMailboxRecipient(mail.to);
+      // A sender Nodemailer cannot parse an address out of is dropped from the
+      // message: no `From:` header, empty envelope sender, and the relay may
+      // still accept it (#789). Config, the settings route and the email
+      // service's own transport factory refuse such a value first; this is the
+      // last line for any other caller.
+      const sender = parseSenderAddress(settings.from);
+      if (sender === null) {
+        throw invalidSenderError(`the From address ${SENDER_ADDRESS_RULE}`);
+      }
+      // Render the validated mailbox, not the raw value: Nodemailer would
+      // otherwise keep or re-spell parts of it (a quoted-pair, a decoded A-label)
+      // in ways the checks above never saw.
       const compiled = await renderer.sendMail({
-        from: settings.from,
+        from: { name: sender.name, address: sender.address },
         to: mail.to,
         subject: mail.subject,
         html: mail.html,
@@ -347,8 +373,28 @@ export function createSmtpTransport(
           code: 'EENVELOPE',
         });
       }
+      // And the header must name the validated mailbox, which is what goes out
+      // as MAIL FROM below: never an empty, oversized or different sender.
+      const envelopeFrom: unknown = compiled.envelope.from;
+      let senderProblem = reversePathProblem(sender.envelope);
+      if (senderProblem === null && typeof envelopeFrom !== 'string') {
+        senderProblem = 'it has no address';
+      } else if (senderProblem === null && !sameEnvelopeSender(String(envelopeFrom), sender)) {
+        senderProblem = `it is not the configured mailbox ${sender.envelope}`;
+      }
+      if (senderProblem !== null) {
+        throw invalidSenderError(`the rendered envelope sender is unusable: ${senderProblem}`);
+      }
       if (!Buffer.isBuffer(compiled.message)) {
         throw new Error('SMTP MIME renderer returned no buffer');
+      }
+      // Nodemailer folds the `From:` field before any JavaScript whitespace,
+      // so a U+00A0 in a quoted local part could start a continuation line
+      // that no reader unfolds. Fold it again at spaces and tabs only, after
+      // checking that it names the validated mailbox.
+      const message = refoldFromHeader(compiled.message, sender);
+      if (message === null) {
+        throw invalidSenderError('the rendered From header does not name the configured mailbox');
       }
       phase = 'before-data';
       connection = new SMTPConnection({
@@ -367,7 +413,11 @@ export function createSmtpTransport(
       // Its readable end includes the SMTP terminator, unlike the MIME source
       // which Nodemailer also drains on envelope rejection. This narrow view
       // of the pinned client's internal stream is covered by real relay tests.
-      const smtp = connection as SMTPConnection & { _currentDataStream?: Readable | false };
+      const smtp = connection as SMTPConnection & {
+        _currentDataStream?: Readable | false;
+        /** The relay's EHLO extension lines, greeting and reply codes removed. */
+        _ehloLines?: string[];
+      };
       await new Promise<void>((resolve, reject) => {
         rejectSmtp = reject;
         let finished = false;
@@ -383,7 +433,7 @@ export function createSmtpTransport(
         const send = (): void => {
           try {
             checkDeadline();
-            source = Readable.from([compiled.message]);
+            source = Readable.from([message]);
             source.once('resume', () => {
               if (smtp._currentDataStream) phase = 'data-in-flight';
             });
@@ -400,7 +450,28 @@ export function createSmtpTransport(
                 phase = 'data-sent';
               });
             });
-            smtp.send(compiled.envelope, source, (error) => finish(error));
+            // RFC 6531: a UTF-8 address needs a relay that offers SMTPUTF8. The
+            // pinned client would otherwise send the address without the
+            // parameter, and it detects the extension by searching the whole
+            // EHLO reply, so a greeting or another keyword that merely mentions
+            // it counts. Require the keyword itself on an extension line.
+            if (
+              [sender.envelope, ...envelopeTo].some((address) => NON_ASCII.test(address)) &&
+              !(smtp._ehloLines ?? []).some(
+                (line) => line.split(/\s+/u, 1)[0]?.toUpperCase() === 'SMTPUTF8',
+              )
+            ) {
+              throw Object.assign(
+                new Error(
+                  'The SMTP relay does not offer SMTPUTF8, which this sender or recipient needs',
+                ),
+                { code: 'EENVELOPE' },
+              );
+            }
+            // MAIL FROM is the reverse path parseSenderAddress measured, with
+            // the domain IDNA-encoded; Nodemailer would decode it beside a
+            // UTF-8 local part and make the path longer than the one checked.
+            smtp.send({ from: sender.envelope, to: envelopeTo }, source, (error) => finish(error));
           } catch (error) {
             finish(error instanceof Error ? error : new Error(String(error)));
           }
@@ -506,6 +577,12 @@ export interface EmailService {
    */
   enqueue(input: EnqueueEmail): Promise<{ entry: EmailOutboxRecord; created: boolean }>;
   /**
+   * The transport the outbox worker sends through, built from the current
+   * settings, or `null` when mail must stay queued: no SMTP host, or a From
+   * address that is not one valid mailbox (logged once per value).
+   */
+  openTransport(): Promise<MailTransport | null>;
+  /**
    * Send a probe message straight through SMTP, bypassing the outbox, so the
    * admin settings page can report a configuration error immediately.
    */
@@ -529,6 +606,9 @@ export interface EmailServiceDeps {
    */
   getBrandingRevision?: () => number;
 }
+
+const NO_SMTP_HOST = 'SMTP is not configured: set a host first';
+const INVALID_SENDER = `Invalid SMTP sender: the From address ${SENDER_ADDRESS_RULE}`;
 
 /** Build the email service. */
 export function createEmailService(deps: EmailServiceDeps): EmailService {
@@ -737,17 +817,48 @@ export function createEmailService(deps: EmailServiceDeps): EmailService {
     };
   }
 
-  async function transportFor(): Promise<MailTransport | null> {
-    if (deps.transportFactory) return deps.transportFactory();
+  /** The last invalid sender logged, so the worker does not log it every poll. */
+  let lastSenderWarning: string | null = null;
+
+  /**
+   * The SMTP transport for the current settings, or why there is none. An
+   * invalid sender (one an earlier release stored without checking it) holds
+   * mail like a missing host does, instead of sending it without a `From:`
+   * header or spending its retries on a value only an administrator can fix.
+   */
+  async function resolveTransport(): Promise<
+    { transport: MailTransport } | { transport: null; reason: string }
+  > {
+    if (deps.transportFactory) {
+      const transport = await deps.transportFactory();
+      return transport ? { transport } : { transport: null, reason: NO_SMTP_HOST };
+    }
     const settings = await resolveSettings();
-    if (!settings.host) return null;
-    return createSmtpTransport(settings);
+    if (!settings.host) return { transport: null, reason: NO_SMTP_HOST };
+    if (parseSenderAddress(settings.from) === null) {
+      if (lastSenderWarning !== settings.from) {
+        lastSenderWarning = settings.from;
+        deps.log?.(
+          { setting: 'smtp.from_address' },
+          `The configured From address ${SENDER_ADDRESS_RULE}; email stays queued until an ` +
+            'administrator saves a valid one in Settings -> Email (or clears it to use ' +
+            'NEXUS_EMAIL_FROM)',
+        );
+      }
+      return { transport: null, reason: INVALID_SENDER };
+    }
+    lastSenderWarning = null;
+    return { transport: createSmtpTransport(settings) };
   }
 
   return {
     resolveSettings,
     render,
     prepareRenderer,
+
+    async openTransport() {
+      return (await resolveTransport()).transport;
+    },
 
     async enqueue(input) {
       const rendered = await render(input.templateKey, input.vars, input.rawHtmlVars);
@@ -777,10 +888,9 @@ export function createEmailService(deps: EmailServiceDeps): EmailService {
     async sendTest(to): Promise<{ ok: boolean; error: string | null }> {
       let transport: MailTransport | null = null;
       try {
-        transport = await transportFor();
-        if (!transport) {
-          return { ok: false, error: 'SMTP is not configured: set a host first' };
-        }
+        const resolved = await resolveTransport();
+        if (!resolved.transport) return { ok: false, error: resolved.reason };
+        transport = resolved.transport;
         const branding = await readBranding(store);
         await transport.send({
           to,

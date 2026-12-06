@@ -902,6 +902,7 @@ function EmailTab({ settings }: { settings: AdminSettingsResponse }): ReactEleme
             value={fromAddress}
             disabled={!canSuperAdmin}
             onChange={(event) => setFromAddress(event.target.value)}
+            hint="One address. Leave blank to use the deployment default."
           />
           <div className="flex items-center pt-1 md:pt-7">
             <Checkbox

@@ -1012,6 +1012,69 @@ it, fails the delivery before any credential or message is sent.
 relay on a trusted local network only. It is environment-only; stored settings
 cannot enable it.
 
+`NEXUS_EMAIL_FROM` (default `Ferrum Nexus <no-reply@example.com>`, used when it
+is unset or blank) and a non-blank **From address** setting
+(`smtp.from_address`) must each be exactly one RFC 5322 mailbox that SMTP can
+carry, such as `no-reply@example.com` or `Ferrum Nexus <no-reply@example.com>`
+(quote a display name with a comma: `"Acme, Inc." <no-reply@example.com>`).
+Comments, quoted local parts, internationalised domains (labels separated by
+`.` or by the ideographic and fullwidth full stops IDNA treats as `.`) and IPv4
+or `IPv6:` address literals are accepted. An IPv4 address must be in brackets
+(`portal@[192.0.2.1]`): a domain whose last label is a number, such as
+`portal@192.0.2.1` or `portal@0300.0.2.1`, is refused. Limits:
+
+- At most 64 octets before the `@` and 254 in all, counted as Nexus sends the
+  address: the domain IDNA-encoded, and the local part in one canonical
+  spelling, with only `"` and `\` escaped (`"service\ desk"` is sent as
+  `"service desk"`, `"portal"` as `portal`, and the obsolete
+  `"desk ops".oncall` as `"desk ops.oncall"`). Domain labels are at most 63
+  octets.
+- A quoted local part may not contain angle brackets, control characters (tab
+  included) or the line and paragraph separators U+2028 and U+2029. Other
+  UTF-8, Unicode spaces such as U+00A0 included, is kept as written.
+- A UTF-8 local part, quoted or not, needs a relay that lists `SMTPUTF8` among
+  its EHLO extensions; Nexus refuses to send it through one that does not. A relay may also refuse other
+  valid but unusual senders, such as an empty quoted local part
+  (`""@example.com`). **Send test email** shows whether yours accepts the
+  sender.
+- An IPv4 literal may write its octets with leading zeros (`[192.000.002.001]`);
+  it is sent as `[192.0.2.1]`.
+- Nexus first trims whitespace, line breaks included, from both ends of the
+  value. What remains must be one line: a folded value (a line break inside it)
+  is refused. Nexus limits that trimmed value, display name and comments
+  included, to 998 UTF-16 code units in `NEXUS_EMAIL_FROM` and 320 in the
+  settings field (a character outside the Basic Multilingual Plane, such as an
+  emoji, counts as two). These are input limits of its own, separate from
+  SMTP's. Each line of the `From:` header Nexus writes from it must fit 998
+  octets. Nexus folds that header only at spaces and tabs (never at a Unicode
+  space such as U+00A0, which stays as written), and non-ASCII names are
+  MIME-encoded, so only a long run without a space, such as many `"` in a row,
+  can exceed it.
+
+Startup and `npm run migrate` refuse any other non-blank `NEXUS_EMAIL_FROM`,
+and the settings API refuses any other From address with
+`400 VALIDATION_FAILED`. Nexus 1.0.0 accepted any text in both, and a value with no address in it sent mail
+with no `From:` header.
+
+**Before upgrading from 1.0.0**, check both sources: `NEXUS_EMAIL_FROM` in the
+deployment's environment, and the From address under Administration → Settings
+→ Email. Correct an invalid `NEXUS_EMAIL_FROM` (for example, put a folded value
+on one line, shorten or quote the display name, or choose another sender
+address) before you run the migration. A stored From address that is not valid does not stop the server,
+and the outbox holds every message as `pending` without spending its retries.
+Once an SMTP host is configured, **Send test email** reports `Invalid SMTP
+sender` and the server logs the problem once; with no host it reports that SMTP
+is not configured, and mail is held for that reason first. Save a valid address
+in Settings → Email, or clear the field to fall back to `NEXUS_EMAIL_FROM`, and delivery resumes on the next poll. Each
+held message goes out once it is due: mail that 1.0.0 already scheduled for a
+later retry waits for that time, and a long queue drains a batch per poll.
+
+Held mail can still arrive too late to use: a password-reset link expires after
+one hour, and a verification link after 24 hours. Mail that 1.0.0 already sent
+without a `From:` header, or that its relay refused until the outbox gave up,
+is not resent. Ask those users to request a new password reset or verification
+email.
+
 `NEXUS_SMTP_PASSWORD` is only sent with the environment's own host, port, TLS
 mode and username. If stored settings change any of those, they need their own
 stored password; with none (or one the current `NEXUS_SECRET_KEY` cannot

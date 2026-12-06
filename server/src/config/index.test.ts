@@ -228,6 +228,60 @@ describe('loadConfig', () => {
     }
   });
 
+  describe('NEXUS_EMAIL_FROM', () => {
+    it('defaults to a valid sender and keeps a valid one', () => {
+      assert.equal(loadConfig(baseEnv()).smtp.from, 'Ferrum Nexus <no-reply@example.com>');
+      assert.equal(
+        loadConfig(baseEnv({ NEXUS_EMAIL_FROM: ' "Acme, Inc." <no-reply@acme.example> ' })).smtp
+          .from,
+        '"Acme, Inc." <no-reply@acme.example>',
+      );
+    });
+
+    // Valid single mailboxes v1.0.0 delivered; startup keeps accepting them.
+    for (const value of [
+      'portal@acme.example (Acme Portal)',
+      '"ops..desk"@acme.example',
+      '"portal"@acme.example',
+      'Desk <"p\u00f6rtal team"@acme.example>',
+      '"Assistance\u00a0Nexus" <portal@acme.example>',
+      'p\u00f6rtal@xn--ll-0ea.example',
+      'p\u00f6rtal@l\u00b7l.example',
+      'portal@\u4f8b\u3048\u3002\u30c6\u30b9\u30c8',
+      'Portal <"ops\u00a0desk"@acme.example>',
+      'Desk <"ops\\"desk"@acme.example>',
+      '"back\\\\slash"@acme.example',
+      '""@acme.example',
+      '"desk ops".oncall@acme.example',
+    ]) {
+      it(`accepts ${value}`, () => {
+        assert.equal(loadConfig(baseEnv({ NEXUS_EMAIL_FROM: value })).smtp.from, value);
+      });
+    }
+
+    // Nodemailer would send each of these with no `From:` header or a sender
+    // every relay refuses (#789), so startup refuses them.
+    for (const value of [
+      'no-reply at example dot com',
+      'Acme Portal',
+      'Acme Portal <not an address',
+      'Acme <no-reply@acme.example',
+      'one@example.com, two@example.com',
+      'Senders: one@example.com;',
+      'portal@example.com/team',
+      'portal@[IPv6:fe80::1%eth0]',
+      // An unbracketed IPv4 address, which the IDNA encoder would also rewrite.
+      'portal@192.0.2.1',
+      'portal@0300.0.2.1',
+      '. <portal@example.com>',
+      'portal\ud800@example.com',
+    ]) {
+      it(`rejects ${JSON.stringify(value)}`, () => {
+        expectConfigError(baseEnv({ NEXUS_EMAIL_FROM: value }), 'NEXUS_EMAIL_FROM');
+      });
+    }
+  });
+
   it('requires NEXUS_SECRET_KEY and FERRUM_ADMIN_JWT_SECRET', () => {
     expectConfigError({ FERRUM_ADMIN_JWT_SECRET: SECRET }, 'NEXUS_SECRET_KEY');
     expectConfigError({ NEXUS_SECRET_KEY: SECRET }, 'FERRUM_ADMIN_JWT_SECRET');
