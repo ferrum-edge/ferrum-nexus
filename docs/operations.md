@@ -3754,9 +3754,13 @@ what it may delete per environment with `ownership.mode`:
 
 - **`shared`** deletes only rows its own repository applied or adopted (its
   ledger records them). The proxies, plugins and consumers Nexus creates are
-  reported as unmanaged and left alone unless that ledger records them, for
-  example after an earlier exclusive apply adopted one; step 2 below covers
-  that. **Use `shared` for the namespace Nexus provisions into.**
+  reported as unmanaged (a `routes` API's proxy under **Spec-owned
+  Resources**) and left alone unless that ledger records them, for example
+  after an earlier exclusive apply adopted one; step 2 below covers that.
+  One Edge side effect remains: whenever any apply updates or deletes a
+  proxy, Edge removes every `proxy_group` config in the namespace that no
+  proxy references, an operator's deliberately unattached one included.
+  **Use `shared` for the namespace Nexus provisions into.**
 - **`exclusive`** prunes every row in its `ownership.namespaces` that its
   repository does not declare, except rows an API spec import owns, which it
   deletes only with `--confirm-api-spec-deletion`. That includes the proxy of
@@ -3765,9 +3769,9 @@ what it may delete per environment with `ownership.mode`:
   reachable without them, see below), and the consumer Nexus created for
   each account and application (at its first approval or credential issue).
   The `provisioned-by: ferrum-nexus` label ([attribution](#gateway-resource-attribution))
-  does not exempt them, and GitForgeOps's large-prune guard (25% of the
-  namespace by default) does not stop a few Nexus rows next to a larger
-  repository.
+  does not exempt them, and GitForgeOps's large-prune guard (by default 25%
+  of the prunable rows across all the namespaces the environment owns) does
+  not stop a few Nexus rows next to a larger repository.
 
 What an exclusive apply does to the Nexus rows depends on the apply and on how
 each API was published. With the default `incremental` apply:
@@ -3793,10 +3797,11 @@ each API was published. With the default `incremental` apply:
 
 An apply that stops partway deletes only some of these, so an API can lose
 one config and keep the others. A `full_replace` apply sends the whole
-namespace: Edge refuses it, deleting nothing, while it still references a
-config it drops (a kept `routes` proxy whose Nexus configs are still attached
-does). Otherwise it deletes the same rows, and with
-`--confirm-api-spec-deletion` the `routes` proxies too.
+namespace, and Edge refuses it, deleting nothing, if what it sends still
+references a row it drops: a kept `routes` proxy whose Nexus configs, or a
+hand-managed upstream, are still attached, for example. A replacement Edge
+accepts deletes the same rows, and with `--confirm-api-spec-deletion` the
+`routes` proxies too.
 
 The portal keeps showing every affected API as published. A reconciliation
 pass ([The signal](#the-signal)) reports deleted proxies and consumers as
@@ -3818,7 +3823,8 @@ To run both safely:
 2. Never declare in the GitForgeOps repository a resource Nexus created (the
    live row carries `provisioned-by: ferrum-nexus`, or its id is in the portal
    inventory listed in step 3). GitForgeOps would overwrite it with the
-   repository's version.
+   repository's version, and declaring the id of a spec-owned `routes` proxy
+   makes GitForgeOps refuse to reconcile that namespace.
    When an existing environment switches to `shared`, the switch alone is not
    enough: shared mode still deletes rows its ledger (`.state/<env>.json`)
    records as applied by that repository once they are no longer declared,
@@ -3837,7 +3843,12 @@ To run both safely:
    - **Declarations:** `gitforgeops export --env <env>` on the branch declares
      none of the Nexus rows.
    - **Plan:** `gitforgeops plan` on the branch, scoped and checked as in
-     step 3, shows no `DELETE`, `MODIFY` or adoption of a Nexus row.
+     step 3, shows no `DELETE`, `MODIFY` or adoption of a Nexus row (Nexus
+     `routes` proxies may be listed under **Spec-owned Resources**).
+   - **Backup:** before the switch merges, take a database-backed Edge
+     backup of the namespace (as in [What to back up](#what-to-back-up)), so
+     an operator's unattached `proxy_group` config that the first shared
+     apply's proxy writes sweep away can be recreated.
 3. Before switching any environment to `exclusive`, run `gitforgeops plan`
    with the new setting against the gateway and check every `DELETE` it
    lists. Run it with the scope the apply will have: the same environment,
