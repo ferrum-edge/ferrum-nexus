@@ -3752,17 +3752,19 @@ managed with [GitForgeOps](https://github.com/ferrum-edge/ferrum-edge-git-forge-
 has that tool's resources in the same `FERRUM_NAMESPACE`. GitForgeOps decides
 what it may delete per environment with `ownership.mode`:
 
-- **`shared`** deletes only rows its own repository applied or adopted (its
-  ledger records them). The proxies, plugins and consumers Nexus creates are
-  reported as unmanaged (a `routes` API's proxy under **Spec-owned
-  Resources**) and left alone unless that ledger records them, for example
-  after an earlier exclusive apply adopted one; step 2 below covers that.
-  One Edge side effect remains: whenever any apply updates or deletes a
-  proxy, Edge removes every `proxy_group` config in the namespace that no
-  proxy references, an operator's deliberately unattached one included.
+- **`shared`** directly deletes only rows its own repository applied or
+  adopted (its ledger records them). The proxies, plugins and consumers Nexus
+  creates are left alone unless that ledger records them, for example after
+  an earlier exclusive apply adopted one (step 2 below covers that); plans
+  list them as unmanaged (with the default `ownership.drift_report`) and a
+  `routes` API's proxy under **Spec-owned Resources**. One Edge side effect
+  remains: whenever an apply updates or deletes a proxy, Edge removes rows
+  that lost their last reference, namely every `proxy_group` config in the
+  namespace that no proxy lists and an upstream the proxy no longer points
+  at, an operator's own included.
   **Use `shared` for the namespace Nexus provisions into.**
-- **`exclusive`** prunes every row in its `ownership.namespaces` that its
-  repository does not declare, except rows an API spec import owns, which it
+- **`exclusive`** prunes every proxy, consumer, upstream and plugin config
+  in its `ownership.namespaces` that its repository does not declare, except rows an API spec import owns, which it
   deletes only with `--confirm-api-spec-deletion`. That includes the proxy of
   every `docs_only` API Nexus published, the auth and other plugin configs
   Nexus attached to every API (a `routes` API's spec-owned proxy stays
@@ -3770,7 +3772,7 @@ what it may delete per environment with `ownership.mode`:
   each account and application (at its first approval or credential issue).
   The `provisioned-by: ferrum-nexus` label ([attribution](#gateway-resource-attribution))
   does not exempt them, and GitForgeOps's large-prune guard (by default 25%
-  of the prunable rows across all the namespaces the environment owns) does
+  of the prunable rows across the owned namespaces the apply selects) does
   not stop a few Nexus rows next to a larger repository.
 
 What an exclusive apply does to the Nexus rows depends on the apply and on how
@@ -3846,9 +3848,11 @@ To run both safely:
      step 3, shows no `DELETE`, `MODIFY` or adoption of a Nexus row (Nexus
      `routes` proxies may be listed under **Spec-owned Resources**).
    - **Backup:** before the switch merges, take a database-backed Edge
-     backup of the namespace (as in [What to back up](#what-to-back-up)), so
-     an operator's unattached `proxy_group` config that the first shared
-     apply's proxy writes sweep away can be recreated.
+     backup of the namespace (as in [What to back up](#what-to-back-up)).
+     After the first shared apply, compare the namespace's upstreams and
+     plugin configs with it and recreate what Edge's last-reference cleanup
+     removed (an operator's unattached `proxy_group` config, or an upstream
+     a repository proxy stopped pointing at).
 3. Before switching any environment to `exclusive`, run `gitforgeops plan`
    with the new setting against the gateway and check every `DELETE` it
    lists. Run it with the scope the apply will have: the same environment,
