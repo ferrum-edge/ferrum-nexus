@@ -3885,8 +3885,14 @@ If an exclusive apply already deleted Nexus rows:
    serving without its policy, and the next steps take time. Keep Edge's
    proxy listener running behind the block and leave yourself an isolated
    path through the same ingress (admitting only an operator host, for
-   example) for the probes in step 7. Keep each route blocked to everyone else until step 7
-   has verified it.
+   example) for the probes in step 7. Keep each route blocked to everyone
+   else until step 7 has verified it. From now until step 7 is done, also
+   pause every other writer to the namespace's gateway configuration: other
+   tools' deployments, operators' Admin API changes, and portal changes
+   (keep the portal closed to everyone but the recovery operators). Allow
+   only the recovery's own writes: step 2's shared GitForgeOps apply, step
+   3's restore and replays, step 5's repair, restores and probe credentials,
+   and step 7's replay.
 2. **Stop the deletions.** Switch that GitForgeOps environment to `shared`
    with `incremental` apply as step 2 above describes,
    older applies drained and the ledger, declaration and plan checks done,
@@ -3926,16 +3932,11 @@ If an exclusive apply already deleted Nexus rows:
    including requests that a revocation or rotation reapplied since the
    snapshot must refuse, and requests to each retired route's former host and
    path, which every serving replica must no longer route.
-4. **Rebuild surviving proxies that no longer match the portal.** First stop
-   every other writer to the namespace's gateway configuration (other tools'
-   deployments, operators' Admin API changes, and Nexus itself, as in the
-   [paired-backup writer drain](#ordering-and-consistency)), so the checks,
+4. **Rebuild surviving proxies that no longer match the portal.** With the
+   other writers paused (step 1), also stop Nexus for this step, as in the
+   [paired-backup writer drain](#ordering-and-consistency), so the checks,
    the backup and the deletions all see one state; if a writer intervenes,
-   start the step again. Keep the other writers paused through step 7's
-   replay and checks as well, allowing only the repair and restores of
-   step 5 (whose `POST /api/admin/gateway/*` and `restore-gateway` calls need
-   Nexus running; keep the portal closed to other changes meanwhile) and
-   your own recovery writes. An API with a
+   start the step again. An API with a
    kept [gateway recovery journal](#gateway-recovery-journals) (a
    `gateway_recovery:<namespace>:<api_id>` or
    `gateway_restore_cleanup:<namespace>:<api_id>` row in `app_settings`) is
@@ -3982,12 +3983,17 @@ If an exclusive apply already deleted Nexus rows:
    those in this response's `apis[]`:
    `SELECT id, slug FROM apis WHERE namespace = '<namespace>' AND gateway_state = 'repair_required'`
    lists them, earlier interrupted runs included (on MongoDB, the `_id` of
-   each matching `apis` document). Its provider sees **Gateway
-   deployment missing** and can choose **Restore gateway deployment**, or an
-   admin runs `restore-gateway`. **The repair revokes every credential the
-   deleted consumers held** (`credentials_requiring_reissue` in its
-   response), so every affected account holder and application must issue
-   new credentials.
+   each matching `apis` document). Its provider, if admitted to the closed
+   portal, sees **Gateway deployment missing** and can choose **Restore
+   gateway deployment**; otherwise an admin runs `restore-gateway`. **The
+   repair revokes every credential the deleted consumers held**
+   (`credentials_requiring_reissue` in its response), so every affected
+   account holder and application must issue new credentials once the
+   portal reopens. For the step 7 probes, issue credentials now through the
+   closed portal, as the recovery operators' own test identities: one with
+   a grant to each API and, for an API that requires an approved access
+   request, one without (a provider's test consumer carries the API's grant
+   group, so it counts as granted).
 6. **Check that nothing is left.** Run `POST /api/admin/gateway/reconcile`
    again after the restores. First check its `error`: a pass that could not
    read the gateway reports both kinds incomplete whatever their size; fix
@@ -3996,8 +4002,11 @@ If an exclusive apply already deleted Nexus rows:
    `awaiting_restore` at `0`. A pass checks at most
    `NEXUS_GATEWAY_RECONCILE_SAMPLE` references of each kind, and `all: true`
    repairs only what that pass found, so if either is `false` without an
-   `error`, raise the sample above the number of stored references of that
-   kind, restart Nexus, and repeat steps 5 and 6. For a repair entry with an
+   `error`, set the sample to at least the number of stored references of
+   that kind, restart Nexus, and repeat steps 5 and 6. The sample cannot
+   exceed 100 000; with more references than that, this endpoint cannot
+   report a complete scan, so check the rest against Edge by id from the
+   inventory. For a repair entry with an
    `error`, re-scan and repair again, by `user_ids` or `api_ids`, whatever is
    still reported orphaned. Some errors leave nothing to retry: a consumer
    whose repair failed after it was recreated is no longer orphaned, but its
