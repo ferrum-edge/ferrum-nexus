@@ -3781,7 +3781,8 @@ What an exclusive apply does to the Nexus rows depends on the apply and on how
 each API was published. With the default `incremental` apply:
 
 - A `docs_only` API (the default) loses its proxy, and Edge deletes the
-  proxy's plugin configs with it, so the API answers `404` at once.
+  proxy's plugin configs with it, so the API answers `404` as soon as each
+  serving data plane has applied the deletion.
 - A `routes` API ([enforcement level](guides/provider-guide.md#enforcement-level))
   has a proxy that Edge's spec importer owns. GitForgeOps keeps it unless the
   apply ran with `--confirm-api-spec-deletion` (then the API answers `404` as
@@ -3853,9 +3854,11 @@ To run both safely:
      backup of the namespace (as in [What to back up](#what-to-back-up)).
      If the plan modifies a repository proxy that carries an operator's
      `proxy_group` membership or upstream the repository does not declare,
-     settle that first by declaring the config and its membership together
-     in the repository; recreating them by hand leaves the next apply free
-     to remove them again. After the first
+     settle that first in the repository: declare a group config as a
+     `PluginConfig` together with its entry in that `Proxy`'s `plugins`, and
+     an upstream as an `Upstream` with the `Proxy` keeping its `upstream_id`.
+     Recreating them by hand leaves the next apply free to remove them again.
+     After the first
      shared apply, compare the namespace's upstreams, plugin configs and
      proxy memberships with the backup, restore what Edge's cleanup removed,
      and check the affected routes' effective policy
@@ -4061,7 +4064,10 @@ the same proxy or spec id can name another row.
    absence itself and rebuilds the API wherever it sits in the scan. For a
    missing consumer, keep its routes blocked and recover it from a backup;
    do not recreate it by hand, since an empty consumer passes the scan while
-   its old credential rows still read active. For a repair entry with an
+   its old credential rows still read active. A restored consumer comes back
+   as it was then, so [reconcile](#reconciling-one) its credentials and
+   check its ACL groups against its current active grants, removing what
+   Nexus has since revoked, before its routes reopen. For a repair entry with an
    `error`, re-scan and repair again, by `user_ids` or `api_ids`, whatever is
    still reported orphaned. Some errors leave nothing to retry: a consumer
    whose repair failed after it was recreated is no longer orphaned, but its
@@ -4094,7 +4100,9 @@ the same proxy or spec id can name another row.
    proxy references whenever a proxy is updated or deleted, so attach each
    recreated group to its members before any other proxy write, recreate a
    deliberately unattached group only after the last one, and finally
-   compare every config in the namespace with the step 4 backup. Do not re-add configs a spec import generated (they
+   compare every config in the namespace with the step 4 backup (after a
+   paired restore, with the restored configuration plus the changes
+   replayed in step 3). Do not re-add configs a spec import generated (they
    carry an `api_spec_id`, like a `routes` API's `openapi_validator`): the
    rebuild's own import recreated them under new ids. Instead reapply to
    each new generated config the operator-owned fields its predecessor
