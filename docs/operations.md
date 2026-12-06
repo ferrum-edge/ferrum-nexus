@@ -3883,7 +3883,7 @@ If an exclusive apply already deleted Nexus rows:
    example) for the probes in step 7. Keep each route blocked to everyone else until step 7
    has verified it.
 2. **Stop the deletions.** Switch that GitForgeOps environment to `shared`
-   with `incremental` apply (or stop its applies) as step 2 above describes,
+   with `incremental` apply as step 2 above describes,
    older applies drained and the ledger, declaration and plan checks done,
    and merge the change before repairing. Otherwise the next apply deletes
    the repaired rows, and the credentials clients reissue, again. Confirm
@@ -3903,7 +3903,9 @@ If an exclusive apply already deleted Nexus rows:
    pair with its preserved secrets as [Restoring](#restoring) describes, and
    keep both the portal and the data plane closed until you have reconciled
    every change made since the snapshot across the restored scope: re-run the
-   GitForgeOps apply and any other tool's deployment, and reapply every later
+   GitForgeOps apply (only with step 2's shared configuration merged; an
+   exclusive one would prune the restored rows again) and any other tool's
+   deployment, and reapply every later
    account, grant and credential revocation and rotation
    ([Recovery and rollback limits](#recovery-and-rollback-limits)). The
    restore also brings back rows retired since the snapshot, such as routes
@@ -3913,7 +3915,8 @@ If an exclusive apply already deleted Nexus rows:
    again. Then continue with steps 6 and 7, and keep every namespace the
    restore covered blocked until its routes have passed the step 7 probes,
    including requests that a revocation or rotation reapplied since the
-   snapshot must refuse.
+   snapshot must refuse, and requests to each retired route's former host and
+   path, which every serving replica must no longer route.
 4. **Rebuild surviving proxies that no longer match the portal.** First stop
    every other writer to the namespace's gateway configuration (other tools'
    deployments, operators' Admin API changes, and Nexus itself, as in the
@@ -3944,8 +3947,10 @@ If an exclusive apply already deleted Nexus rows:
    response carrying `X-Data-Source: cached` was served from Edge's runtime
    cache, without the API specs and without the `api_spec_id` this step
    relies on. Check that it holds the proxy, its configs and its upstream;
-   if you cannot get such a backup, keep the API blocked. Then delete the
-   proxy: for a `routes` API, find the spec that owns it with
+   if you cannot get such a backup, keep the API blocked. The by-id reads
+   above can also come from that cache when Edge's database read fails, so
+   repeat the comparison against the proxy and configs in this backup, and
+   delete only if they still do not match. Then delete the proxy: for a `routes` API, find the spec that owns it with
    `GET /api-specs?proxy_id=<ferrum_proxy_id>` and
    `DELETE /api-specs/<spec id>`; for a `docs_only` API,
    `DELETE /proxies/<id>?cleanup_orphaned_upstream=false`, which keeps an
