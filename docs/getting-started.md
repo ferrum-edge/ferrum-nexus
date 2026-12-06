@@ -114,9 +114,10 @@ Three settings need explaining:
 
 - **`FERRUM_NAMESPACE` must be the same on the gateway and the portal.** The
   Admin API accepts writes into any namespace, but a gateway's proxy listener
-  routes only its own (`ferrum` when unset). If the two differ, publishing
-  still succeeds and the catalog still shows an invoke URL, but every call
-  answers `404`. This walkthrough uses `nexus` on both sides;
+  routes only its own (`ferrum` when unset), so a route written into another
+  namespace would answer every call with `404`. Nexus checks this before it
+  writes: on a mismatch it refuses to publish with
+  `409 EDGE_NAMESPACE_UNSERVED`. This walkthrough uses `nexus` on both sides;
   [step 3](#3-set-up-ferrum-nexus) shows how the portal reports a mismatch.
 - **`--add-host=host.docker.internal:host-gateway`** lets the container reach
   services on your host by that name. Docker Desktop provides it anyway; plain
@@ -204,11 +205,11 @@ until `npm run build --workspace shared` has run.
 Confirm that Nexus can reach its database and the gateway:
 
 ```bash
-curl -s http://127.0.0.1:8787/api/health | jq '{status, db: .database.status, edge: .edge.status}'
+curl -s http://127.0.0.1:8787/api/health | jq '{status, db: .database.status, edge: .edge.status, reason: .edge.reason}'
 ```
 
 ```json
-{ "status": "ok", "db": "ok", "edge": "ok" }
+{ "status": "ok", "db": "ok", "edge": "ok", "reason": null }
 ```
 
 If `edge` is not `ok`, the overall `status` is `degraded`:
@@ -216,11 +217,17 @@ If `edge` is not `ok`, the overall `status` is `degraded`:
 - **`edge: "down"`**: Nexus cannot reach or authenticate to the Admin API.
   Check `FERRUM_ADMIN_URL`, that the JWT secret matches on both sides, and that
   `FERRUM_ADMIN_JWT_ISSUER` matches the gateway's issuer.
-- **`edge: "degraded"`** with `edge.reason: "namespace_unserved"`: the gateway
+- **`edge: "degraded"`** with `reason: "namespace_unserved"`: the gateway
   is healthy but does not route the namespace this portal publishes into. An
-  anonymous request sees only that verdict. The gateway's own namespace is
-  shown to admins only, so [step 4](#4-first-run-register-the-founding-super-admin)
-  reads it once you have an admin session.
+  anonymous request sees only that verdict; an admin session also sees the
+  portal's configured namespace
+  ([step 4](#if-edgereason-was-namespace_unserved-read-the-namespace-detail)). With
+  this walkthrough's gateway, the gateway does not tell the portal its own
+  namespace, so read that from the gateway's configuration (step 4 shows how).
+- **`edge: "degraded"`** with any other `reason` (`unspecified` to an anonymous
+  request, `backend_egress_unverified` to an admin): Nexus could not verify the
+  gateway's backend egress policy. See
+  [backend egress admission](operations.md#backend-egress-admission-and-the-public-only-guarantee).
 
 While the namespaces disagree, publishing is refused with
 `409 EDGE_NAMESPACE_UNSERVED`. To fix it, set the portal's `FERRUM_NAMESPACE`
@@ -285,7 +292,7 @@ needs the CSRF token in a header, so save it:
 ADMIN_CSRF=$(curl -sS -b admin.txt http://127.0.0.1:8787/api/auth/me | jq -r .csrf_token)
 ```
 
-### If `edge.status` reported `degraded`: read the namespace detail
+### If `edge.reason` was `namespace_unserved`: read the namespace detail
 
 With an admin session, the health route includes the gateway's side of the
 namespace check:
@@ -300,18 +307,69 @@ curl -s http://127.0.0.1:8787/api/health -b admin.txt | jq '.edge | {status, rea
   "reason": "namespace_unserved",
   "namespace_routing": {
     "configured": "nexusiso",
-    "active": "nexus",
+    "active": null,
     "serving_scope": "single-namespace-data-plane",
     "data_plane_single_namespace": true,
     "unserved": true,
-    "unserved_mutation_observed": false,
+    "unserved_mutation_observed": true,
     "checked_at": "2026-09-12T09:12:44.117Z"
   }
 }
 ```
 
-`configured` is the portal's `FERRUM_NAMESPACE` and `active` is the gateway's.
-Make them match as described in [step 3](#3-set-up-ferrum-nexus).
+`unserved` is the verdict. `unserved_mutation_observed` is `true` once the
+gateway has flagged a write from Nexus as one it will not route; Nexus writes
+some resources at startup, so it is often already `true` here, and `false` when
+only the health check has seen the mismatch.
+
+`configured` is the portal's `FERRUM_NAMESPACE`. `active` is `null` because
+the portal's admin token is scoped to the portal's own namespace, and a gateway
+set up as in this walkthrough does not name a namespace outside that scope to
+it. (A gateway that also grants the portal's requests its detailed health, for
+example by allowlisting the portal's address, reports `active` by name.)
+
+Read the gateway's namespace from its container. For the container you started
+with `docker run` in step 2:
+
+```bash
+docker inspect ferrum-edge --format '{{range .Config.Env}}{{println .}}{{end}}' | grep '^FERRUM_NAMESPACE='
+```
+
+For the Compose stack, find the gateway by the labels Compose puts on its
+containers. Unlike `docker compose ps`, this works in any shell, without the
+variables the Compose file needs:
+
+```bash
+docker ps --filter label=com.docker.compose.service=ferrum-edge --format '{{.ID}}  {{.Label "com.docker.compose.project"}}  {{.Names}}'
+```
+
+Take the ID on the line for your stack's project (by default, the name of the
+directory that holds its `docker-compose.yml`) and inspect it:
+
+```bash
+docker inspect <container-id> --format '{{range .Config.Env}}{{println .}}{{end}}' | grep '^FERRUM_NAMESPACE='
+```
+
+Either `docker inspect` prints the variable when it is set:
+
+```
+FERRUM_NAMESPACE=nexus
+```
+
+If `docker inspect` succeeds but prints no `FERRUM_NAMESPACE` line, the gateway
+uses its default, `ferrum`. If `docker inspect` fails instead (for example
+`No such object`), it did not find the gateway: check the container name with
+`docker ps`, or the Compose container ID, before reading anything into the
+result. An operator holding a fleet admin token (one without an `ns` claim) can
+also read it from the gateway's own `GET /health`; see
+[namespace routability](operations.md#namespace-routability). Make the two
+match as described in [step 3](#3-set-up-ferrum-nexus).
+
+On the Compose stack, `.env` plays no part: the Compose file sets
+`FERRUM_NAMESPACE` on both the `nexus` and `ferrum-edge` services. Give them the
+same value there, then run `docker compose up -d` again from the same directory
+with the same exported variables, so Compose recreates the changed containers.
+`docker compose restart` keeps the old environment.
 
 > Create a **second** `super_admin` before you go to production. The last
 > active super admin cannot be demoted or disabled, so with only one you have
