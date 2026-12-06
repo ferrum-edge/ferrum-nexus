@@ -3922,8 +3922,13 @@ If an exclusive apply already deleted Nexus rows:
    the saved settings, not the stored fields themselves: a rate limit saved
    as `limit` and `window_seconds`, for example, is held as `limits[]`. If a
    read fails, or a difference has no explanation, keep the API blocked and
-   settle that first rather than deleting. Before deleting anything, take an
-   Edge backup of the namespace (`GET /backup` with the namespace header) and
+   settle that first rather than deleting. Before deleting anything, stop
+   every other writer to the namespace's gateway configuration (other tools'
+   deployments, operators' Admin API changes, and Nexus itself, as in the
+   [paired-backup writer drain](#ordering-and-consistency)) until the
+   deletions are done, so nothing changes between the backup and the
+   deletion; if something does, take the backup again. Then take an Edge
+   backup of the namespace (`GET /backup` with the namespace header) and
    keep it as the secret it is ([§5](#5-backup-and-restore)): it is the only
    full copy of what the deletion removes besides the Nexus rows, such as an
    operator's own configs on the proxy, its `proxy_group` memberships,
@@ -3932,8 +3937,8 @@ If an exclusive apply already deleted Nexus rows:
    response carrying `X-Data-Source: cached` was served from Edge's runtime
    cache, without the API specs and without the `api_spec_id` this step
    relies on. Check that it holds the proxy, its configs and its upstream;
-   if you cannot get such a backup, keep the API blocked. Then
-   delete the proxy: for a `routes` API, find the spec that owns it with
+   if you cannot get such a backup, keep the API blocked. Then delete the
+   proxy: for a `routes` API, find the spec that owns it with
    `GET /api-specs?proxy_id=<ferrum_proxy_id>` and
    `DELETE /api-specs/<spec id>`; for a `docs_only` API,
    `DELETE /proxies/<id>?cleanup_orphaned_upstream=false`, which keeps an
@@ -4015,8 +4020,12 @@ If an exclusive apply already deleted Nexus rows:
    request, a valid credential of an identity without a grant; and for each
    deny control, the input it should stop (for an IP restriction, the same
    request from a source it denies). Test other tools' routes in the
-   namespace the same way against their own intended policy. Reopen each route,
-   and the portal, once these hold.
+   namespace the same way against their own intended policy. When several
+   Edge data planes serve the namespace, run the probes against each one
+   that will take traffic, addressing it directly: a replica that missed the
+   restored configuration keeps serving the old one. Keep any replica that
+   has not passed out of rotation. Reopen each route, and the portal, once
+   these hold.
 
 ### Keeping this from being a surprise
 
