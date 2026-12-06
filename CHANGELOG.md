@@ -15,21 +15,20 @@ notes remain at their respective git tags.
   plugin configs Nexus created and the proxy of every `docs_only` API, which
   then answers `404`. A `routes` API keeps its spec-owned proxy but loses its
   authentication, access-control and other configs, so it serves its
-  declared operations without them. The section says to use GitForgeOps `shared` mode with `incremental`
-  apply, which ledger (through GitForgeOps's state override), declaration and
-  plan checks a switch to shared needs, how to check a correctly scoped plan
-  against the portal's own inventory before switching to exclusive, and a
-  recovery order: block the namespace's traffic, stop the deletions, then
-  either restore the matching Edge and Nexus backup pair across an isolated
-  restore scope, or rebuild surviving proxies that no longer match the
-  portal, repair and restore every flagged API, and check complete
-  reconciliation scans and repair errors; finally restore the operator's
-  own settings from a pre-incident baseline and test each route through
-  Edge before reopening it. The provider guide's "Gateway deployment
-  missing" now gives one sequence (administrator's repair, then restore),
-  says which credentials survive, and states that the portal namespace must
-  stay in GitForgeOps `shared` mode (#790; GitForgeOps side:
-  ferrum-edge/ferrum-edge-git-forge-ops#808).
+  declared operations without them. The section says to use GitForgeOps
+  `shared` mode with `incremental` apply, what a switch to shared must also
+  change (the ledger, through GitForgeOps's state override), how to check a
+  plan against the portal's own inventory before any switch to exclusive,
+  and a short recovery path: block the namespace's routes, stop the
+  deletions, restore the matching Edge and Nexus backup pair with
+  `X-Ferrum-Namespace` (otherwise the gateway repair, which revokes every
+  client credential), then run reconciliation and test each API before
+  reopening it. Edge backup and restore in §5 now send `X-Ferrum-Namespace`
+  for the portal namespace, since without it Edge uses `ferrum`. The provider
+  guide's "Gateway deployment missing" now gives one sequence
+  (administrator's repair, then restore), says which credentials survive,
+  and states that the portal namespace must stay in GitForgeOps `shared`
+  mode (#790; GitForgeOps side: ferrum-edge/ferrum-edge-git-forge-ops#808).
 
 ## [1.0.0] - 2026-12-04
 
