@@ -2021,9 +2021,11 @@ nothing about accounts, approvals or audit history.
    credentials and ACL groups, plugin configs, upstreams and API specs. Back up
    Edge's database with its own tooling, or use Edge's Admin API `GET /backup`
    with `X-Ferrum-Namespace` set to the portal's namespace (without it Edge
-   exports its default `ferrum` namespace), and check that the saved export's
-   resources carry that namespace, or for an empty export that the request
-   (or its Edge audit record) named it (restore with
+   exports its default `ferrum` namespace) and no `resources` filter, and
+   check that the response did not carry `X-Data-Source: cached` (a cached
+   export lacks the API specs and their ownership) and that the saved
+   export's resources carry that namespace, or for an empty export that the
+   request (or its Edge audit record) named it (restore with
    `POST /restore?confirm=true` and the same header; see Edge's
    [backup and restore reference](https://github.com/ferrum-edge/ferrum-edge/blob/v1.0.1/docs/admin_backup_restore.md)).
    Restored into the same namespace on a fresh Edge database (on a SQL backend
@@ -2152,8 +2154,9 @@ It is the only way to keep issued credentials working.
 1. Stop every Nexus instance.
 2. Restore Edge with its secrets unchanged (its database with Edge stopped, or
    `POST /restore?confirm=true` with `X-Ferrum-Namespace` set to the portal's
-   namespace, which Edge otherwise takes as `ferrum`, from an export whose
-   source namespace you checked when it was taken) and start it.
+   namespace, which Edge otherwise takes as `ferrum`, from an export you
+   checked when it was taken as [What to back up](#what-to-back-up)
+   describes: unfiltered, not cached, from that namespace) and start it.
 3. Restore the Nexus database into an **empty** database of the same driver.
 4. Bring Nexus up with the same `NEXUS_SECRET_KEY`, `FERRUM_ADMIN_JWT_SECRET`,
    `FERRUM_ADMIN_JWT_ISSUER` and `FERRUM_NAMESPACE`, and `FERRUM_ADMIN_URL`
@@ -3756,8 +3759,10 @@ what it may delete per environment with `ownership.mode`:
   that. **Use `shared` for the namespace Nexus provisions into.**
 - **`exclusive`** prunes every row in its `ownership.namespaces` that its
   repository does not declare, except rows an API spec import owns, which it
-  deletes only with `--confirm-api-spec-deletion`. That includes the proxy and
-  auth plugin of every API Nexus published and the consumer Nexus created for
+  deletes only with `--confirm-api-spec-deletion`. That includes the proxy of
+  every `docs_only` API Nexus published, the auth and other plugin configs
+  Nexus attached to every API (a `routes` API's spec-owned proxy stays
+  reachable without them, see below), and the consumer Nexus created for
   each account and application (at its first approval or credential issue).
   The `provisioned-by: ferrum-nexus` label ([attribution](#gateway-resource-attribution))
   does not exempt them, and GitForgeOps's large-prune guard (25% of the
@@ -4019,7 +4024,10 @@ If an exclusive apply already deleted Nexus rows:
    that kind, restart Nexus, and repeat steps 5 and 6. The sample cannot
    exceed 100 000; with more references than that, this endpoint cannot
    report a complete scan, so check the rest against Edge by id from the
-   inventory. Neither `all: true` nor a repair by `user_ids` or `api_ids`
+   inventory. Edge can answer a by-id read from its cache when its database
+   read fails, and the scan counts that as present, so confirm the final
+   inventory against a database-backed export (an unfiltered `GET /backup`
+   for the namespace without `X-Data-Source: cached`). Neither `all: true` nor a repair by `user_ids` or `api_ids`
    reaches a reference outside the scan, so a missing one found that way has
    no repair through this endpoint. For a missing proxy, the owner or an
    admin runs `POST /api/apis/:id/restore-gateway`, which confirms the
@@ -4066,8 +4074,8 @@ If an exclusive apply already deleted Nexus rows:
    carried in the backup, such as `priority_override`. Read each route's
    proxy and effective policy (`GET /proxies/<id>` and
    `GET /plugins/config?applies_to_proxy=<proxy id>`) and check them against
-   that configuration. A complete scan proves only that the recorded proxies
-   and consumers exist, so before reopening a route probe it through Edge
+   that configuration. A complete scan proves only that Edge reported each
+   recorded proxy and consumer it traversed as present, so before reopening a route probe it through Edge
    with one known-good operation that reaches the backend (not a CORS
    preflight, which the gateway answers itself), and confirm from the
    backend (its log, or a marker in its response) which probes reached it.
