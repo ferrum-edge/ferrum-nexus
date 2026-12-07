@@ -66,6 +66,8 @@ import { isDeepStrictEqual } from 'node:util';
 import { jwtVerify } from 'jose';
 import { FERRUM_PROVISIONED_BY_HEADER } from '@ferrum-nexus/shared';
 
+import { isExactHttpOrigin, isValidCorsOrigin } from '../publishing/cors-origins.js';
+
 import {
   CONSUMER_KEYS,
   EDGE_MAX_ACL_GROUPS,
@@ -964,6 +966,14 @@ function validateProxySettings(body: Record<string, unknown>): string | null {
     if (!Array.isArray(origins) || origins.some((origin) => typeof origin !== 'string')) {
       return 'allowed_ws_origins must be an array of strings';
     }
+    for (const [index, origin] of origins.entries()) {
+      if (origin.trim() === '*') {
+        return `allowed_ws_origins[${index}] is '*': wildcards are not permitted`;
+      }
+      if (!isExactHttpOrigin(origin)) {
+        return `allowed_ws_origins[${index}] must be a literal origin (scheme://host[:port])`;
+      }
+    }
   }
 
   return null;
@@ -1150,6 +1160,11 @@ function validatePluginConfig(pluginName: string, config: unknown): string | nul
     }
     if (origins.length > MAX_CORS_ORIGINS) {
       return `cors: 'allowed_origins' accepts at most ${MAX_CORS_ORIGINS} entries`;
+    }
+    for (const [index, origin] of origins.entries()) {
+      if (typeof origin === 'string' && !isValidCorsOrigin(origin)) {
+        return `\`cors.allowed_origins[${index}]\`: invalid origin ${JSON.stringify(origin)}`;
+      }
     }
     if (config.preflight_continue !== undefined && config.unmatched_preflights !== undefined) {
       return "cors: 'preflight_continue' and 'unmatched_preflights' are mutually exclusive";

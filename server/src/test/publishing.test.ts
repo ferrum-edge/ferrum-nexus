@@ -752,6 +752,7 @@ describe('publishing', () => {
     it('rejects invalid custom headers and wildcard WebSocket enforcement', async () => {
       for (const cors of [
         { allowed_origins: ['*'], enforce_websocket_origins: true },
+        { allowed_origins: ['*.example.com'], enforce_websocket_origins: true },
         { allowed_origins: ['https://app.example.com'], allowed_headers: ['bad header'] },
         { allowed_origins: ['https://app.example.com'], enforce_websocket_origins: 'true' },
       ]) {
@@ -761,7 +762,98 @@ describe('publishing', () => {
           payload: publishPayload({ slug: 'invalid-cors', cors }),
         });
         assert.equal(response.statusCode, 400, response.body);
+        assert.equal(errorCode(response.body), 'VALIDATION_FAILED');
       }
+    });
+
+    it('rejects malformed CORS origins whether enforce_websocket_origins is true, false, or omitted', async () => {
+      const malformedOrigins = [
+        'chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+        'ws://app.example.com',
+        'wss://app.example.com',
+        'https://app.example.com/',
+        'https://app.example.com/v1',
+        'https://app.example.com/a/..',
+        'https://app.example.com?x=1',
+        'https://app.example.com#frag',
+        'https://user@app.example.com',
+        'https://user:pass@app.example.com',
+        'https://@app.example.com',
+        'https://app.example.com:',
+        'https://app.example.com:99999',
+        'https://app.example.com:abc',
+        'https://*.example.com',
+        '*example.com',
+        '*.127.0.0.1',
+        `https://${'中'.repeat(200)}.cn`,
+        `*.${'中'.repeat(200)}.cn`,
+      ];
+      for (const origin of malformedOrigins) {
+        for (const enforce of [undefined, true, false] as const) {
+          const cors =
+            enforce === undefined
+              ? { allowed_origins: [origin] }
+              : { allowed_origins: [origin], enforce_websocket_origins: enforce };
+          const response = await harness.authed(provider, {
+            method: 'POST',
+            url: '/api/apis',
+            payload: publishPayload({ slug: 'malformed-cors-origin', cors }),
+          });
+          assert.equal(
+            response.statusCode,
+            400,
+            `${origin} (enforce=${String(enforce)}): ${response.body}`,
+          );
+          assert.equal(errorCode(response.body), 'VALIDATION_FAILED');
+        }
+      }
+    });
+
+    it('accepts wildcard subdomain CORS origins when enforce_websocket_origins is omitted or false', async () => {
+      const created = await harness.authed(provider, {
+        method: 'POST',
+        url: '/api/apis',
+        payload: publishPayload({
+          slug: 'ws-wildcard-sub',
+          cors: {
+            allowed_origins: ['https://app.example.com', '*.example.com'],
+            allow_credentials: false,
+          },
+        }),
+      });
+      assert.equal(created.statusCode, 201, created.body);
+      const api = created.json<PublishApiResponse>().api;
+      const proxyId = String(api.ferrum_proxy_id);
+      assert.deepEqual(storedProxy(harness, proxyId).allowed_ws_origins, [
+        'https://app.example.com',
+      ]);
+
+      const patched = await harness.authed(provider, {
+        method: 'PATCH',
+        url: `/api/apis/${api.id}`,
+        payload: {
+          cors: {
+            allowed_origins: ['*.example.com'],
+            allow_credentials: false,
+            enforce_websocket_origins: false,
+          },
+        },
+      });
+      assert.equal(patched.statusCode, 200, patched.body);
+      assert.deepEqual(storedProxy(harness, proxyId).allowed_ws_origins, []);
+
+      const rejectedPatch = await harness.authed(provider, {
+        method: 'PATCH',
+        url: `/api/apis/${api.id}`,
+        payload: {
+          cors: {
+            allowed_origins: ['https://app.example.com?x=1'],
+            allow_credentials: false,
+          },
+        },
+      });
+      assert.equal(rejectedPatch.statusCode, 400, rejectedPatch.body);
+      assert.equal(errorCode(rejectedPatch.body), 'VALIDATION_FAILED');
     });
 
     it('leaves the WS origin check off for a wildcard CORS policy', async () => {

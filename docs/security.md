@@ -64,14 +64,18 @@ only lets a proxy point at a public destination
    `.internal` or `.home.arpa` are refused. The host is lower-cased with one
    trailing root label stripped first, so `API.INTERNAL.` is refused exactly
    like `api.internal`.
-2. **IP literals.** Refused: `0.0.0.0/8`, loopback, RFC 1918, carrier-grade
-   NAT, link-local, `192.0.0.0/16`, `198.18.0.0/15`, multicast and reserved
-   IPv4; IPv6 unique-local, link-local, site-local (`fec0::/10`) and multicast.
-   IPv4-mapped (`::ffff:0:0/96`), NAT64 (`64:ff9b::/96`) and 6to4 (`2002::/16`)
-   addresses are judged as the IPv4 address they carry, so `64:ff9b::a00:1` is
-   refused as `10.0.0.1`. The rest of `::/16` and of `64:ff9b::/32` (including
-   `64:ff9b:1::/48`) is refused outright. A literal is the destination, so no
-   lookup follows.
+2. **IP literals.** Refused (matching Ferrum Edge's `ferrum-private-reserved-v1`
+   classifier): `0.0.0.0/8`, loopback, RFC 1918, carrier-grade NAT, link-local,
+   non-global `192.0.0.0/24` (excluding globally reachable `192.0.0.9` and
+   `192.0.0.10`), `192.0.2.0/24`, `192.88.99.0/24`, `198.18.0.0/15`,
+   `198.51.100.0/24`, `203.0.113.0/24`, multicast and reserved IPv4; IPv6
+   `100::/64`, `100:0:0:1::/64`, non-global `2001::/23`, `2001:db8::/32`,
+   deprecated 6to4 (`2002::/16`), unique-local, link-local, site-local
+   (`fec0::/10`) and multicast. IPv4-mapped (`::ffff:0:0/96`) and NAT64
+   (`64:ff9b::/96`) addresses are judged as the IPv4 address they carry, so
+   `64:ff9b::a00:1` is refused as `10.0.0.1`. The rest of `::/16` and of
+   `64:ff9b::/32` (including `64:ff9b:1::/48`) is refused outright. A literal is
+   the destination, so no lookup follows.
 3. **Resolved addresses.** Any other name is resolved (A and AAAA, 5 s timeout,
    2 tries), and **every** answer must be public by the same rules. The lookup
    fails closed: an empty answer set, `SERVFAIL` or a timeout also refuses.
@@ -1528,7 +1532,7 @@ share counters. Every group answers `429 RATE_LIMITED`.
 | `POST /api/threads` / `POST /api/threads/:id/messages`                                                                                                                                  | 10/min / 30/min  | account  |
 | `GET /api/catalog/:slug/spec`, `…/changes`, `…/changes/:revisionId`, per route                                                                                                          | 60/min           | account  |
 | `/api/apis` mutations and the two spec-diff routes                                                                                                                                      | 30/min           | account  |
-| `GET /api/apis/:id/usage`                                                                                                                                                               | 30/min           | IP       |
+| `GET /api/apis/:id/usage`                                                                                                                                                               | 30/min           | account  |
 | `POST /api/access-requests` / `POST /api/access-requests/:id/cancel`                                                                                                                    | 10/min / 30/min  | account  |
 | `/api/applications` create, update, delete                                                                                                                                              | 30/min           | account  |
 | `/api/organizations` create and update                                                                                                                                                  | 30/min           | account  |

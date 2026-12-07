@@ -111,6 +111,7 @@ trust, not from an untrusted forwarded header.
 | `POST /api/access-requests`                                                    | 10               | account  |
 | `POST /api/access-requests/:id/cancel`                                         | 30               | account  |
 | `POST`, `PATCH`, `DELETE` on `/api/applications`, per route                    | 30               | account  |
+| `POST /api/organizations`, `PATCH /api/organizations/:id`, per route           | 30               | account  |
 | `POST /api/credentials`, `POST …/:id/rotate`, `DELETE …/:id`, per route        | 20               | account  |
 | `POST /api/notifications/read`                                                 | 60               | account  |
 | `POST /api/grants/:id/tool-requests`                                           | 10               | account  |
@@ -2118,10 +2119,12 @@ and threads.
 `HttpMethod` is `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `HEAD`, `OPTIONS`,
 `TRACE` or `CONNECT`.
 
-**`CorsConfig`** is `allowed_origins` (1–64 whitespace-free entries of ≤ 255
-chars), `allow_credentials` (default `false`), optional `allowed_headers` (≤ 64
-header-name tokens of 1–128 chars) and optional `enforce_websocket_origins`
-(default `true`).
+**`CorsConfig`** is `allowed_origins` (1–64 entries, each ≤ 255 chars and
+≤ 512 UTF-8 bytes, accepting `*`, a wildcard subdomain such as `*.example.com`,
+or an exact `http(s)://host[:port]` origin without path, trailing slash, query,
+fragment, or userinfo), `allow_credentials` (default `false`), optional
+`allowed_headers` (≤ 64 header-name tokens of 1–128 chars) and optional
+`enforce_websocket_origins` (default `true`).
 
 - On input, `origins` is accepted as an alias for `allowed_origins`; sending
   both with different values is `400 VALIDATION_FAILED` naming both paths.
@@ -2132,18 +2135,21 @@ header-name tokens of 1–128 chars) and optional `enforce_websocket_origins`
   implicit `OPTIONS`), or Edge's seven standard methods when unrestricted.
 - Unless `enforce_websocket_origins` is `false`, the exact origins are mirrored
   onto the proxy's `allowed_ws_origins`, so Edge rejects WebSocket upgrades
-  from unlisted origins or without an `Origin` header. A `*` origin leaves the
-  gate empty, and sending `enforce_websocket_origins: true` with a wildcard is
-  `400 VALIDATION_FAILED`. `false` removes the gate (authentication and ACLs
-  still apply); removing CORS clears it. Older APIs pick this up the next time
-  their CORS policy is saved.
-- Nexus does not judge wildcard origins itself; the gateway does. With
-  `allow_credentials: true`, Edge refuses a `"*.suffix"` origin whose suffix is
-  a single label, a public suffix, or has a Public Suffix List rule beneath it
-  (`*.com`, `*.co.uk`, `*.github.io`, and from Edge v0.9.21 `*.amba.host`), so
-  such a policy fails when it is written to the gateway. Use exact origins or a
-  registrable-domain wildcard such as `"*.example.com"`, or leave credentials
-  off.
+  from unlisted origins or without an `Origin` header. When
+  `enforce_websocket_origins` is omitted, a `*` origin or a list containing
+  only wildcard patterns (`*.example.com`) mirrors no literal WebSocket origins
+  and leaves the gate empty; pass `enforce_websocket_origins: true` to require
+  exact HTTP(S) origins (sending `enforce_websocket_origins: true` with any
+  wildcard is `400 VALIDATION_FAILED`). `false` removes the gate (authentication
+  and ACLs still apply); removing CORS clears it. Older APIs pick this up the
+  next time their CORS policy is saved.
+- Nexus validates wildcard origin syntax (`*.example.com`), while the gateway
+  enforces public-suffix and credentials rules. With `allow_credentials: true`,
+  Edge refuses a `"*.suffix"` origin whose suffix is a single label, a public
+  suffix, or has a Public Suffix List rule beneath it (`*.com`, `*.co.uk`,
+  `*.github.io`, and from Edge v0.9.21 `*.amba.host`), so such a policy fails
+  when it is written to the gateway. Use exact origins or a registrable-domain
+  wildcard such as `"*.example.com"`, or leave credentials off.
 
 **`routes` mode and the document Edge receives.** Nexus sends Edge a copy with
 root `servers` set to `/` and every nested `servers` removed (path items,
