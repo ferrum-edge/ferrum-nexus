@@ -16,7 +16,7 @@ server (`server/`), which enforces RBAC and writes the audit log before forwardi
 
 ## Release status
 
-`v1.0.0` pins Edge `v1.0.1` and `contracts-edge-1.0.1` (`release/compatibility.env`).
+`v1.1.0` pins Edge `v1.1.0` and `contracts-edge-1.1.0` (`release/compatibility.env`).
 
 **The base schema is frozen; every schema change is a numbered forward migration.** From 1.0.0
 onward a release opens the database the previous release left, and schema migrations only move

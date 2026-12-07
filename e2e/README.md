@@ -111,7 +111,7 @@ weekly and on `workflow_dispatch`, and it is never a required check or a qualifi
   `POST /restore`. With the portal stopped, Edge's whole inventory (proxies, consumers, plugin
   configs, upstreams, API specs) comes back with the same ids, including every proxy, consumer and
   plugin-config id the portal's database records, along with the namespace registry description
-  carried in Edge `v1.0.1`'s `namespace_registry` backup section (ferrum-edge#7539). A published
+  carried in Edge `v1.1.0`'s `namespace_registry` backup section (ferrum-edge#7539). A published
   API keeps serving the credential issued before the backup, and the portal writes to the restored
   consumer.
 - Every Edge rule the portal or the unit suite's mock gateway copies is compared with the gateway
@@ -189,8 +189,8 @@ is part of what is being tested, and the assertion is worth less than it looks.
 The existing stack deliberately sets `NEXUS_ALLOW_PRIVATE_UPSTREAMS=true` and keeps
 its private-service acceptance suite. It cannot prove DNS-rebinding enforcement.
 The separate [public-only fixture](public-only/README.md) uses controlled isolated
-DNS and canaries, with no unrelated public-service traffic, against the Edge `v1.0.1`
+DNS and canaries, with no unrelated public-service traffic, against the Edge `v1.1.0`
 image the compatibility record pins. It runs on demand with a packaged Nexus image and is
 not part of the required CI checks. Any unavailable dependency must fail visibly, never
 be skipped, mocked or satisfied by fake pins. See
-[upgrading to Edge v1.0.1](../docs/operations.md#upgrading-to-edge-v101).
+[upgrading to Edge v1.1.0](../docs/operations.md#upgrading-to-edge-v110).

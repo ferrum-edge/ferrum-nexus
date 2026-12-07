@@ -11,7 +11,7 @@ The MCP contract Nexus uses (the OpenAPI bridge, ACL-group tool grants and MCP
 governance) was first published in
 [Edge v0.9.10](https://github.com/ferrum-edge/ferrum-edge/releases/tag/v0.9.10), whose
 tag resolves to `ee040d5e3281fde424aa65f5b18004852c5b53b0`; the source links below
-point at that release. `v1.0.0` pins Edge `v1.0.1` in
+point at that release. `v1.1.0` pins Edge `v1.1.0` in
 [`release/compatibility.env`](../release/compatibility.env). The packaged acceptance suite
 runs the agent journeys against the pinned image.
 
