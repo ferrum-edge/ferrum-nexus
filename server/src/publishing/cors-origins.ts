@@ -10,6 +10,9 @@
 
 import { isIP } from 'node:net';
 
+/** Edge `MAX_ORIGIN_MATCHER_BYTES` (UTF-8 byte ceiling on one CORS/WS origin). */
+export const MAX_CORS_ORIGIN_BYTES = 512;
+
 const WHITESPACE_OR_CONTROL = /[\s\u0000-\u001f\u007f]/;
 const POST_AUTHORITY_DELIMITER = /[\/\\?#]/;
 const WILDCARD_FORBIDDEN = /[*\/\\:?#@%\s\u0000-\u001f\u007f]/;
@@ -26,7 +29,12 @@ const DNS_LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
  * schemes, and invalid hosts or ports.
  */
 export function isExactHttpOrigin(origin: string): boolean {
-  if (origin.length === 0 || WHITESPACE_OR_CONTROL.test(origin) || origin.includes('*')) {
+  if (
+    origin.length === 0 ||
+    Buffer.byteLength(origin, 'utf8') > MAX_CORS_ORIGIN_BYTES ||
+    WHITESPACE_OR_CONTROL.test(origin) ||
+    origin.includes('*')
+  ) {
     return false;
   }
 
@@ -66,7 +74,9 @@ export function isExactHttpOrigin(origin: string): boolean {
  * accepted by Edge's `cors` plugin (`validate_wildcard_origin`).
  */
 export function isWildcardCorsOrigin(origin: string): boolean {
-  if (!origin.startsWith('*.')) return false;
+  if (!origin.startsWith('*.') || Buffer.byteLength(origin, 'utf8') > MAX_CORS_ORIGIN_BYTES) {
+    return false;
+  }
   const suffix = origin.slice(2);
   if (suffix.length === 0 || WILDCARD_FORBIDDEN.test(suffix)) return false;
 

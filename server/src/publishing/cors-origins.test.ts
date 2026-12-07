@@ -13,13 +13,19 @@ describe('CORS and WebSocket origin validators', () => {
     'https://[::1]:8443',
     'https://[2001:db8::1]',
     'HTTPS://APP.EXAMPLE.COM:8080',
+    'https://bücher.de',
+    'https://ex%41mple.com',
   ];
+
+  const OVER_512_BYTES_EXACT = `https://${'中'.repeat(200)}.cn`; // 211 UTF-16 chars, 611 UTF-8 bytes
+  const OVER_512_BYTES_WILDCARD = `*.${'中'.repeat(200)}.cn`; // 205 UTF-16 chars, 605 UTF-8 bytes
 
   const INVALID_EXACT = [
     '',
     ' ',
     '*',
     '*.example.com',
+    OVER_512_BYTES_EXACT,
     'https://*.example.com',
     'https://app.*.example.com',
     'https://app.example.com/',
@@ -51,13 +57,15 @@ describe('CORS and WebSocket origin validators', () => {
     'https://app.example.com\n',
   ];
 
-  const VALID_WILDCARDS = ['*.example.com', '*.sub.example.com', '*.example.com.'];
+  const VALID_WILDCARDS = ['*.example.com', '*.sub.example.com', '*.example.com.', '*.bücher.de'];
 
   const INVALID_WILDCARDS = [
     '*',
     '*.',
+    OVER_512_BYTES_WILDCARD,
     '*example.com',
     '*.*.example.com',
+    '*.ex%41mple.com',
     '*.example.com:8080',
     '*.example.com/path',
     '*.example.com?x=1',
@@ -120,6 +128,7 @@ describe('wsOriginsFor', () => {
           'https://*.example.com',
           'https://app.example.com:99999',
           'ws://app.example.com',
+          `https://${'中'.repeat(200)}.cn`,
         ],
         allow_credentials: false,
       }),

@@ -785,6 +785,8 @@ describe('publishing', () => {
         'https://*.example.com',
         '*example.com',
         '*.127.0.0.1',
+        `https://${'中'.repeat(200)}.cn`,
+        `*.${'中'.repeat(200)}.cn`,
       ];
       for (const origin of malformedOrigins) {
         for (const enforce of [undefined, true, false] as const) {
