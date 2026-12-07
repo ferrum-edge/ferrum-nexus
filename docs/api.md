@@ -111,6 +111,7 @@ trust, not from an untrusted forwarded header.
 | `POST /api/access-requests`                                                    | 10               | account  |
 | `POST /api/access-requests/:id/cancel`                                         | 30               | account  |
 | `POST`, `PATCH`, `DELETE` on `/api/applications`, per route                    | 30               | account  |
+| `POST /api/organizations`, `PATCH /api/organizations/:id`, per route           | 30               | account  |
 | `POST /api/credentials`, `POST …/:id/rotate`, `DELETE …/:id`, per route        | 20               | account  |
 | `POST /api/notifications/read`                                                 | 60               | account  |
 | `POST /api/grants/:id/tool-requests`                                           | 10               | account  |

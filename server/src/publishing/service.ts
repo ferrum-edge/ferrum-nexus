@@ -347,6 +347,7 @@ import {
   routesSpecDocument,
   submittableProxyBody,
 } from './spec-document.js';
+import { isExactHttpOrigin } from './cors-origins.js';
 import {
   assertJournalAuthorityFormat,
   deleteRecoveryJournal,
@@ -356,7 +357,6 @@ import {
   writeRecoveryJournal,
 } from './recovery-storage.js';
 
-const SCHEME_ORIGIN = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^*\s]+$/;
 const REGEX_SPECIAL_CHARACTERS = /[\\.+*?()|[\]{}^$#&\-~]/g;
 
 /** What a spec revision's gateway-and-store step committed. */
@@ -810,7 +810,7 @@ export function proxyAllowedMethods(
 export function wsOriginsFor(cors: CorsConfig | null): string[] {
   if (!cors || cors.enforce_websocket_origins === false) return [];
   if (cors.allowed_origins.includes('*')) return [];
-  return cors.allowed_origins.filter((origin) => SCHEME_ORIGIN.test(origin));
+  return cors.allowed_origins.filter(isExactHttpOrigin);
 }
 
 /** The proxy fields the three timeout settings map onto. */
