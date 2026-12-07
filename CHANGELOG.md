@@ -13,9 +13,9 @@ notes remain at their respective git tags.
 published Ferrum Edge `v1.1.0`
 ([release](https://github.com/ferrum-edge/ferrum-edge/releases/tag/v1.1.0),
 source `2835498fa6b0f270ea3e1110553fed55e2fc3c0c`, image
-`ferrumedge/ferrum-edge:v1.1.0@sha256:__EDGE_IMAGE_DIGEST__`)
+`ferrumedge/ferrum-edge:v1.1.0@sha256:e1ca062a74e6f5839d5970ee25f6ad1107f93377f4ecc8e49bbc13c6beaf2e09`)
 and signed contract release `contracts-edge-1.1.0`
-(`__CONTRACTS_COMMIT__`). It adds no schema migrations. From `v1.0.0` on
+(`d773575ae688a5c66f5a0b36949c52700d8a871c`). It adds no schema migrations. From `v1.0.0` on
 Edge `v1.0.1`, back up Nexus and Edge together, upgrade Edge in place (control
 plane first, then every data plane in the same window), run the migrate
 command and start Nexus; see
@@ -26,7 +26,7 @@ command and start Nexus; see
 - **Requires Ferrum Edge `v1.1.0`.** Pinned Ferrum Edge `v1.1.0`
   (`2835498fa6b0f270ea3e1110553fed55e2fc3c0c`) in `release/compatibility.env`
   and re-vendored `contracts/ferrum-contracts/` from `contracts-edge-1.1.0`
-  (`__CONTRACTS_COMMIT__`, 156 pinned files). The contracts change only their
+  (`d773575ae688a5c66f5a0b36949c52700d8a871c`, 156 pinned files). The contracts change only their
   Edge provenance, `edge_release` and description text: no schema major,
   vocabulary value or wire shape changes, and Edge's Admin API is unchanged
   from `v1.0.1`. Edge `v1.1.0` refuses a request that repeats a configured

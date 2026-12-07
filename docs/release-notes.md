@@ -14,7 +14,7 @@ notes remain at their respective git tags.
 | Component      | Version                                | Pinned as                                                                                                         |
 | -------------- | -------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
 | Ferrum Nexus   | `v1.1.0`                               | Build `docker/Dockerfile` from the `v1.1.0` tag                                                                   |
-| Ferrum Edge    | `v1.1.0`                               | `ferrumedge/ferrum-edge:v1.1.0@sha256:__EDGE_IMAGE_DIGEST__`                                                      |
+| Ferrum Edge    | `v1.1.0`                               | `ferrumedge/ferrum-edge:v1.1.0@sha256:e1ca062a74e6f5839d5970ee25f6ad1107f93377f4ecc8e49bbc13c6beaf2e09`           |
 | Node.js        | `^22.22.2 \|\| ^24.15.0 \|\| >=26.0.0` | Source installs; the image uses a digest-pinned Node 22 base                                                      |
 | Nexus database | PostgreSQL 17 (Compose sample)         | Also supported: SQLite, MySQL, MongoDB replica set — see [schema and upgrades](operations.md#schema-and-upgrades) |
 

@@ -2,9 +2,9 @@
 
 This fixture runs against published Edge `v1.1.0`, source
 `2835498fa6b0f270ea3e1110553fed55e2fc3c0c`, through the multi-architecture image
-`ferrumedge/ferrum-edge:v1.1.0@sha256:__EDGE_IMAGE_DIGEST__`
+`ferrumedge/ferrum-edge:v1.1.0@sha256:e1ca062a74e6f5839d5970ee25f6ad1107f93377f4ecc8e49bbc13c6beaf2e09`
 that the compatibility record pins. Canonical
-`contracts-edge-1.1.0` at `__CONTRACTS_COMMIT__` is adopted
+`contracts-edge-1.1.0` at `d773575ae688a5c66f5a0b36949c52700d8a871c` is adopted
 byte-for-byte. See
 [upgrading to Edge v1.1.0](../../docs/operations.md#upgrading-to-edge-v110). It needs a
 packaged Nexus image and runs on demand; it is not part of the required CI checks. The
