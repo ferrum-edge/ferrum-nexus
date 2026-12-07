@@ -47,7 +47,7 @@ services:
   # The mail sink. Verification mail is part of the journey under test, so it
   # has to be delivered somewhere a test can read it — not stubbed out.
   mail:
-    image: axllent/mailpit:v1.34.0@sha256:23a2ef85bc50853ab3093645d1d64679afd8887e89da5e48a88940c172591a4e
+    image: axllent/mailpit:v1.34.1@sha256:1c0beb8db617aa61841cfcbb166529a6c246f606059038e3b0bf08d609fbfb3d
     environment:
       MP_SMTP_AUTH_ACCEPT_ANY: '1'
       MP_SMTP_AUTH_ALLOW_INSECURE: '1'
@@ -122,7 +122,7 @@ services:
   # copy the gateway's database to and from `/backup`: a separate volume, so
   # wiping `/data` cannot take the backup with it.
   ferrum-edge-init:
-    image: alpine:3@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
+    image: alpine:3@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
     command: ['chown', '65532:65532', '/data']
     volumes:
       - ferrumdata:/data
