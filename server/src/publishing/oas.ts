@@ -666,9 +666,9 @@ function canonicalAddress(address: string): string {
 /**
  * Whether one resolved address is a public destination.
  *
- * An IPv6 answer that carries an IPv4 address the packet is really delivered
- * to — IPv4-mapped (`::ffff:10.0.0.1`), NAT64 (`64:ff9b::a00:1`) or 6to4
- * (`2002:a00:1::1`) — is judged as that IPv4 address; see
+ * An IPv6 answer that carries an IPv4 address through IPv4-mapped
+ * (`::ffff:10.0.0.1`) or NAT64 (`64:ff9b::a00:1`) is judged as that IPv4
+ * address; deprecated 6to4 (`2002::/16`) is refused outright. See
  * {@link isPublicIpv6}. An answer that is not an IP address at all is refused
  * rather than ignored.
  */
@@ -828,59 +828,125 @@ export function createVettedLookup(
   };
 }
 
+/**
+ * Non-global IETF Protocol Assignments in `192.0.0.0/24` (matching Ferrum
+ * Edge's `ferrum-private-reserved-v1` classifier). `192.0.0.9/32` and
+ * `192.0.0.10/32` are globally reachable anycast assignments inside that `/24`.
+ */
+function isNonGlobalIetfProtocolAssignmentV4(a: number, b: number, c: number, d: number): boolean {
+  if (!(a === 192 && b === 0 && c === 0)) return false;
+  return d !== 9 && d !== 10;
+}
+
+/**
+ * Non-global IETF Protocol Assignments in `2001::/23` (matching Ferrum Edge's
+ * `ferrum-private-reserved-v1` classifier), admitting the globally reachable
+ * more-specific assignments (`2001:1::1/128`–`2001:1::3/128`, `2001:3::/32`,
+ * `2001:4:112::/48`, `2001:20::/28`, and `2001:30::/28`).
+ */
+function isNonGlobalIetfProtocolAssignmentV6(hextets: readonly number[]): boolean {
+  const s0 = hextets[0] ?? 0;
+  const s1 = hextets[1] ?? 0;
+  if (!(s0 === 0x2001 && s1 < 0x0200)) return false;
+
+  const s2 = hextets[2] ?? 0;
+  const s3 = hextets[3] ?? 0;
+  const s4 = hextets[4] ?? 0;
+  const s5 = hextets[5] ?? 0;
+  const s6 = hextets[6] ?? 0;
+  const s7 = hextets[7] ?? 0;
+
+  if (
+    s1 === 0x0001 &&
+    s2 === 0 &&
+    s3 === 0 &&
+    s4 === 0 &&
+    s5 === 0 &&
+    s6 === 0 &&
+    s7 >= 1 &&
+    s7 <= 3
+  ) {
+    return false;
+  }
+  if (s1 === 0x0003) return false;
+  if (s1 === 0x0004 && s2 === 0x0112) return false;
+  if ((s1 & 0xfff0) === 0x0020 || (s1 & 0xfff0) === 0x0030) return false;
+
+  return true;
+}
+
+/**
+ * Whether an IPv4 address is a public destination under Ferrum Edge's
+ * `ferrum-private-reserved-v1` classifier.
+ */
 function isPublicIpv4(host: string): boolean {
   const octets = host.split('.').map(Number);
   const a = octets[0] ?? 0;
   const b = octets[1] ?? 0;
+  const c = octets[2] ?? 0;
+  const d = octets[3] ?? 0;
   return !(
-    a === 0 ||
-    a === 10 ||
-    a === 127 ||
-    (a === 100 && b >= 64 && b <= 127) ||
-    (a === 169 && b === 254) ||
-    (a === 172 && b >= 16 && b <= 31) ||
-    (a === 192 && b === 0) ||
-    (a === 192 && b === 168) ||
-    (a === 198 && (b === 18 || b === 19)) ||
-    a >= 224
+    a === 0 || // 0.0.0.0/8 ("this host on this network")
+    a === 10 || // 10.0.0.0/8 (RFC 1918)
+    a === 127 || // 127.0.0.0/8 (loopback)
+    (a === 100 && b >= 64 && b <= 127) || // 100.64.0.0/10 (CGNAT)
+    (a === 169 && b === 254) || // 169.254.0.0/16 (link-local)
+    (a === 172 && b >= 16 && b <= 31) || // 172.16.0.0/12 (RFC 1918)
+    isNonGlobalIetfProtocolAssignmentV4(a, b, c, d) || // 192.0.0.0/24 minus .9/.10
+    (a === 192 && b === 0 && c === 2) || // 192.0.2.0/24 (TEST-NET-1)
+    (a === 192 && b === 88 && c === 99) || // 192.88.99.0/24 (deprecated 6to4 relay)
+    (a === 192 && b === 168) || // 192.168.0.0/16 (RFC 1918)
+    (a === 198 && (b === 18 || b === 19)) || // 198.18.0.0/15 (benchmarking)
+    (a === 198 && b === 51 && c === 100) || // 198.51.100.0/24 (TEST-NET-2)
+    (a === 203 && b === 0 && c === 113) || // 203.0.113.0/24 (TEST-NET-3)
+    a >= 224 // 224.0.0.0/4 (multicast) and 240.0.0.0/4 (reserved)
   );
 }
 
 /**
- * Whether an IPv6 address is a public destination.
+ * Whether an IPv6 address is a public destination, aligned with Ferrum Edge's
+ * `ferrum-private-reserved-v1` classifier.
  *
- * Three prefixes are transports for IPv4 rather than IPv6 destinations of
- * their own, and a check that only read the leading hextet would get them
- * wrong in both directions — refusing every mapped public address, and
- * accepting a NAT64 or 6to4 address that a translator or relay delivers to
- * RFC 1918 space (issue #344). Each is unwrapped and the IPv4 address it
- * carries is judged by the IPv4 rules instead:
+ * Two prefixes are unwrapped so the IPv4 address they carry is judged by the
+ * IPv4 rules instead of refusing mapped public addresses or accepting NAT64
+ * answers that reach private space (issue #344):
  *
  * - `::ffff:0:0/96`, IPv4-mapped (RFC 4291 §2.5.5.2);
  * - `64:ff9b::/96`, the NAT64 well-known prefix (RFC 6052), which on a
- *   DNS64/NAT64 network is what an AAAA-only name resolves to;
- * - `2002::/16`, 6to4 (RFC 3056), whose relay forwards to the IPv4 address in
- *   the second and third hextets.
+ *   DNS64/NAT64 network is what an AAAA-only name resolves to.
  *
+ * Deprecated 6to4 (`2002::/16`) is refused outright regardless of the embedded
+ * IPv4 address, matching Edge's `ferrum-private-reserved-v1` classifier
+ * (`canonicalAddress` still unwraps it for gateway-origin loop detection).
  * Everything else in `::/16` — unspecified, loopback, the deprecated
  * IPv4-compatible `::a.b.c.d` (RFC 4291 §2.5.5.1) and SIIT's `::ffff:0:0:0/96` —
  * is refused outright, whatever IPv4 address it spells: none of them is a
  * destination a public API is published at. So is the rest of `64:ff9b::/32`,
  * including the local-use NAT64 prefix `64:ff9b:1::/48` (RFC 8215), whose
  * embedding position the operator chooses and which is private by definition.
+ * Special-purpose ranges `100::/64`, `100:0:0:1::/64`, non-global `2001::/23`,
+ * and `2001:db8::/32` are also refused.
  */
 function isPublicIpv6(host: string): boolean {
   const hextets = ipv6Hextets(host);
   if (hextets === null) return false;
 
+  const first = hextets[0] ?? 0;
+  const second = hextets[1] ?? 0;
+  const third = hextets[2] ?? 0;
+  const fourth = hextets[3] ?? 0;
+
+  if (first === 0x2002) return false; // 2002::/16 (deprecated 6to4)
+
   const embedded = embeddedIpv4(hextets);
   if (embedded !== null) return isPublicIpv4(embedded);
 
-  const first = hextets[0] ?? 0;
-  const second = hextets[1] ?? 0;
   return !(
     first === 0 || // unspecified, loopback, IPv4-compatible and the rest of ::/16
     (first === 0x64 && second === 0xff9b) || // NAT64 outside the well-known /96
+    (first === 0x0100 && second === 0 && third === 0 && (fourth === 0 || fourth === 1)) || // 100::/64 (discard-only) and 100:0:0:1::/64 (dummy prefix)
+    isNonGlobalIetfProtocolAssignmentV6(hextets) || // non-global 2001::/23
+    (first === 0x2001 && second === 0x0db8) || // 2001:db8::/32 (documentation)
     (first >= 0xfc00 && first <= 0xfdff) || // unique-local fc00::/7
     (first >= 0xfe80 && first <= 0xfeff) || // link-local fe80::/10, site-local fec0::/10
     first >= 0xff00 // multicast ff00::/8
