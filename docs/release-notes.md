@@ -1,7 +1,7 @@
 # Ferrum Nexus — release notes
 
-`v1.0.0` is the first stable release of Ferrum Nexus. It pairs with Ferrum Edge `v1.0.1`
-(`contracts-edge-1.0.1`), recorded in
+`v1.1.0` is a minor release of Ferrum Nexus on the 1.x line. It pairs with Ferrum Edge `v1.1.0`
+(`contracts-edge-1.1.0`), recorded in
 [`release/compatibility.env`](../release/compatibility.env). The README quickstart,
 the Compose example, the getting-started walkthrough and the real-stack `acceptance`
 CI job all read that record, so every one of them runs the same gateway build.
@@ -13,8 +13,8 @@ notes remain at their respective git tags.
 
 | Component      | Version                                | Pinned as                                                                                                         |
 | -------------- | -------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| Ferrum Nexus   | `v1.0.0`                               | Build `docker/Dockerfile` from the `v1.0.0` tag                                                                   |
-| Ferrum Edge    | `v1.0.1`                               | `ferrumedge/ferrum-edge:v1.0.1@sha256:c86003cf66cf4906e9c9753f6570525c9b5a477b32eeebdf313a1821e9bce631`           |
+| Ferrum Nexus   | `v1.1.0`                               | Build `docker/Dockerfile` from the `v1.1.0` tag                                                                   |
+| Ferrum Edge    | `v1.1.0`                               | `ferrumedge/ferrum-edge:v1.1.0@sha256:__EDGE_IMAGE_DIGEST__`                                                      |
 | Node.js        | `^22.22.2 \|\| ^24.15.0 \|\| >=26.0.0` | Source installs; the image uses a digest-pinned Node 22 base                                                      |
 | Nexus database | PostgreSQL 17 (Compose sample)         | Also supported: SQLite, MySQL, MongoDB replica set — see [schema and upgrades](operations.md#schema-and-upgrades) |
 
@@ -49,6 +49,13 @@ API and an authenticated request through the gateway.
 
 ## Schema and upgrades
 
+- **From `v1.0.0`: an in-place upgrade.** `v1.1.0` adds no schema migrations, and Edge
+  `v1.1.0` uses an Edge `v1.0.1` database as is. Back up Nexus and Edge together, upgrade
+  Edge (control plane, then every data plane, in one window), run the `v1.1.0` migrate
+  command, and start Nexus; see
+  [Upgrading to Edge v1.1.0](operations.md#upgrading-to-edge-v110). An email sender that
+  is not exactly one mailbox is refused from `v1.1.0` on: check `NEXUS_EMAIL_FROM` and the
+  stored From address before upgrading ([Email](operations.md#email)).
 - **Frozen 1.0 baseline and forward-only migrations.** Each backend has one frozen base
   schema (`server/src/db/schema/base.sql`, `base.pg.sql`, `base.mysql.sql`, and
   `BASE_INDEXES` in the MongoDB adapter). Every schema change ships as a numbered
@@ -59,8 +66,9 @@ API and an authenticated request through the gateway.
   [Upgrading Nexus](operations.md#upgrading-nexus) before changing Edge (deployments on
   `v0.5.2` or earlier must move to `v0.6.0` on Edge `v0.9.20` first; `v0.6.0` SQL
   deployments back up Nexus and Edge together, start Nexus against a fresh, empty SQL
-  database, and handle previous portal resources in the Edge namespace). A `v0.6.0`
-  MongoDB database remains readable.
+  database, and handle previous portal resources in the Edge namespace), then follow
+  [Upgrading to Edge v1.1.0](operations.md#upgrading-to-edge-v110). A `v0.6.0` MongoDB
+  database remains readable.
 - **Migrate command vs. server startup.** Server startup creates the schema in an empty
   database, and refuses to start against an existing database while migrations are
   pending. Apply upgrades once with every Nexus instance stopped using

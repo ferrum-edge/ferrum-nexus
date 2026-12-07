@@ -41,8 +41,8 @@ namespace past the 64 MiB canonical bound 507 (`durable` `not_started` before th
 transaction, `not_committed` inside it). Nexus treats only such a `507` as a definite
 refusal; it keeps the journal and never retries it.
 Primary protocol authority is the released
-[owner documentation](https://github.com/ferrum-edge/ferrum-edge/blob/v1.0.1/docs/deployment_mutations.md)
-and [implementation](https://github.com/ferrum-edge/ferrum-edge/blob/v1.0.1/src/admin/deployment_mutations.rs).
+[owner documentation](https://github.com/ferrum-edge/ferrum-edge/blob/v1.1.0/docs/deployment_mutations.md)
+and [implementation](https://github.com/ferrum-edge/ferrum-edge/blob/v1.1.0/src/admin/deployment_mutations.rs).
 
 ## Nexus recovery ordering
 

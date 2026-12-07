@@ -7,9 +7,39 @@ notes remain at their respective git tags.
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-07
+
+`v1.1.0` is a minor release of Ferrum Nexus on the 1.x line, paired with
+published Ferrum Edge `v1.1.0`
+([release](https://github.com/ferrum-edge/ferrum-edge/releases/tag/v1.1.0),
+source `2835498fa6b0f270ea3e1110553fed55e2fc3c0c`, image
+`ferrumedge/ferrum-edge:v1.1.0@sha256:__EDGE_IMAGE_DIGEST__`)
+and signed contract release `contracts-edge-1.1.0`
+(`__CONTRACTS_COMMIT__`). It adds no schema migrations. From `v1.0.0` on
+Edge `v1.0.1`, back up Nexus and Edge together, upgrade Edge in place (control
+plane first, then every data plane in the same window), run the migrate
+command and start Nexus; see
+[Upgrading to Edge v1.1.0](docs/operations.md#upgrading-to-edge-v110).
+
+### Changed
+
+- **Requires Ferrum Edge `v1.1.0`.** Pinned Ferrum Edge `v1.1.0`
+  (`2835498fa6b0f270ea3e1110553fed55e2fc3c0c`) in `release/compatibility.env`
+  and re-vendored `contracts/ferrum-contracts/` from `contracts-edge-1.1.0`
+  (`__CONTRACTS_COMMIT__`, 156 pinned files). The contracts change only their
+  Edge provenance, `edge_release` and description text: no schema major,
+  vocabulary value or wire shape changes, and Edge's Admin API is unchanged
+  from `v1.0.1`. Edge `v1.1.0` refuses a request that repeats a configured
+  query credential; the `key_auth` and `jwt_auth` configs Nexus writes read
+  their credential from a header, so the APIs it publishes are unaffected.
+- Pushing a `v*` release tag now runs the **Release** workflow, which verifies
+  the tag against the manifests, lockfile and compatibility record and a green
+  `CI` run on `main`, runs the build, test and verbatim quickstart checks, and
+  publishes the GitHub Release from this changelog (#784).
+
 ### Fixed
 
-- **The email sender must be one valid mailbox** (#789). Admin → Settings →
+- **The email sender must be one valid mailbox**. Admin → Settings →
   Email accepted any text as the From address. A value with no address in it
   was sent with no `From:` header and an empty envelope sender, and **Send
   test email** still reported success. The settings API now refuses a From
@@ -23,12 +53,16 @@ notes remain at their respective git tags.
   when the relay does not offer `SMTPUTF8`, instead of being sent without it.
   The `From:` header is folded only at spaces and tabs, so a Unicode space such
   as U+00A0 in a quoted local part no longer starts a malformed continuation
-  line.
+  line (#789, #792).
 
   **Upgrade note:** check `NEXUS_EMAIL_FROM` and the stored From address before
   upgrading. See
   [Email](docs/operations.md#email) in the
   operations guide.
+
+- The server test suite passes on Debian-based Linux images, where the H1
+  admin transport test's fixture bound `::1` while the client dialled
+  `127.0.0.1` (#788, #791; test-only).
 
 ### Documentation
 
@@ -54,8 +88,21 @@ notes remain at their respective git tags.
   providers wait for the administrator's recovery after a suspected
   GitForgeOps prune, gives the repair path (administrator's repair, then
   restore), says which credentials survive, and states that the portal
-  namespace must stay in GitForgeOps `shared` mode (#790; GitForgeOps side:
-  ferrum-edge/ferrum-edge-git-forge-ops#808).
+  namespace must stay in GitForgeOps `shared` mode (#790, #795; GitForgeOps
+  side: ferrum-edge/ferrum-edge-git-forge-ops#808).
+- The README "Docker" recipe and `docs/operations.md` §3 "Single container"
+  state that the gateway must run with `FERRUM_BACKEND_ALLOW_IPS=public` (or
+  Nexus with `NEXUS_ALLOW_PRIVATE_UPSTREAMS=true`), put Nexus and the gateway
+  on a shared Docker network, and set `FERRUM_GATEWAY_PUBLIC_URL`, so a
+  publish no longer fails with `502 EDGE_ERROR` `backend_egress_unverified`
+  (#785, #793).
+- The getting-started namespace-mismatch walkthrough shows `active: null`,
+  which a namespace-scoped portal token always sees, and how to read the
+  gateway's `FERRUM_NAMESPACE` with `docker inspect` (#786, #794).
+- The README, getting-started guide and CONTRIBUTING list Python 3 and `make`
+  (or Visual Studio Build Tools on Windows) as `npm install` prerequisites,
+  give an install without build tools, and state the glibc floor of the
+  SQLite prebuilds (#787, #796).
 
 ## [1.0.0] - 2026-12-04
 

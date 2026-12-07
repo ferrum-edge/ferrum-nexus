@@ -29,7 +29,7 @@ const UPSTREAM_ID_SUFFIX = '-upstream';
 const CORRELATION_ID_PLUGIN_ID_SUFFIX = '-correlation-id';
 const OTEL_TRACING_PLUGIN_ID_SUFFIX = '-otel-tracing';
 
-const CONTRACT_COMMIT = 'fe3d0661d5262fb920fe44c481b73f1bd1c5df7d';
+const CONTRACT_COMMIT = '__CONTRACTS_COMMIT__';
 
 interface Manifest {
   service: { name: string };

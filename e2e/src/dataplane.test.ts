@@ -2598,12 +2598,12 @@ describe('packaged Nexus against a real Ferrum Edge', { concurrency: false }, ()
     }
     assert.deepEqual(inventoryAfter, inventoryBefore, 'Edge restores every id it exported');
 
-    // Edge v1.0.1 backups carry the `namespace_registry` section
+    // Edge v1.1.0 backups carry the `namespace_registry` section
     // (ferrum-edge#7539), so the namespace description comes back verbatim on
     // restore into a fresh database.
     assert.ok(
       Object.hasOwn(backup, 'namespace_registry'),
-      'Edge v1.0.1 backup must carry namespace_registry',
+      'Edge v1.1.0 backup must carry namespace_registry',
     );
     const registryAfter = await namespaceRecord();
     assert.equal(registryAfter.description, registryBefore.description);
