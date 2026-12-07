@@ -60,6 +60,20 @@ command and start Nexus; see
   [Email](docs/operations.md#email) in the
   operations guide.
 
+- **Public-upstream IP classifier matches Ferrum Edge.** Aligned Nexus's IPv4
+  and IPv6 egress checks with Ferrum Edge's `ferrum-private-reserved-v1`
+  classifier: narrowed `192.0.0.0/16` blocking to non-global `192.0.0.0/24`
+  (admitting globally reachable `192.0.0.9` and `192.0.0.10`) plus
+  `192.0.2.0/24`, and refused `192.88.99.0/24`, `198.51.100.0/24`,
+  `203.0.113.0/24`, `100::/64`, `100:0:0:1::/64`, `2001:db8::/32`, deprecated
+  6to4 (`2002::/16`), and non-global `2001::/23` (while admitting global
+  exceptions) (#797, #803).
+- **CORS and WebSocket origin validation matches Ferrum Edge.** Publishing
+  routes and WebSocket origin mirroring now validate exact
+  `http(s)://host[:port]` origins, wildcard subdomains (`*.example.com`), and
+  Edge's 512 UTF-8 byte per-origin ceiling up front, returning
+  `400 VALIDATION_FAILED` for malformed or oversized origins instead of failing
+  at the gateway with `502 EDGE_ERROR` (#798, #803).
 - The server test suite passes on Debian-based Linux images, where the H1
   admin transport test's fixture bound `::1` while the client dialled
   `127.0.0.1` (#788, #791; test-only).
@@ -103,6 +117,13 @@ command and start Nexus; see
   (or Visual Studio Build Tools on Windows) as `npm install` prerequisites,
   give an install without build tools, and state the glibc floor of the
   SQLite prebuilds (#787, #796).
+- `docs/api.md` documents the rate-limit entries for
+  `POST /api/organizations` and `PATCH /api/organizations/:id` and clarifies
+  `CorsConfig` origin syntax, the 512 UTF-8 byte ceiling, wildcard-only
+  WebSocket mirroring behavior, and Nexus vs. Edge wildcard validation
+  boundaries; `docs/security.md` updates `GET /api/apis/:id/usage` rate-limit
+  keying from IP to account and aligns the documented refused IP literal ranges
+  with `ferrum-private-reserved-v1` (#797, #798, #799, #803).
 
 ## [1.0.0] - 2026-12-04
 
