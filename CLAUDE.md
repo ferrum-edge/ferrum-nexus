@@ -241,7 +241,7 @@ them. The tree mirrors [ferrum-edge](https://github.com/ferrum-edge/ferrum-edge)
 
 | Skill (directory)         | Worker model (pinned by the launcher)         | CLI        | `--effort` / `--fast`                                             |
 | ------------------------- | --------------------------------------------- | ---------- | ----------------------------------------------------------------- |
-| `astra-agents`            | `gpt-6.2-astra`                               | `codex`    | `low` to `max`, `ultra`; optional `--fast` / `--no-fast`          |
+| `astra-agents`            | `gpt-6.3-astra`                               | `codex`    | `low` to `max`, `ultra`; optional `--fast` / `--no-fast`          |
 | `sol-agents`              | `gpt-6.2-sol`                                 | `codex`    | `low` to `max`, `ultra`; optional `--fast` / `--no-fast`          |
 | `opus-agents`             | `claude-opus-5-5[1m]`                         | `claude`   | `low` to `max`; `--fast` on explicit request                      |
 | `muse-agents`             | `muse-wonder-full-1.0`                        | `muse`     | `low` to `max`, `ultra` (passed through); no fast tier            |
