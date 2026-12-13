@@ -31,8 +31,9 @@
  *
  * ## Operation members
  *
- * The labels are the OpenAPI 3.x Operation Object's own members, compared with
- * `isDeepStrictEqual` after the path item's shared `parameters` have been
+ * The labels are the OpenAPI 3.x Operation Object's own members, compared
+ * structurally (as `isDeepStrictEqual` would, but paying for an object shared
+ * by many paths once) after the path item's shared `parameters` have been
  * folded in — a parameter moved from the path item onto the operation, or the
  * other way, is not a change and should not read as one. Folding follows
  * OpenAPI's inheritance rule (`mergeOpenApiParameters`, shared with the
@@ -106,6 +107,8 @@ const OPERATION_MEMBERS = [
 
 type Operation = Record<string, unknown>;
 
+const NAMED_MEMBERS: ReadonlySet<string> = new Set<string>(OPERATION_MEMBERS);
+
 /**
  * One operation as compared: the Operation Object as written, never copied —
  * a Path Item that many paths reference shares one object among all of them —
@@ -122,11 +125,87 @@ interface ComparedOperation {
 }
 
 /**
+ * Structural equality for one comparison, as `isDeepStrictEqual` judges parsed
+ * JSON and YAML, but paying for each object once rather than once per path.
+ *
+ * A Path Item, operation or parameter that many paths reference is one object
+ * reached from all of them, and a generic deep comparison re-reads it at every
+ * path: an upload-accepted document can make that thousands of times its size
+ * (extension members cost no render units). So every object's own keys are
+ * listed once, every pair of objects is compared once, and an object is
+ * walked only after its key count matches the other side's: a large shared
+ * object compared against many small distinct ones costs each pair the small
+ * side, not the large one.
+ */
+interface StructuralEqual {
+  equal(before: unknown, after: unknown): boolean;
+  /** An object's own enumerable keys, listed once per comparison. */
+  keys(value: object): readonly string[];
+}
+
+function createStructuralEqual(step: (count: number) => void): StructuralEqual {
+  const keyLists = new WeakMap<object, readonly string[]>();
+  const pairs = new WeakMap<object, WeakMap<object, boolean>>();
+  const keys = (value: object): readonly string[] => {
+    let list = keyLists.get(value);
+    if (list === undefined) {
+      list = Object.keys(value);
+      step(list.length);
+      keyLists.set(value, list);
+    }
+    return list;
+  };
+  const equal = (before: unknown, after: unknown): boolean => {
+    if (Object.is(before, after)) return true;
+    if (typeof before !== 'object' || before === null) return false;
+    if (typeof after !== 'object' || after === null) return false;
+    if (Array.isArray(before) !== Array.isArray(after)) return false;
+    let byAfter = pairs.get(before);
+    const known = byAfter?.get(after);
+    if (known !== undefined) return known;
+    if (!byAfter) {
+      byAfter = new WeakMap();
+      pairs.set(before, byAfter);
+    }
+    const left = keys(before);
+    const right = keys(after);
+    if (left.length !== right.length) {
+      byAfter.set(after, false);
+      return false;
+    }
+    // Assumed equal while it is being walked, so a cycle ends.
+    byAfter.set(after, true);
+    const from = before as Record<string, unknown>;
+    const to = after as Record<string, unknown>;
+    let result = true;
+    for (const key of left) {
+      step(1);
+      if (!Object.hasOwn(to, key) || !equal(from[key], to[key])) {
+        result = false;
+        break;
+      }
+    }
+    byAfter.set(after, result);
+    return result;
+  };
+  return { equal, keys };
+}
+
+/**
  * Which members other than `parameters` differ between two Operation Objects,
  * memoised by the pair: an operation shared by many paths is compared once,
  * however many paths reach it.
  */
 type OperationPairMemo = WeakMap<Operation, WeakMap<Operation, ReadonlySet<string>>>;
+
+/** What one comparison remembers across the operations it compares. */
+interface MemberComparison {
+  structural: StructuralEqual;
+  pairs: OperationPairMemo;
+  /** How many members outside {@link OPERATION_MEMBERS} an operation has. */
+  unnamed: WeakMap<Operation, number>;
+  step: (count: number) => void;
+}
 
 /**
  * Most work units one comparison may spend folding parameters: one per
@@ -163,6 +242,11 @@ export interface SpecDiffStats {
    * of the same size; see {@link readPathItems}.
    */
   refUnits?: number;
+  /**
+   * Keys the operation comparison listed or walked: each object's keys once,
+   * and each key of every distinct pair of objects it compared.
+   */
+  compareSteps?: number;
 }
 
 /** Limits and counters a caller may pass to {@link diffSpecDocuments}. */
@@ -366,14 +450,14 @@ function refOf(key: string): SpecOperationRef {
 function memberChanges(
   before: ComparedOperation,
   after: ComparedOperation,
-  memo: OperationPairMemo,
+  memo: MemberComparison,
 ): string[] {
   const written = writtenMemberChanges(before.operation, after.operation, memo);
   const changes: string[] = [];
   for (const member of OPERATION_MEMBERS) {
     const differs =
       member === 'parameters'
-        ? !isDeepStrictEqual(before.parameters, after.parameters)
+        ? !memo.structural.equal(before.parameters, after.parameters)
         : written.has(member);
     if (differs) changes.push(member);
   }
@@ -389,9 +473,10 @@ function memberChanges(
 function writtenMemberChanges(
   before: Operation,
   after: Operation,
-  memo: OperationPairMemo,
+  memo: MemberComparison,
 ): ReadonlySet<string> {
-  let byAfter = memo.get(before);
+  const { structural, pairs, unnamed } = memo;
+  let byAfter = pairs.get(before);
   const known = byAfter?.get(after);
   if (known) return known;
   const changes = new Set<string>();
@@ -399,20 +484,34 @@ function writtenMemberChanges(
     Object.hasOwn(operation, key) ? operation[key] : undefined;
   for (const member of OPERATION_MEMBERS) {
     if (member === 'parameters') continue;
-    if (!isDeepStrictEqual(read(before, member), read(after, member))) changes.add(member);
+    if (!structural.equal(read(before, member), read(after, member))) changes.add(member);
   }
-  const named = new Set<string>(OPERATION_MEMBERS);
-  const extras = new Set([...Object.keys(before), ...Object.keys(after)]);
-  for (const key of extras) {
-    if (named.has(key)) continue;
-    if (!isDeepStrictEqual(read(before, key), read(after, key))) {
-      changes.add('other');
-      break;
+  const unnamedCount = (operation: Operation): number => {
+    let count = unnamed.get(operation);
+    if (count === undefined) {
+      count = structural.keys(operation).filter((key) => !NAMED_MEMBERS.has(key)).length;
+      unnamed.set(operation, count);
+    }
+    return count;
+  };
+  // Parsed documents hold no `undefined`, so equal counts and every unnamed
+  // member of one present and equal in the other mean the same members; the
+  // walk stops at the first one that is not, so it costs the smaller side.
+  if (unnamedCount(before) !== unnamedCount(after)) {
+    changes.add('other');
+  } else {
+    for (const key of structural.keys(before)) {
+      memo.step(1);
+      if (NAMED_MEMBERS.has(key)) continue;
+      if (!Object.hasOwn(after, key) || !structural.equal(before[key], after[key])) {
+        changes.add('other');
+        break;
+      }
     }
   }
   if (!byAfter) {
     byAfter = new WeakMap();
-    memo.set(before, byAfter);
+    pairs.set(before, byAfter);
   }
   byAfter.set(after, changes);
   return changes;
@@ -501,7 +600,17 @@ export function diffSpecDocuments(
   const added: SpecOperationRef[] = [];
   const removed: SpecOperationRef[] = [];
   const changed: SpecOperationChange[] = [];
-  const pairs: OperationPairMemo = new WeakMap();
+  let compareSteps = 0;
+  const step = (count: number): void => {
+    compareSteps += count;
+    if (stats) stats.compareSteps = compareSteps;
+  };
+  const members: MemberComparison = {
+    structural: createStructuralEqual(step),
+    pairs: new WeakMap(),
+    unnamed: new WeakMap(),
+    step,
+  };
 
   // Document order of the *target* for additions and changes, of the source
   // for removals: each list then reads in the order of the document it is
@@ -516,7 +625,7 @@ export function diffSpecDocuments(
     // Unfolded operations cannot be compared: a moved parameter would read as
     // a change.
     if (!complete) continue;
-    const changes = memberChanges(previous, operation, pairs);
+    const changes = memberChanges(previous, operation, members);
     if (changes.length > 0) changed.push({ ...refOf(key), changes });
   }
   for (const key of before.keys()) {

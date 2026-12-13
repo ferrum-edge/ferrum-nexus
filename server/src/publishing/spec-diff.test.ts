@@ -584,24 +584,77 @@ describe('specification change review: Path Item references (#806)', () => {
     ]);
   });
 
-  it('neither copies nor recompares a shared operation for every path that reaches it', () => {
+  describe('pays for a shared object once, not once per path that reaches it', () => {
     // Accepted by the upload checks: extension members cost no render units.
-    const extensions: Record<string, number> = {};
-    for (let index = 0; index < 20_000; index += 1) extensions[`x-k${index}`] = index;
-    const paths: Record<string, Record<string, unknown>> = {};
-    for (let index = 0; index < 2_000; index += 1) {
-      paths[`/p${index}`] = { $ref: '#/components/pathItems/S' };
-    }
-    const doc = document(paths, undefined, {
-      components: { pathItems: { S: { get: extensions } } },
+    const SIZE = 20_000;
+    const PATHS = 500;
+    const large = (): Record<string, number> => {
+      const extensions: Record<string, number> = {};
+      for (let index = 0; index < SIZE; index += 1) extensions[`x-k${index}`] = index;
+      return extensions;
+    };
+    const referencing = (item: Record<string, unknown>): Record<string, unknown> => {
+      const paths: Record<string, Record<string, unknown>> = {};
+      for (let index = 0; index < PATHS; index += 1) {
+        paths[`/p${index}`] = { $ref: '#/components/pathItems/S' };
+      }
+      return document(paths, undefined, { components: { pathItems: { S: item } } });
+    };
+    const inline = (item: () => Record<string, unknown>): Record<string, unknown> => {
+      const paths: Record<string, Record<string, unknown>> = {};
+      for (let index = 0; index < PATHS; index += 1) paths[`/p${index}`] = item();
+      return document(paths);
+    };
+    /** Compare both ways; a walk per path would cost PATHS × SIZE steps. */
+    const assertBounded = (
+      left: Record<string, unknown>,
+      right: Record<string, unknown>,
+      changed: boolean,
+    ): void => {
+      for (const [from, to] of [
+        [left, right],
+        [right, left],
+      ] as const) {
+        const stats: SpecDiffStats = { units: 0 };
+        const result = diffSpecDocuments(
+          { document: from, summary: null },
+          { document: to, summary: null },
+          { stats },
+        );
+        assert.equal(result.complete, true);
+        assert.equal(result.changed, changed);
+        const steps = stats.compareSteps ?? Number.NaN;
+        assert.ok(steps > 0 && steps < 4 * SIZE, `${steps} steps`);
+      }
+    };
+
+    it('a shared operation, against itself', () => {
+      const doc = referencing({ get: large() });
+      assertBounded(doc, structuredClone(doc), false);
     });
-    const started = performance.now();
-    const result = diff(doc, structuredClone(doc));
-    const elapsed = performance.now() - started;
-    assert.equal(result.complete, true);
-    assert.equal(result.changed, false);
-    // Copying and comparing the operation once per path took tens of seconds
-    // and gigabytes; once per document pair it is milliseconds.
-    assert.ok(elapsed < 5_000, `${elapsed} ms`);
+
+    it('a shared path-level parameter, against itself', () => {
+      const doc = referencing({
+        parameters: [{ name: 'id', in: 'query', 'x-big': large() }],
+        get: {},
+      });
+      assertBounded(doc, structuredClone(doc), false);
+    });
+
+    it('a shared operation, against many small inline ones', () => {
+      assertBounded(
+        referencing({ get: large() }),
+        inline(() => ({ get: { 'x-k0': 0 } })),
+        true,
+      );
+    });
+
+    it('a shared parameter, against many small inline ones', () => {
+      assertBounded(
+        referencing({ parameters: [{ name: 'id', in: 'query', 'x-big': large() }], get: {} }),
+        inline(() => ({ parameters: [{ name: 'id', in: 'query', 'x-big': { a: 1 } }], get: {} })),
+        true,
+      );
+    });
   });
 });
