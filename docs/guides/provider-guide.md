@@ -514,6 +514,10 @@ Notes:
   Redis-backed deduplication (the same Redis setting as synced quotas). With
   several data planes and no Redis, each remembers only the calls it served, so
   a retry that a load balancer sends to a different data plane runs again.
+  The gateway also binds each key to the caller's address as it sees it, so a
+  retry that arrives from a different address (for example, a client whose
+  outbound address changes between attempts) runs again too. Test retries along
+  the path your clients' traffic actually takes before calling them safe.
 - **Compression and idempotency keys work together.** The portal orders them so
   headers are final before the idempotency fingerprint is taken. If an operator
   has overridden the order in a conflicting way, the save says which priorities
