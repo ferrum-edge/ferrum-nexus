@@ -504,8 +504,9 @@ Notes:
 - **Confirm idempotency keys before clients rely on retries.** Until a data
   plane has applied the plugin, an identical retry runs your backend a second
   time, and the reply still looks like a normal `200`. On a control-plane
-  deployment, send one harmless request twice with the same new key to every
-  data plane (replica or pod) and check the second reply carries
+  deployment, send a harmless request twice with the same new key to every
+  data plane (replica or pod), for each method (and path, if you set a trigger)
+  the change newly covers, and check the second reply carries
   `X-Idempotent-Replayed: true` before telling clients they can retry safely.
   Only calls first sent after that check are covered: a write sent before the
   plugin applied left no record, so its retry runs again.
