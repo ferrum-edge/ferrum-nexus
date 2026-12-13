@@ -15,7 +15,7 @@ import {
   MAX_SPEC_RENDER_UNITS,
 } from '@ferrum-nexus/shared';
 
-import { assertRenderCost } from './oas.js';
+import { assertRenderCost, parseUploadedOpenApiSpec } from './oas.js';
 import { MAX_SPEC_DIFF_UNITS, diffSpecDocuments, type SpecDiffStats } from './spec-diff.js';
 
 /** A minimal OpenAPI document over a path/method/operation table. */
@@ -407,5 +407,162 @@ describe('specification change review', () => {
     assert.deepEqual(result.removed_operations, [{ method: 'GET', path: '/b' }]);
     assert.deepEqual(result.potentially_breaking, [{ method: 'GET', path: '/b' }]);
     assert.deepEqual(result.changed_operations, []);
+  });
+});
+
+describe('specification change review: Path Item references (#806)', () => {
+  const get = { responses: { '200': { description: 'OK' } } };
+  const ORDERS_REF = { $ref: '#/components/pathItems/Orders' };
+
+  /** A document parsed by the real upload parser, as the service holds it. */
+  function uploaded(orders: Record<string, unknown> | null): Record<string, unknown> {
+    const parsed = parseUploadedOpenApiSpec(
+      JSON.stringify({
+        openapi: '3.1.0',
+        info: { title: 'Shop', version: '1' },
+        paths: { '/status': { get }, ...(orders ? { '/orders': orders } : {}) },
+        components: { pathItems: { Orders: { get } } },
+      }),
+    );
+    return parsed.document;
+  }
+
+  it('lists the operations of a removed referenced Path Item, and their return on rollback', () => {
+    const referenced = uploaded(ORDERS_REF);
+    const removed = uploaded(null);
+
+    const forward = diff(referenced, removed);
+    assert.equal(forward.complete, true);
+    assert.equal(forward.changed, true);
+    assert.deepEqual(forward.removed_operations, [{ method: 'GET', path: '/orders' }]);
+    assert.deepEqual(forward.potentially_breaking, [{ method: 'GET', path: '/orders' }]);
+    assert.deepEqual(forward.removed_paths, ['/orders']);
+
+    const rollback = diff(removed, referenced);
+    assert.equal(rollback.complete, true);
+    assert.deepEqual(rollback.added_operations, [{ method: 'GET', path: '/orders' }]);
+    assert.deepEqual(rollback.added_paths, ['/orders']);
+    assert.deepEqual(rollback.removed_operations, []);
+  });
+
+  it('reads an inline Path Item and an equivalent reference as the same, both ways', () => {
+    const inline = uploaded({ get });
+    const referenced = uploaded(ORDERS_REF);
+    for (const [from, to] of [
+      [inline, referenced],
+      [referenced, inline],
+    ] as const) {
+      const result = diff(from, to);
+      assert.equal(result.complete, true);
+      assert.equal(result.changed, false);
+      assert.deepEqual(result.removed_operations, []);
+      assert.deepEqual(result.added_operations, []);
+      assert.deepEqual(result.removed_paths, []);
+      assert.deepEqual(result.added_paths, []);
+    }
+  });
+
+  it('follows a chain, members beside a reference winning, and folds shared parameters', () => {
+    const before = document(
+      { '/orders': { get: { parameters: [{ name: 'id', in: 'query' }] } } },
+      undefined,
+    );
+    const after = document(
+      {
+        '/orders': { $ref: '#/components/pathItems/Alias' },
+      },
+      undefined,
+      {
+        components: {
+          pathItems: {
+            Alias: {
+              $ref: '#/components/pathItems/Orders',
+              parameters: [{ name: 'id', in: 'query' }],
+            },
+            Orders: { get: {}, post: {}, parameters: [{ name: 'other', in: 'query' }] },
+          },
+        },
+      },
+    );
+    const result = diff(before, after);
+    assert.equal(result.complete, true);
+    // The alias's `parameters` win over the target's, so GET is unchanged.
+    assert.deepEqual(result.changed_operations, []);
+    assert.deepEqual(result.added_operations, [{ method: 'POST', path: '/orders' }]);
+    assert.deepEqual(result.removed_operations, []);
+  });
+
+  it('is incomplete, and lists nothing under the path, when a reference cannot be followed', () => {
+    const before = document({ '/orders': { get: {} }, '/status': { get: {} } });
+    // A stored revision that predates the reference check.
+    const after = document({
+      '/orders': { $ref: '#/components/pathItems/Missing' },
+      '/fresh': { get: {} },
+    });
+    const result = diffSpecDocuments(
+      { document: before, summary: null },
+      { document: after, summary: null },
+      { unchecked: true },
+    );
+    assert.equal(result.complete, false);
+    assert.equal(result.changed, true);
+    // `/orders` may still serve GET: it is not claimed removed.
+    assert.deepEqual(result.removed_operations, [{ method: 'GET', path: '/status' }]);
+    assert.deepEqual(result.removed_paths, ['/status']);
+    assert.deepEqual(result.added_operations, [{ method: 'GET', path: '/fresh' }]);
+
+    // The other way round, an unknown current path is not evidence of an addition.
+    const back = diffSpecDocuments(
+      { document: after, summary: null },
+      { document: before, summary: null },
+      { unchecked: true },
+    );
+    assert.equal(back.complete, false);
+    assert.deepEqual(back.added_operations, [{ method: 'GET', path: '/status' }]);
+    assert.deepEqual(back.removed_operations, [{ method: 'GET', path: '/fresh' }]);
+  });
+
+  it('never reports a referenced path "unchanged" when following it ran out of budget', () => {
+    const referenced = uploaded(ORDERS_REF);
+    const removed = uploaded(null);
+    const stats: SpecDiffStats = { units: 0 };
+    const result = diffSpecDocuments(
+      { document: referenced, summary: null },
+      { document: removed, summary: null },
+      { unitLimit: 0, stats },
+    );
+    assert.ok((stats.refUnits ?? 0) > 0);
+    assert.equal(result.complete, false);
+    assert.equal(result.changed, true);
+    assert.deepEqual(result.removed_operations, []);
+  });
+
+  it('follows a shared reference once per document, however many paths reach it', () => {
+    const run = (count: number): number => {
+      const paths: Record<string, Record<string, unknown>> = {};
+      for (let index = 0; index < count; index += 1) {
+        paths[`/p${index}`] = { $ref: '#/components/pathItems/Alias' };
+      }
+      const doc = document(paths, undefined, {
+        components: {
+          pathItems: { Alias: { $ref: '#/components/pathItems/Shared' }, Shared: { get: {} } },
+        },
+      });
+      const stats: SpecDiffStats = { units: 0 };
+      const result = diffSpecDocuments(
+        { document: doc, summary: null },
+        { document: structuredClone(doc), summary: null },
+        { stats },
+      );
+      assert.equal(result.complete, true);
+      assert.equal(result.changed, false);
+      return stats.refUnits ?? 0;
+    };
+    // Per document: each path's own reference, and `Alias` once, each with its
+    // 28-character pointer (plus one) at the keyed-text rate.
+    for (const count of [1, 200]) {
+      const followed = 2 * (count + 1);
+      assert.equal(run(count), followed + Math.ceil((followed * 29) / 256));
+    }
   });
 });

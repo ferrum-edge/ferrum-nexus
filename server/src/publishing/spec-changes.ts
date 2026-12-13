@@ -353,10 +353,13 @@ function childPath(path: string, name: string): string {
  * is not memoised, since a shorter prefix may reach the same node legally;
  * each such walk is paid for. Every pointer followed is charged to `charge`
  * with its length. `null` means the chain cannot be followed.
+ *
+ * The provider review (`spec-diff.ts`) reads Path Items through this too, so
+ * the two comparisons agree on which operations a document declares.
  */
-type PathItemReader = (path: string) => AgentPathItem | null;
+export type PathItemReader = (path: string) => AgentPathItem | null;
 
-function createPathItemReader(
+export function createPathItemReader(
   document: Record<string, unknown>,
   charge: (pointerCodeUnits: number) => void,
 ): PathItemReader {

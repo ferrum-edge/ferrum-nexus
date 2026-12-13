@@ -7,6 +7,16 @@ notes remain at their respective git tags.
 
 ## [Unreleased]
 
+### Fixed
+
+- The provider's revision review and rollback comparison now read a path that is
+  a Path Item `$ref` through its reference chain, as the gateway and the upload
+  checks do. Removing a referenced Path Item is listed as a removed operation
+  instead of "the same paths, methods and operations", and replacing an inline
+  Path Item with an equivalent reference is no longer listed as a removal. A
+  path whose reference cannot be followed makes the comparison incomplete
+  (#806).
+
 ## [1.1.0] - 2026-12-07
 
 `v1.1.0` is a minor release of Ferrum Nexus on the 1.x line, paired with
