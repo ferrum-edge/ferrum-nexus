@@ -107,6 +107,28 @@ const OPERATION_MEMBERS = [
 type Operation = Record<string, unknown>;
 
 /**
+ * One operation as compared: the Operation Object as written, never copied —
+ * a Path Item that many paths reference shares one object among all of them —
+ * and its effective `parameters` beside it.
+ */
+interface ComparedOperation {
+  operation: Operation;
+  /**
+   * The effective parameter list in comparison order; `undefined` when there is
+   * none, so `parameters: []` and no `parameters` compare equal; a
+   * `parameters` member that is not a list at all, as written.
+   */
+  parameters: unknown;
+}
+
+/**
+ * Which members other than `parameters` differ between two Operation Objects,
+ * memoised by the pair: an operation shared by many paths is compared once,
+ * however many paths reach it.
+ */
+type OperationPairMemo = WeakMap<Operation, WeakMap<Operation, ReadonlySet<string>>>;
+
+/**
  * Most work units one comparison may spend folding parameters: one per
  * operation, one per parameter entry keyed, one per entry merged into an
  * operation's effective list, and one per `SPEC_KEY_CODE_UNITS_PER_UNIT` code
@@ -251,8 +273,8 @@ function operationsOf(
   stats: OpenApiResolveStats | undefined,
   spend: (units: number) => void,
   keyText: KeyTextCharge,
-): Map<string, Operation> {
-  const operations = new Map<string, Operation>();
+): Map<string, ComparedOperation> {
+  const operations = new Map<string, ComparedOperation>();
   if (items.length === 0) return operations;
   const resolver = createOpenApiRefResolver(document, { stats });
   const keyer = createOpenApiParameterKeyer({
@@ -272,18 +294,18 @@ function operationsOf(
       if (operation === null) continue;
       spend(1);
       shared ??= keyed(agentPathItemMember(item, 'parameters'), true);
-      const { parameters: written, ...rest } = operation;
+      const written = Object.hasOwn(operation, 'parameters') ? operation.parameters : undefined;
       const own = keyed(written, false);
       spend(shared.length + own.length);
       const effective = canonicalParameters(mergeOpenApiParameters(shared, own));
       // A `parameters` member that is not a list at all is compared as written.
-      const normalized =
+      const parameters =
         effective.length > 0
-          ? { ...rest, parameters: effective }
+          ? effective
           : written === undefined || Array.isArray(written)
-            ? rest
-            : operation;
-      operations.set(`${key.toUpperCase()} ${path}`, normalized);
+            ? undefined
+            : written;
+      operations.set(`${key.toUpperCase()} ${path}`, { operation, parameters });
     }
   }
   return operations;
@@ -294,12 +316,16 @@ function operationsOf(
  * Items declare it: what a comparison that ran out of budget can still afford
  * to list.
  */
-function operationKeysOf(items: readonly [string, AgentPathItem][]): Map<string, Operation> {
-  const operations = new Map<string, Operation>();
+function operationKeysOf(
+  items: readonly [string, AgentPathItem][],
+): Map<string, ComparedOperation> {
+  const operations = new Map<string, ComparedOperation>();
   for (const [path, item] of items) {
     for (const key of OPERATION_KEYS) {
       const operation = operationOf(item, key);
-      if (operation !== null) operations.set(`${key.toUpperCase()} ${path}`, operation);
+      if (operation !== null) {
+        operations.set(`${key.toUpperCase()} ${path}`, { operation, parameters: undefined });
+      }
     }
   }
   return operations;
@@ -337,20 +363,58 @@ function refOf(key: string): SpecOperationRef {
 }
 
 /** Which named members of two operations differ. */
-function memberChanges(before: Operation, after: Operation): string[] {
+function memberChanges(
+  before: ComparedOperation,
+  after: ComparedOperation,
+  memo: OperationPairMemo,
+): string[] {
+  const written = writtenMemberChanges(before.operation, after.operation, memo);
   const changes: string[] = [];
   for (const member of OPERATION_MEMBERS) {
-    if (!isDeepStrictEqual(before[member], after[member])) changes.push(member);
+    const differs =
+      member === 'parameters'
+        ? !isDeepStrictEqual(before.parameters, after.parameters)
+        : written.has(member);
+    if (differs) changes.push(member);
   }
-  const known = new Set<string>(OPERATION_MEMBERS);
+  if (written.has('other')) changes.push('other');
+  return changes;
+}
+
+/**
+ * The members other than `parameters` that differ between two Operation
+ * Objects as written, with `other` standing for any unnamed one. See
+ * {@link OperationPairMemo}.
+ */
+function writtenMemberChanges(
+  before: Operation,
+  after: Operation,
+  memo: OperationPairMemo,
+): ReadonlySet<string> {
+  let byAfter = memo.get(before);
+  const known = byAfter?.get(after);
+  if (known) return known;
+  const changes = new Set<string>();
+  const read = (operation: Operation, key: string): unknown =>
+    Object.hasOwn(operation, key) ? operation[key] : undefined;
+  for (const member of OPERATION_MEMBERS) {
+    if (member === 'parameters') continue;
+    if (!isDeepStrictEqual(read(before, member), read(after, member))) changes.add(member);
+  }
+  const named = new Set<string>(OPERATION_MEMBERS);
   const extras = new Set([...Object.keys(before), ...Object.keys(after)]);
   for (const key of extras) {
-    if (known.has(key)) continue;
-    if (!isDeepStrictEqual(before[key], after[key])) {
-      changes.push('other');
+    if (named.has(key)) continue;
+    if (!isDeepStrictEqual(read(before, key), read(after, key))) {
+      changes.add('other');
       break;
     }
   }
+  if (!byAfter) {
+    byAfter = new WeakMap();
+    memo.set(before, byAfter);
+  }
+  byAfter.set(after, changes);
   return changes;
 }
 
@@ -417,8 +481,8 @@ export function diffSpecDocuments(
   // A path whose operations are unknown leaves the comparison unable to say
   // what it gained or lost.
   let complete = !unchecked && fromItems.unknown.size === 0 && toItems.unknown.size === 0;
-  let before: Map<string, Operation> | null = null;
-  let after: Map<string, Operation> | null = null;
+  let before: Map<string, ComparedOperation> | null = null;
+  let after: Map<string, ComparedOperation> | null = null;
   if (complete) {
     try {
       before = operationsOf(from.document, fromItems.items, resolveStats, spend, keyText);
@@ -437,6 +501,7 @@ export function diffSpecDocuments(
   const added: SpecOperationRef[] = [];
   const removed: SpecOperationRef[] = [];
   const changed: SpecOperationChange[] = [];
+  const pairs: OperationPairMemo = new WeakMap();
 
   // Document order of the *target* for additions and changes, of the source
   // for removals: each list then reads in the order of the document it is
@@ -451,7 +516,7 @@ export function diffSpecDocuments(
     // Unfolded operations cannot be compared: a moved parameter would read as
     // a change.
     if (!complete) continue;
-    const changes = memberChanges(previous, operation);
+    const changes = memberChanges(previous, operation, pairs);
     if (changes.length > 0) changed.push({ ...refOf(key), changes });
   }
   for (const key of before.keys()) {

@@ -565,4 +565,43 @@ describe('specification change review: Path Item references (#806)', () => {
       assert.equal(run(count), followed + Math.ceil((followed * 29) / 256));
     }
   });
+
+  it('reports a change to a shared operation under every path that reaches it', () => {
+    const shared = (summary: string): Record<string, unknown> =>
+      document(
+        {
+          '/a': { $ref: '#/components/pathItems/S' },
+          '/b': { $ref: '#/components/pathItems/S', parameters: [{ name: 'id', in: 'query' }] },
+        },
+        undefined,
+        { components: { pathItems: { S: { get: { summary } } } } },
+      );
+    const result = diff(shared('one'), shared('two'));
+    assert.equal(result.complete, true);
+    assert.deepEqual(result.changed_operations, [
+      { method: 'GET', path: '/a', changes: ['summary'] },
+      { method: 'GET', path: '/b', changes: ['summary'] },
+    ]);
+  });
+
+  it('neither copies nor recompares a shared operation for every path that reaches it', () => {
+    // Accepted by the upload checks: extension members cost no render units.
+    const extensions: Record<string, number> = {};
+    for (let index = 0; index < 20_000; index += 1) extensions[`x-k${index}`] = index;
+    const paths: Record<string, Record<string, unknown>> = {};
+    for (let index = 0; index < 2_000; index += 1) {
+      paths[`/p${index}`] = { $ref: '#/components/pathItems/S' };
+    }
+    const doc = document(paths, undefined, {
+      components: { pathItems: { S: { get: extensions } } },
+    });
+    const started = performance.now();
+    const result = diff(doc, structuredClone(doc));
+    const elapsed = performance.now() - started;
+    assert.equal(result.complete, true);
+    assert.equal(result.changed, false);
+    // Copying and comparing the operation once per path took tens of seconds
+    // and gigabytes; once per document pair it is milliseconds.
+    assert.ok(elapsed < 5_000, `${elapsed} ms`);
+  });
 });
