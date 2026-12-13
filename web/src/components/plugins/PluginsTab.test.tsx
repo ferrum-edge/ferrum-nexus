@@ -25,6 +25,9 @@ const EMPTY_SEGMENT = /empty segment/;
 const DOT_SEGMENT = /\. or \.\. segment/;
 const SEGMENT = /segment/;
 const AUTHENTICATION_ACCESS_GATE = /Authentication, the access gate/;
+const NEXT_SYNC = /next configuration sync/;
+const STORED_NOT_EVERYWHERE = /^Stored on the gateway/;
+const REPLAYED = /X-Idempotent-Replayed: true/;
 
 const API: Api = {
   id: 'api-1',
@@ -185,6 +188,33 @@ describe('<PluginsTab>', () => {
       fireEvent.change(prefix, { target: { value } });
       expect(screen.queryByText(SEGMENT)).toBeNull();
     }
+  });
+
+  // #807: on a control-plane/data-plane gateway a save reaches each data plane
+  // only at its next configuration sync, so the tab must not read as "live".
+  it('says a saved plugin reaches data planes at their next configuration sync', async () => {
+    renderTab();
+    await screen.findByText('Paused');
+    expect(screen.getByText(AUTHENTICATION_ACCESS_GATE)).toHaveTextContent(NEXT_SYNC);
+  });
+
+  it('says so again when a save succeeds', async () => {
+    vi.spyOn(apisApi, 'setPlugin').mockResolvedValue({ plugin: SAVED });
+    renderTab();
+    const card = await savedCard();
+    fireEvent.click(card.getByRole('button', { name: 'Save' }));
+    expect(await screen.findByText('IP allow / deny list saved')).toBeInTheDocument();
+    expect(screen.getByText(STORED_NOT_EVERYWHERE)).toHaveTextContent(NEXT_SYNC);
+  });
+
+  it('tells the provider to confirm idempotency keys on every data plane', async () => {
+    renderTab();
+    await screen.findByText('Paused');
+    const card = screen.getByText('Idempotency keys').closest('.fx-card');
+    expect(card).not.toBeNull();
+    fireEvent.click(within(card as HTMLElement).getByRole('button', { name: 'Configure' }));
+    const check = within(card as HTMLElement).getByText(REPLAYED);
+    expect(check).toHaveTextContent(/every data plane/);
   });
 
   it('points at the Settings tab for the first-class gateway controls', async () => {

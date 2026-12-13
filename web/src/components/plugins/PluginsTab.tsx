@@ -44,6 +44,23 @@ import {
 const WHITESPACE_PERCENT_OR_BACKSLASH = /[\s%\\]/;
 
 /** Methods the trigger editor offers. Matches Edge's `PluginTriggerMatch`. */
+/**
+ * A save is acknowledged once the gateway's admin API stores it. A gateway with
+ * separate control and data planes applies it on each data plane only at that
+ * data plane's next configuration sync (Edge polls every 30 seconds by
+ * default), so "saved" and "On" describe the configuration, not every data
+ * plane serving it yet (#807).
+ */
+const ROLLOUT_NOTE =
+  'A saved change reaches a single-process gateway at once; a gateway with separate control ' +
+  'and data planes applies it on each data plane at its next configuration sync (every 30 ' +
+  'seconds by default), and until then calls are handled as before.';
+
+/** The save toast's description: the change is stored, not yet everywhere. */
+const SAVED_ROLLOUT =
+  'Stored on the gateway. Data planes of a control-plane deployment apply it at their next ' +
+  'configuration sync.';
+
 const TRIGGER_METHODS: HttpMethod[] = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'];
 
 /**
@@ -182,7 +199,7 @@ function PluginCard({ api, descriptor, saved }: PluginCardProps): ReactElement {
         },
       },
       {
-        onSuccess: () => toast.success(`${descriptor.label} saved`),
+        onSuccess: () => toast.success(`${descriptor.label} saved`, SAVED_ROLLOUT),
         onError: (error) => toast.error(`${descriptor.label} was not saved`, error.message),
       },
     );
@@ -237,6 +254,16 @@ function PluginCard({ api, descriptor, saved }: PluginCardProps): ReactElement {
       </div>
       {open ? (
         <CardBody className="flex flex-col gap-4 border-t border-border">
+          {descriptor.rollout_check ? (
+            <p className="flex items-start gap-2 rounded-md border border-warning/40 bg-warning-soft/40 px-3 py-2.5 text-xs leading-relaxed text-fg-muted">
+              <Icon name="alert" className="mt-px h-3.5 w-3.5 shrink-0 text-warning" />
+              <span>
+                <span className="font-medium text-fg">Before callers rely on it: </span>
+                {descriptor.rollout_check}
+              </span>
+            </p>
+          ) : null}
+
           {descriptor.consumer_recipe ? (
             <p className="flex items-start gap-2 rounded-md border border-border bg-inset px-3 py-2.5 text-xs leading-relaxed text-fg-muted">
               <Icon name="info" className="mt-px h-3.5 w-3.5 shrink-0 text-info" />
@@ -403,7 +430,7 @@ export function PluginsTab({ api }: { api: Api }): ReactElement {
           Gateway behaviour you can add to this API without leaving the portal. Authentication, the
           access gate, quotas, CORS and OpenAPI enforcement are on the{' '}
           <span className="font-medium text-fg">Settings</span> tab — they are part of what the API
-          is, so they have their own controls there.
+          is, so they have their own controls there. {ROLLOUT_NOTE}
         </span>
       </p>
 

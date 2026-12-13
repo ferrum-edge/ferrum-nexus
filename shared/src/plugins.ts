@@ -192,6 +192,15 @@ export interface ProviderPluginDescriptor {
   /** What consumers of the API will see or have to do once this is on. */
   consumer_recipe?: string;
   /**
+   * What the provider should confirm on the serving gateway before callers
+   * rely on this plugin. A save is acknowledged once the gateway's admin API
+   * stores it, but a gateway with separate control and data planes applies it
+   * on each data plane only at that data plane's next configuration sync, so
+   * for a plugin whose absence is unsafe (a retried write running twice) this
+   * says how to check it is in force.
+   */
+  rollout_check?: string;
+  /**
    * Whether Edge accepts a per-instance execution `trigger` on this plugin.
    *
    * Edge refuses one on a plugin that publishes contextless
@@ -838,6 +847,12 @@ export const PROVIDER_PLUGINS: readonly ProviderPluginDescriptor[] = [
       'Send a unique key per logical operation and keep that key when retrying the same request. ' +
       'A pending operation, an uncertain outcome, or a different request using the same key ' +
       'returns 409 Conflict while its record remains active. Do not switch keys to bypass it.',
+    rollout_check:
+      'Saving does not make this active everywhere at once. A gateway with separate control and ' +
+      'data planes applies it on each data plane at its next configuration sync, and until then ' +
+      'an identical retry runs again. Before telling clients to rely on retries, send one ' +
+      'harmless request twice with the same new key to every data plane and check that the ' +
+      'second reply carries X-Idempotent-Replayed: true.',
     supports_trigger: true,
     fields: [
       {

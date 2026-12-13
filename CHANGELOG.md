@@ -7,6 +7,15 @@ notes remain at their respective git tags.
 
 ## [Unreleased]
 
+### Fixed
+
+- The Plugins tab and the provider guide no longer say a saved plugin is "live
+  immediately". On a gateway with separate control and data planes each data
+  plane applies the change at its next configuration sync, so the tab, the save
+  confirmation and the guide now say so, and the **Idempotency keys** card and
+  guide explain how to confirm on every data plane that a retry is replayed
+  before clients rely on it (#807).
+
 ## [1.1.0] - 2026-12-07
 
 `v1.1.0` is a minor release of Ferrum Nexus on the 1.x line, paired with

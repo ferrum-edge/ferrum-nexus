@@ -460,8 +460,17 @@ is. The **Plugins** tab adds optional gateway behaviour you can switch on or off
 at any time without republishing.
 
 Each card is off until you choose **Turn on**. Saving writes the plugin to the
-gateway and attaches it to your proxy in one step, so it is live immediately.
-If the gateway refuses, nothing is saved.
+gateway and attaches it to your proxy in one step. If the gateway refuses,
+nothing is saved.
+
+**Saved is not the same as serving everywhere.** A gateway that runs as one
+process applies a saved plugin at once. A gateway with a separate control plane
+and data planes applies it on each data plane at that data plane's next
+configuration sync (Edge polls for changes every 30 seconds by default), so for
+that window calls are still handled as before, while the card already shows
+**On**. A fixed wait is not proof: a data plane that missed a sync is later
+still. Where the plugin's absence is unsafe, check it on every data plane before
+callers rely on it, as below for idempotency keys.
 
 | Plugin                   | What it does                                                                                        | What callers see                                                                   |
 | ------------------------ | --------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
@@ -492,6 +501,12 @@ Notes:
 - **Security headers → Strict-Transport-Security** sends
   `max-age=31536000; includeSubDomains`, pinning browsers to HTTPS for a year on
   your whole domain and every subdomain. Turn it on only when that is true.
+- **Confirm idempotency keys before clients rely on retries.** Until a data
+  plane has applied the plugin, an identical retry runs your backend a second
+  time, and the reply still looks like a normal `200`. On a control-plane
+  deployment, send one harmless request twice with the same new key to every
+  data plane (replica or pod) and check the second reply carries
+  `X-Idempotent-Replayed: true` before telling clients they can retry safely.
 - **Compression and idempotency keys work together.** The portal orders them so
   headers are final before the idempotency fingerprint is taken. If an operator
   has overridden the order in a conflicting way, the save says which priorities
