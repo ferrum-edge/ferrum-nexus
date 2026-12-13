@@ -657,4 +657,64 @@ describe('specification change review: Path Item references (#806)', () => {
       );
     });
   });
+
+  it('lists a method declared without an Operation Object, as the upload parser counts it', () => {
+    const make = (orders: Record<string, unknown> | null): Record<string, unknown> =>
+      parseUploadedOpenApiSpec(
+        JSON.stringify({
+          openapi: '3.1.0',
+          info: { title: 'Shop', version: '1' },
+          paths: { '/status': { get }, ...(orders ? { '/orders': orders } : {}) },
+          components: { pathItems: { Orders: { get: null } } },
+        }),
+      ).document;
+    const referenced = make(ORDERS_REF);
+    const result = diff(referenced, make(null));
+    assert.equal(result.complete, true);
+    assert.deepEqual(result.removed_operations, [{ method: 'GET', path: '/orders' }]);
+    assert.deepEqual(result.removed_paths, ['/orders']);
+    assert.equal(diff(referenced, structuredClone(referenced)).changed, false);
+    // Gaining an Operation Object is a change, not an addition.
+    const inline = make({ get });
+    assert.deepEqual(diff(referenced, inline).changed_operations, [
+      { method: 'GET', path: '/orders', changes: ['other'] },
+    ]);
+  });
+
+  it('stops naming changed operations, and says so, past the comparison ceiling', () => {
+    // Paths regrouped among shared Path Items compare distinct pairs of them.
+    const regrouped = (groups: number): Record<string, unknown> => {
+      const paths: Record<string, Record<string, unknown>> = {};
+      const pathItems: Record<string, unknown> = {};
+      for (let group = 0; group < groups; group += 1) {
+        const extensions: Record<string, number> = {};
+        for (let index = 0; index < 100; index += 1) extensions[`x-k${index}`] = index;
+        pathItems[`G${group}`] = { get: { summary: `g${group % 2}`, 'x-big': extensions } };
+      }
+      for (let index = 0; index < 40; index += 1) {
+        paths[`/p${index}`] = { $ref: `#/components/pathItems/G${index % groups}` };
+      }
+      return document(paths, undefined, { components: { pathItems } });
+    };
+    const before = regrouped(4);
+    const after = regrouped(5);
+    const unbounded = diffSpecDocuments(
+      { document: before, summary: null },
+      { document: after, summary: null },
+    );
+    assert.equal(unbounded.complete, true);
+    assert.ok(unbounded.changed_operations.length > 0);
+
+    const stats: SpecDiffStats = { units: 0 };
+    const capped = diffSpecDocuments(
+      { document: before, summary: null },
+      { document: after, summary: null },
+      { compareStepLimit: 50, stats },
+    );
+    assert.ok((stats.compareSteps ?? 0) > 50);
+    assert.equal(capped.complete, false);
+    assert.equal(capped.changed, true);
+    assert.deepEqual(capped.changed_operations, []);
+    assert.deepEqual(capped.removed_operations, []);
+  });
 });

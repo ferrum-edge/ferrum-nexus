@@ -64,6 +64,7 @@
 import { isDeepStrictEqual } from 'node:util';
 
 import {
+  MAX_SPEC_EXPANDED_BYTES,
   MAX_SPEC_RENDER_UNITS,
   OPENAPI_OPERATION_METHODS,
   agentPathItemMember,
@@ -115,7 +116,12 @@ const NAMED_MEMBERS: ReadonlySet<string> = new Set<string>(OPERATION_MEMBERS);
  * and its effective `parameters` beside it.
  */
 interface ComparedOperation {
-  operation: Operation;
+  /**
+   * Usually an Operation Object. A method key whose value is not an object
+   * (`get: null`) still declares the method — the upload parser counts it and
+   * Edge's importer routes it — so it is kept, as written.
+   */
+  operation: unknown;
   /**
    * The effective parameter list in comparison order; `undefined` when there is
    * none, so `parameters: []` and no `parameters` compare equal; a
@@ -233,6 +239,18 @@ interface MemberComparison {
  */
 export const MAX_SPEC_DIFF_UNITS = 5 * MAX_SPEC_RENDER_UNITS;
 
+/**
+ * Most keys the operation comparison may list or walk (see
+ * {@link SpecDiffStats.compareSteps}). Each object's keys are listed once and
+ * each distinct pair of objects is walked once, so a pair of documents that
+ * share nothing between paths costs about three steps per key, a few million
+ * at most. Regrouping paths among shared Path Items between revisions makes
+ * distinct pairs of large shared objects, which no per-pair memo bounds; past
+ * this ceiling the comparison stops naming changed operations and reports
+ * itself incomplete, as one that ran out of {@link MAX_SPEC_DIFF_UNITS} does.
+ */
+export const MAX_SPEC_DIFF_COMPARE_STEPS = MAX_SPEC_EXPANDED_BYTES;
+
 /** Work counters a test may pass in, to assert how much a comparison cost. */
 export interface SpecDiffStats {
   /** Units spent against {@link MAX_SPEC_DIFF_UNITS}. */
@@ -255,6 +273,8 @@ export interface SpecDiffOptions {
   resolveStats?: OpenApiResolveStats;
   /** Defaults to {@link MAX_SPEC_DIFF_UNITS}; a test lowers it to reach it. */
   unitLimit?: number;
+  /** Defaults to {@link MAX_SPEC_DIFF_COMPARE_STEPS}; a test lowers it to reach it. */
+  compareStepLimit?: number;
   stats?: SpecDiffStats;
   /**
    * A document no longer passes the upload checks (a revision stored before a
@@ -327,10 +347,13 @@ function readPathItems(
   return { items, unknown };
 }
 
-/** A member of a resolved Path Item that is an operation, or `null`. */
-function operationOf(item: AgentPathItem, key: string): Operation | null {
-  const operation = agentPathItemMember(item, key);
-  return isRecord(operation) ? operation : null;
+/**
+ * The method `key` of a resolved Path Item, or `undefined` when it declares
+ * none. Like the upload parser (`countOperations`, `readPaths`), a method key
+ * that is present declares the method whatever its value.
+ */
+function operationOf(item: AgentPathItem, key: string): unknown {
+  return agentPathItemMember(item, key);
 }
 
 /**
@@ -375,8 +398,12 @@ function operationsOf(
     let shared: KeyedOpenApiParameter[] | null = null;
     for (const key of OPERATION_KEYS) {
       const operation = operationOf(item, key);
-      if (operation === null) continue;
+      if (operation === undefined) continue;
       spend(1);
+      if (!isRecord(operation)) {
+        operations.set(`${key.toUpperCase()} ${path}`, { operation, parameters: undefined });
+        continue;
+      }
       shared ??= keyed(agentPathItemMember(item, 'parameters'), true);
       const written = Object.hasOwn(operation, 'parameters') ? operation.parameters : undefined;
       const own = keyed(written, false);
@@ -407,7 +434,7 @@ function operationKeysOf(
   for (const [path, item] of items) {
     for (const key of OPERATION_KEYS) {
       const operation = operationOf(item, key);
-      if (operation !== null) {
+      if (operation !== undefined) {
         operations.set(`${key.toUpperCase()} ${path}`, { operation, parameters: undefined });
       }
     }
@@ -431,7 +458,7 @@ function canonicalParameters(parameters: readonly KeyedOpenApiParameter[]): unkn
 /** Path templates that carry at least one operation, in document order. */
 function pathsOf(items: readonly [string, AgentPathItem][]): string[] {
   return items
-    .filter(([, item]) => OPERATION_KEYS.some((key) => operationOf(item, key) !== null))
+    .filter(([, item]) => OPERATION_KEYS.some((key) => operationOf(item, key) !== undefined))
     .map(([path]) => path);
 }
 
@@ -452,6 +479,10 @@ function memberChanges(
   after: ComparedOperation,
   memo: MemberComparison,
 ): string[] {
+  if (!isRecord(before.operation) || !isRecord(after.operation)) {
+    // A method declared without an Operation Object has no members to name.
+    return memo.structural.equal(before.operation, after.operation) ? [] : ['other'];
+  }
   const written = writtenMemberChanges(before.operation, after.operation, memo);
   const changes: string[] = [];
   for (const member of OPERATION_MEMBERS) {
@@ -543,7 +574,13 @@ function infoChanges(
 export function diffSpecDocuments(
   from: { document: Record<string, unknown>; summary: ApiSpecSummary | null },
   to: { document: Record<string, unknown>; summary: ApiSpecSummary | null },
-  { resolveStats, unitLimit = MAX_SPEC_DIFF_UNITS, stats, unchecked = false }: SpecDiffOptions = {},
+  {
+    resolveStats,
+    unitLimit = MAX_SPEC_DIFF_UNITS,
+    compareStepLimit = MAX_SPEC_DIFF_COMPARE_STEPS,
+    stats,
+    unchecked = false,
+  }: SpecDiffOptions = {},
 ): SpecDiff {
   let units = 0;
   const spend = (amount: number): void => {
@@ -604,6 +641,7 @@ export function diffSpecDocuments(
   const step = (count: number): void => {
     compareSteps += count;
     if (stats) stats.compareSteps = compareSteps;
+    if (compareSteps > compareStepLimit) throw new BudgetExhausted();
   };
   const members: MemberComparison = {
     structural: createStructuralEqual(step),
@@ -625,8 +663,15 @@ export function diffSpecDocuments(
     // Unfolded operations cannot be compared: a moved parameter would read as
     // a change.
     if (!complete) continue;
-    const changes = memberChanges(previous, operation, members);
-    if (changes.length > 0) changed.push({ ...refOf(key), changes });
+    try {
+      const changes = memberChanges(previous, operation, members);
+      if (changes.length > 0) changed.push({ ...refOf(key), changes });
+    } catch (error) {
+      if (!(error instanceof BudgetExhausted)) throw error;
+      // As with any incomplete comparison, no changed operation is listed.
+      complete = false;
+      changed.length = 0;
+    }
   }
   for (const key of before.keys()) {
     if (!after.has(key) && !toItems.unknown.has(pathOf(key))) removed.push(refOf(key));
