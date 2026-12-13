@@ -852,7 +852,9 @@ export const PROVIDER_PLUGINS: readonly ProviderPluginDescriptor[] = [
       'data planes applies it on each data plane at its next configuration sync, and until then ' +
       'an identical retry runs again. Before telling clients to rely on retries, send one ' +
       'harmless request twice with the same new key to every data plane and check that the ' +
-      'second reply carries X-Idempotent-Replayed: true.',
+      'second reply carries X-Idempotent-Replayed: true. Only calls first sent after that check ' +
+      'are covered. Unless your operator runs Redis-backed deduplication, each data plane ' +
+      'remembers only the calls it served, so a retry that reaches another one runs again.',
     supports_trigger: true,
     fields: [
       {

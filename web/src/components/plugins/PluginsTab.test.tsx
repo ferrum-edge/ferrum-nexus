@@ -215,6 +215,9 @@ describe('<PluginsTab>', () => {
     fireEvent.click(within(card as HTMLElement).getByRole('button', { name: 'Configure' }));
     const check = within(card as HTMLElement).getByText(REPLAYED);
     expect(check).toHaveTextContent(/every data plane/);
+    // Neither earlier writes nor retries routed to another data plane are covered.
+    expect(check).toHaveTextContent(/Only calls first sent after that check/);
+    expect(check).toHaveTextContent(/remembers only the calls it served/);
   });
 
   it('points at the Settings tab for the first-class gateway controls', async () => {

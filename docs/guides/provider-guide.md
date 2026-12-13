@@ -507,6 +507,12 @@ Notes:
   deployment, send one harmless request twice with the same new key to every
   data plane (replica or pod) and check the second reply carries
   `X-Idempotent-Replayed: true` before telling clients they can retry safely.
+  Only calls first sent after that check are covered: a write sent before the
+  plugin applied left no record, so its retry runs again.
+- **Idempotency records are per gateway process** unless the operator runs
+  Redis-backed deduplication (the same Redis setting as synced quotas). With
+  several data planes and no Redis, each remembers only the calls it served, so
+  a retry that a load balancer sends to a different data plane runs again.
 - **Compression and idempotency keys work together.** The portal orders them so
   headers are final before the idempotency fingerprint is taken. If an operator
   has overridden the order in a conflicting way, the save says which priorities
