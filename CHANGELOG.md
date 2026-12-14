@@ -7,6 +7,15 @@ notes remain at their respective git tags.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Client guide: the first password reset revokes API credentials.** The guide said credentials
+  "normally keep working" after a reset and described revocation only for unverified or
+  re-addressed accounts. The first reset of any account revokes them, including one that verified
+  its address at registration, because a registration verification link is not a trusted proof.
+  The behaviour is unchanged; the guide now says so, and a test pins it
+  ([#810](https://github.com/ferrum-edge/ferrum-nexus/issues/810)).
+
 ## [1.1.0] - 2026-12-07
 
 `v1.1.0` is a minor release of Ferrum Nexus on the 1.x line, paired with

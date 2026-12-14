@@ -255,6 +255,57 @@ describe('password reset', () => {
     assert.equal(appConsumer?.credentials.keyauth?.length ?? 0, 0);
   });
 
+  it('revokes on the first reset of a registration-verified account, not on later ones', async () => {
+    // The client guide promises exactly this (docs/guides/client-guide.md, "If you
+    // forget your password"): a redeemed registration verification link is not a
+    // trusted proof, so the first reset revokes even a verified account's keys.
+    const account = await harness.registerUser({ email: 'verified-client@example.test' });
+    const verification = newId();
+    await harness.store.verificationTokens.create({
+      user_id: account.user.id,
+      token_hash: harness.app.nexus.crypto.hashToken(verification),
+      purpose: 'email_verification',
+      expires_at: isoInSeconds(3600),
+    });
+    const verified = await harness.app.inject({
+      method: 'POST',
+      url: '/api/auth/verify-email',
+      payload: { token: verification },
+    });
+    assert.equal(verified.statusCode, 200, verified.body);
+    assert.equal(
+      (await harness.store.emailProofs.findByUser(account.user.id))?.method,
+      'verification_link',
+    );
+
+    const issue = async (session: TestSession): Promise<string> => {
+      const response = await harness.authed(session, {
+        method: 'POST',
+        url: '/api/credentials',
+        payload: { credential_type: 'keyauth' },
+      });
+      assert.equal(response.statusCode, 201, response.body);
+      return response.json<IssueCredentialResponse>().credential.id;
+    };
+
+    const first = await issue(account);
+    await trustedReset(account.user.id);
+    assert.equal(
+      (await harness.store.credentials.findById(first))?.status,
+      'revoked',
+      'the first reset of a registration-verified account revokes its credentials',
+    );
+
+    const again = await harness.loginUser('verified-client@example.test', NEW_PASSWORD);
+    const second = await issue(again);
+    await trustedReset(account.user.id);
+    assert.equal(
+      (await harness.store.credentials.findById(second))?.status,
+      'active',
+      'a later reset of the same address leaves credentials working',
+    );
+  });
+
   it('retries the recovery revocation when Edge fails, then revokes once it recovers', async () => {
     const account = await harness.registerUser({ email: 'delayed-recovery@example.test' });
     const credential = await harness.authed(account, {
