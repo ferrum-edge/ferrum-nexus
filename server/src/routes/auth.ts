@@ -38,7 +38,7 @@ import {
   setSessionCookies,
   setSsoTransactionCookie,
 } from '../middleware/session-cookies.js';
-import { parseOrThrow } from '../middleware/error-handler.js';
+import { parseOrNull, parseOrThrow } from '../middleware/error-handler.js';
 import type { SsoService } from '../sso/service.js';
 
 /** Services this route plugin needs. */
@@ -47,6 +47,13 @@ export interface AuthRoutesOptions {
   auth: AuthService;
   sso: SsoService;
 }
+
+/**
+ * The fields these routes only hash, never store as text, so U+0000 in them
+ * is accepted (`parseOrThrow`'s `hashed`).
+ */
+const PASSWORD: ReadonlySet<string> = new Set(['password']);
+const NEW_PASSWORD: ReadonlySet<string> = new Set(['new_password']);
 
 const registerBody = z.object({
   email: z.string().trim().email().max(320),
@@ -109,7 +116,7 @@ export const authRoutes: FastifyPluginAsync<AuthRoutesOptions> = async (app, opt
   const { config, auth, sso } = options;
 
   app.post('/register', async (request, reply): Promise<RegisterResponse> => {
-    const input = parseOrThrow(registerBody, request.body);
+    const input = parseOrThrow(registerBody, request.body, undefined, PASSWORD);
     const result = await auth.register(
       {
         email: input.email,
@@ -129,7 +136,7 @@ export const authRoutes: FastifyPluginAsync<AuthRoutesOptions> = async (app, opt
   });
 
   app.post('/login', async (request, reply): Promise<LoginResponse> => {
-    const input = parseOrThrow(loginBody, request.body);
+    const input = parseOrThrow(loginBody, request.body, undefined, PASSWORD);
     const result = await auth.login(input, requestContext(request));
     setSessionCookies(reply, config, result.issued);
     return {
@@ -171,7 +178,7 @@ export const authRoutes: FastifyPluginAsync<AuthRoutesOptions> = async (app, opt
   });
 
   app.post('/reset-password', async (request, reply): Promise<ResetPasswordResponse> => {
-    const input = parseOrThrow(resetPasswordBody, request.body);
+    const input = parseOrThrow(resetPasswordBody, request.body, undefined, NEW_PASSWORD);
     await auth.resetPassword(input.token, input.new_password, requestContext(request));
     // Every session of the account was just destroyed server-side. If this
     // browser was holding one of them, its cookies are now dead weight that
@@ -187,12 +194,9 @@ export const authRoutes: FastifyPluginAsync<AuthRoutesOptions> = async (app, opt
   // that started it is the sealed `state` in the `nexus_sso` cookie.
 
   app.get('/sso/:provider/start', async (request, reply) => {
-    const params = ssoProviderParams.safeParse(request.params);
-    const query = ssoStartQuery.safeParse(request.query);
-    const result = await sso.start(
-      params.success ? params.data.provider : '',
-      query.success ? query.data.return_to : undefined,
-    );
+    const params = parseOrNull(ssoProviderParams, request.params);
+    const query = parseOrNull(ssoStartQuery, request.query);
+    const result = await sso.start(params ? params.provider : '', query?.return_to);
     if (result.transaction !== null) {
       setSsoTransactionCookie(reply, config, result.transaction);
     }
@@ -204,17 +208,17 @@ export const authRoutes: FastifyPluginAsync<AuthRoutesOptions> = async (app, opt
     // finds nothing to match.
     const transaction = request.cookies[SSO_TRANSACTION_COOKIE];
     clearSsoTransactionCookie(reply, config);
-    const params = ssoProviderParams.safeParse(request.params);
-    const query = ssoCallbackQuery.safeParse(request.query);
+    const params = parseOrNull(ssoProviderParams, request.params);
+    const query = parseOrNull(ssoCallbackQuery, request.query);
     const current =
       request.session && request.currentUser
         ? { userId: request.currentUser.id, sessionId: request.session.id }
         : null;
     const result = await sso.callback(
-      params.success ? params.data.provider : '',
+      params ? params.provider : '',
       // A malformed query is a callback nobody can finish, and reads as one
       // with no state at all.
-      query.success ? query.data : {},
+      query ?? {},
       transaction,
       current,
       requestContext(request),

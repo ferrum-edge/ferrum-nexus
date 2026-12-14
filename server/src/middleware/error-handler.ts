@@ -12,6 +12,7 @@ import { ZodError, type ZodType } from 'zod';
 import type { ApiErrorBody, ErrorCode } from '@ferrum-nexus/shared';
 
 import { NexusError, isNexusError } from '../lib/errors.js';
+import { findNulPath } from '../lib/nul-character.js';
 import { sanitizeUrlForLog } from '../lib/sanitize-url-for-log.js';
 import { isApiRequest } from './api-route.js';
 
@@ -34,15 +35,66 @@ export function fromZodError(error: ZodError, message = 'Request validation fail
   return new NexusError('VALIDATION_FAILED', message, details);
 }
 
+/** `VALIDATION_FAILED` for a value {@link findNulPath} found U+0000 in. */
+export function nulCharacterError(path: string, message?: string): NexusError {
+  return new NexusError('VALIDATION_FAILED', message ?? 'Request validation failed', [
+    { path, code: 'invalid_string', message: 'Must not contain the NUL character (U+0000)' },
+  ]);
+}
+
+const NO_FIELDS: ReadonlySet<string> = new Set();
+
 /**
  * Validate `data` against `schema`, throwing `VALIDATION_FAILED` with
  * field-level details instead of a raw `ZodError`. Every route body, query and
- * params object goes through this.
+ * params object goes through this, so it is also where U+0000 is refused in
+ * any string or key ({@link findNulPath}): in the request as sent, before the
+ * schema strips a key it does not know (so a misspelt filter carrying U+0000
+ * is refused rather than silently dropped), and in the parsed result.
+ *
+ * `hashed` names top-level fields whose string value the route only hashes
+ * (or compares with a hash) and never stores as text, such as a sign-in
+ * password: U+0000 there is no store's problem, and refusing it would lock
+ * out an account whose password an earlier release accepted with one.
  */
-export function parseOrThrow<T>(schema: ZodType<T>, data: unknown, message?: string): T {
+export function parseOrThrow<T>(
+  schema: ZodType<T>,
+  data: unknown,
+  message?: string,
+  hashed: ReadonlySet<string> = NO_FIELDS,
+): T {
+  const sent = findNulPath(data, hashed);
+  if (sent !== null) throw nulCharacterError(sent, message);
   const result = schema.safeParse(data);
   if (!result.success) throw fromZodError(result.error, message);
+  const nul = findNulPath(result.data, hashed);
+  if (nul !== null) throw nulCharacterError(nul, message);
   return result.data;
+}
+
+/**
+ * {@link parseOrThrow} for a route that answers a malformed request itself
+ * (a redirect rather than an error body): the parsed value, or `null` when it
+ * fails the schema or carries U+0000.
+ */
+export function parseOrNull<T>(schema: ZodType<T>, data: unknown): T | null {
+  if (findNulPath(data) !== null) return null;
+  const result = schema.safeParse(data);
+  return result.success && findNulPath(result.data) === null ? result.data : null;
+}
+
+/**
+ * Whether a database refused a value for a character it cannot store:
+ * PostgreSQL's SQLSTATE `22021` (`character_not_in_repertoire`, which U+0000
+ * in `TEXT` raises), on the error or a cause it wraps.
+ */
+function isUnstorableCharacter(error: unknown): boolean {
+  let current: unknown = error;
+  for (let depth = 0; depth < 4 && typeof current === 'object' && current !== null; depth += 1) {
+    if ((current as { code?: unknown }).code === '22021') return true;
+    current = (current as { cause?: unknown }).cause;
+  }
+  return false;
 }
 
 /** Map a Fastify/HTTP status onto the closest shared error code. */
@@ -110,6 +162,14 @@ export function handleFrameworkError(
 export function toNexusError(error: unknown): NexusError {
   if (isNexusError(error)) return error;
   if (error instanceof ZodError) return fromZodError(error);
+  // A backstop: a request value that reached PostgreSQL without passing
+  // `parseOrThrow` is the client's error, not the server's.
+  if (isUnstorableCharacter(error)) {
+    return new NexusError(
+      'VALIDATION_FAILED',
+      'Request contains a character that cannot be stored',
+    );
+  }
 
   const fastifyError = error as Partial<FastifyError> & { statusCode?: number };
   const status = typeof fastifyError.statusCode === 'number' ? fastifyError.statusCode : 500;
