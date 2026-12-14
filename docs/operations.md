@@ -197,15 +197,17 @@ SELECT id, ferrum_proxy_id FROM apis WHERE ferrum_proxy_id IS NOT NULL;
 
 ```bash
 # The config can hold Redis credentials: keep the copy private and remove it.
-CONFIG_JSON=$(umask 077 && mktemp)
+CONFIG_JSON=$(umask 077 && mktemp) CONFIG_OUT=$(umask 077 && mktemp)
 curl -sS -H "Authorization: Bearer $ADMIN_JWT" -H "X-Ferrum-Namespace: $FERRUM_NAMESPACE" \
   "$FERRUM_ADMIN_URL/plugins/config/$CONFIG_ID" > "$CONFIG_JSON"
 # Edit "$CONFIG_JSON", then write it back. PROXY_ID: the API's ferrum_proxy_id
-# (for a tool budget, the prefix of the config id).
+# (for a tool budget, the prefix of the config id). The response echoes the
+# config, credentials included, so it goes to a private file as well.
 curl -sS -X PUT -H "Authorization: Bearer $ADMIN_JWT" -H "X-Ferrum-Namespace: $FERRUM_NAMESPACE" \
-  -H 'content-type: application/json' --data @"$CONFIG_JSON" \
-  "$FERRUM_ADMIN_URL/plugins/config/$CONFIG_ID?expected_proxy_ids=$PROXY_ID"
-rm -f "$CONFIG_JSON"
+  -H 'content-type: application/json' --data @"$CONFIG_JSON" -o "$CONFIG_OUT" \
+  -w '%{http_code}\n' "$FERRUM_ADMIN_URL/plugins/config/$CONFIG_ID?expected_proxy_ids=$PROXY_ID"
+# Not 200? The error is in "$CONFIG_OUT".
+rm -f "$CONFIG_JSON" "$CONFIG_OUT"
 ```
 
 The `PUT` replaces the whole config with your copy, so a provider's save between
