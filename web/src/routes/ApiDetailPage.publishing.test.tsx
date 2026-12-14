@@ -223,6 +223,43 @@ describe('provider API workspace', () => {
     });
   });
 
+  it.each([
+    [90, 'per 90 seconds'],
+    [60, 'per minute'],
+    [7_200, 'per 2 hours'],
+    [86_400, 'per day'],
+  ])('shows a saved %i-second rate-limit window and keeps it (#855)', async (seconds, label) => {
+    api = { ...API, rate_limit: { limit: 7, window_seconds: seconds } };
+    await openTab('Settings');
+    expect(await screen.findByLabelText('Window')).toHaveDisplayValue(label);
+    expect(screen.getByLabelText('Requests')).toHaveValue(7);
+    changeField(NAME, 'Billing API v2');
+    save();
+    await screen.findByText('API settings saved');
+    const body = vi.mocked(apisApi.update).mock.calls.at(-1)![1];
+    expect(body.name).toBe('Billing API v2');
+    expect(body.rate_limit).toEqual({ limit: 7, window_seconds: seconds });
+  });
+
+  it('keeps a custom window shown when rate limiting is turned off, saved and on again (#855)', async () => {
+    api = { ...API, rate_limit: { limit: 7, window_seconds: 90 } };
+    await openTab('Settings');
+    expect(await screen.findByLabelText('Window')).toHaveDisplayValue('per 90 seconds');
+    fireEvent.click(screen.getByLabelText('Enforce a rate limit'));
+    save();
+    await screen.findByText('API settings saved');
+    expect(vi.mocked(apisApi.update).mock.calls.at(-1)![1].rate_limit).toBeNull();
+    fireEvent.click(screen.getByLabelText('Enforce a rate limit'));
+    // What a save now sends is what the select shows.
+    expect(screen.getByLabelText('Window')).toHaveDisplayValue('per 90 seconds');
+    save();
+    await waitFor(() => expect(apisApi.update).toHaveBeenCalledTimes(2));
+    expect(vi.mocked(apisApi.update).mock.calls.at(-1)![1].rate_limit).toEqual({
+      limit: 7,
+      window_seconds: 90,
+    });
+  });
+
   it('saves changed controls and omits them from subsequent unrelated saves', async () => {
     await openTab('Settings');
     await screen.findByRole('button', { name: 'Use the methods declared in the spec' });

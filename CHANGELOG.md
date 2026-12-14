@@ -65,6 +65,12 @@ notes remain at their respective git tags.
   registration as soon as any instance seats the founder, as the API reference says. A
   bootstrapped portal's branding is still served `public, max-age=…` with an `ETag`
   ([#838](https://github.com/ferrum-edge/ferrum-nexus/issues/838)).
+- A provider's **Settings** tab shows an API's rate-limit window when it is not one of the
+  presets. An API may set any window from 1 to 86,400 seconds, but the **Window** select offered
+  only per second, minute and hour, so a window such as 90 seconds or a day showed blank and could
+  not be picked again. The saved window is now listed, labelled ("per 90 seconds", "per day"), and
+  kept by unrelated saves ([#855](https://github.com/ferrum-edge/ferrum-nexus/issues/855)).
+
 - The Plugins tab and the provider guide no longer say a saved plugin is "live
   immediately". On a gateway with separate control and data planes each data
   plane applies the change at its next configuration sync, so the tab, the save
