@@ -29,6 +29,7 @@ const CAPTCHA_SECRET_PATTERN = new RegExp(CAPTCHA_SECRET);
 /** A different `NEXUS_SECRET_KEY`, standing in for the one before a restore. */
 const PREVIOUS_SECRET_KEY = 'previous-secret-key-that-is-long-enough-to-be-real-0123456789';
 const UNREADABLE_WARNING = /stored CAPTCHA secret cannot be decrypted with the current/;
+const REQUIRES_SECRET_KEY = /requires sending captcha\.secret_key/;
 
 describe('a CAPTCHA secret that no longer decrypts', () => {
   let harness: TestApp;
@@ -44,11 +45,11 @@ describe('a CAPTCHA secret that no longer decrypts', () => {
   });
 
   /** Store the CAPTCHA configuration, its secret sealed by `seal`. */
-  async function storeCaptcha(seal: () => string): Promise<void> {
+  async function storeCaptcha(seal: () => string, enabled = true): Promise<void> {
     await harness.store.transaction(async (tx) => {
       await tx.settings.set(
         CAPTCHA_SETTINGS_KEY,
-        { enabled: true, provider: 'turnstile', site_key: 'turnstile-site-key' },
+        { enabled, provider: 'turnstile', site_key: 'turnstile-site-key' },
         false,
       );
       await tx.settings.set(CAPTCHA_SECRET_SETTINGS_KEY, seal(), true);
@@ -106,7 +107,59 @@ describe('a CAPTCHA secret that no longer decrypts', () => {
     assert.doesNotMatch(JSON.stringify(logged), CAPTCHA_SECRET_PATTERN);
   });
 
+  it('says so once at startup, whether or not CAPTCHA is on', async () => {
+    const logged: string[] = [];
+    const captcha = createCaptchaService({
+      store: harness.store,
+      crypto: createCrypto(harness.config.secretKey),
+      log: (_obj, message) => logged.push(message),
+    });
+
+    await storeCaptcha(
+      () =>
+        createCrypto(PREVIOUS_SECRET_KEY).encryptJson(CAPTCHA_SECRET_SETTINGS_KEY, CAPTCHA_SECRET),
+      false,
+    );
+    assert.equal(await captcha.warnIfStoredSecretUnreadable(), true);
+    assert.equal(logged.length, 1);
+    assert.match(logged[0] ?? '', UNREADABLE_WARNING);
+
+    const current = createCrypto(harness.config.secretKey);
+    await storeCaptcha(() => current.encryptJson(CAPTCHA_SECRET_SETTINGS_KEY, CAPTCHA_SECRET));
+    assert.equal(await captcha.warnIfStoredSecretUnreadable(), false);
+    await harness.store.settings.delete(CAPTCHA_SECRET_SETTINGS_KEY);
+    assert.equal(await captcha.warnIfStoredSecretUnreadable(), false);
+    assert.equal(logged.length, 1, 'a readable or absent secret is not reported');
+  });
+
+  it('still refuses a provider change that keeps the unreadable secret', async () => {
+    // Saved while CAPTCHA is off: once the original key is back, the next
+    // activation would post the old vendor's secret to the new vendor.
+    await storeCaptcha(
+      () =>
+        createCrypto(PREVIOUS_SECRET_KEY).encryptJson(CAPTCHA_SECRET_SETTINGS_KEY, CAPTCHA_SECRET),
+      false,
+    );
+    assert.equal(await secretSet(), false);
+    const response = await harness.authed(founder, {
+      method: 'PUT',
+      url: '/api/admin/settings',
+      payload: { captcha: { provider: 'hcaptcha' } },
+    });
+    assert.equal(response.statusCode, 400, response.body);
+    assert.match(response.body, REQUIRES_SECRET_KEY);
+    const cleared = await harness.authed(founder, {
+      method: 'PUT',
+      url: '/api/admin/settings',
+      payload: { captcha: { provider: 'hcaptcha', secret_key: null } },
+    });
+    assert.equal(cleared.statusCode, 200, cleared.body);
+    assert.equal(await harness.store.settings.get(CAPTCHA_SECRET_SETTINGS_KEY), null);
+  });
+
   it('logs nothing about decryption when no secret is stored at all', async () => {
+    const current = createCrypto(harness.config.secretKey);
+    await storeCaptcha(() => current.encryptJson(CAPTCHA_SECRET_SETTINGS_KEY, CAPTCHA_SECRET));
     await harness.store.settings.delete(CAPTCHA_SECRET_SETTINGS_KEY);
     const logged: string[] = [];
     const captcha = createCaptchaService({

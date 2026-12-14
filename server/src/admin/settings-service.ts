@@ -592,12 +592,16 @@ export function createSettingsService(deps: SettingsServiceDeps): SettingsServic
     // The stored provider and its secret from one committed generation: the
     // self-test below may post the stored secret, and it must only ever reach
     // the vendor that secret was stored for (see readBoundToSetting).
-    const { current, storedSecretRead } = await readBoundToSetting(
+    const { current, storedSecretRead, secretStored } = await readBoundToSetting(
       store,
       CAPTCHA_SETTINGS_KEY,
       async (_row, reader) => ({
         current: await readCaptcha(reader),
         storedSecretRead: await readEncryptedSetting(reader, crypto, CAPTCHA_SECRET_SETTINGS_KEY),
+        // Whether a row exists, readable or not. `current.secret_set` is only
+        // the readable case; a secret this key cannot open still belongs to
+        // the previous vendor once the original key is back.
+        secretStored: (await reader.settings.get(CAPTCHA_SECRET_SETTINGS_KEY)) !== null,
       }),
     );
     const next: StoredCaptchaSettings = {
@@ -613,7 +617,7 @@ export function createSettingsService(deps: SettingsServiceDeps): SettingsServic
       next.provider !== 'none' &&
       next.provider !== current.provider &&
       patch.secret_key === undefined &&
-      current.secret_set
+      secretStored
     ) {
       throw validationFailed(
         'Changing the CAPTCHA provider requires sending captcha.secret_key in the same request ' +
