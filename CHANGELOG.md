@@ -14,6 +14,9 @@ notes remain at their respective git tags.
   which that Edge labels `backend_error` (ferrum-edge/ferrum-edge#7645); it now accepts either
   token and still requires the `502`, the delivered private answer and an untouched canary
   ([#845](https://github.com/ferrum-edge/ferrum-nexus/issues/845)).
+- The admin audit log's **Action** filter suggests `access.approve`, an action the portal records.
+  It suggested `access_request.approve`, which matches nothing, so the suggested filter found no
+  approvals ([#853](https://github.com/ferrum-edge/ferrum-nexus/issues/853)).
 - **Turning an API's AI agents off restores its `routes` gate on the MCP endpoint.** With agents
   on, the gateway's route validator exempts `/<namespace>/<slug>/mcp` so the MCP gateway can claim
   it. Turning agents off rebuilt the validator from the live one and kept that exemption, so with
