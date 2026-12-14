@@ -6,7 +6,7 @@ import { isNexusError } from '../lib/errors.js';
 import {
   assertRoutesSubmittable,
   handOwnedPlugins,
-  hasLocalReferenceCycle,
+  hasOperationReferenceCycle,
   rewriteSpecServers,
   routeSkeleton,
   routesSpecDocument,
@@ -504,6 +504,28 @@ describe('handOwnedPlugins', () => {
 
 describe('recursive schemas under routes enforcement (#856)', () => {
   const PROXY = { id: 'proxy-1', listen_path: '/nexus/tree' };
+  const CATEGORY_REF = { $ref: '#/components/schemas/Category' };
+
+  /** One `GET /x` whose 200 JSON response has `schema`, beside `components`. */
+  function answering(
+    schema: unknown,
+    components: Record<string, unknown> = {},
+  ): Record<string, unknown> {
+    return {
+      openapi: '3.1.0',
+      info: { title: 't', version: '1' },
+      paths: {
+        '/x': {
+          get: {
+            responses: {
+              '200': { description: 'OK', content: { 'application/json': { schema } } },
+            },
+          },
+        },
+      },
+      components,
+    };
+  }
 
   /** A valid document whose `Category` schema contains itself. */
   function recursive(): Record<string, unknown> {
@@ -520,15 +542,37 @@ describe('recursive schemas under routes enforcement (#856)', () => {
             responses: {
               '200': {
                 description: 'The category tree',
-                content: {
-                  'application/json': { schema: { $ref: '#/components/schemas/Category' } },
+                content: { 'application/json': { schema: CATEGORY_REF } },
+              },
+            },
+          },
+          post: {
+            requestBody: { content: { 'application/json': { schema: CATEGORY_REF } } },
+            responses: { '201': { description: 'Created' } },
+            callbacks: {
+              created: {
+                '{$request.body#/hook}': {
+                  post: {
+                    requestBody: { content: { 'application/json': { schema: CATEGORY_REF } } },
+                    responses: { '200': { description: 'OK' } },
+                  },
                 },
               },
+              shared: { $ref: '#/components/callbacks/Audit' },
             },
           },
         },
         '/categories/{id}': { $ref: '#/components/pathItems/Category' },
+        '/hooks/created': {
+          $ref: '#/paths/~1categories/post/callbacks/created/{$request.body#~1hook}',
+        },
+        '/tagged': { $ref: '#/components/pathItems/x-tagged' },
         'x-internal': { note: 'kept' },
+      },
+      webhooks: {
+        'x-category': {
+          post: { requestBody: { content: { 'application/json': { schema: CATEGORY_REF } } } },
+        },
       },
       components: {
         schemas: {
@@ -536,7 +580,17 @@ describe('recursive schemas under routes enforcement (#856)', () => {
             type: 'object',
             properties: {
               name: { type: 'string' },
-              children: { type: 'array', items: { $ref: '#/components/schemas/Category' } },
+              children: { type: 'array', items: CATEGORY_REF },
+            },
+          },
+        },
+        callbacks: {
+          Audit: {
+            '{$request.body#/audit}': {
+              post: {
+                requestBody: { content: { 'application/json': { schema: CATEGORY_REF } } },
+                responses: { '200': { description: 'OK' } },
+              },
             },
           },
         },
@@ -548,33 +602,126 @@ describe('recursive schemas under routes enforcement (#856)', () => {
               responses: {
                 '200': {
                   description: 'One category',
-                  content: {
-                    'application/json': { schema: { $ref: '#/components/schemas/Category' } },
-                  },
+                  content: { 'application/json': { schema: CATEGORY_REF } },
                 },
               },
             },
             delete: { responses: { '204': { description: 'Gone' } } },
+          },
+          // A component may be named `x-…`; only the Paths Object has extensions.
+          'x-tagged': {
+            get: {
+              responses: {
+                '200': {
+                  description: 'OK',
+                  content: { 'application/json': { schema: CATEGORY_REF } },
+                },
+              },
+            },
           },
         },
       },
     };
   }
 
-  it('finds a schema that references itself, directly or through a chain', () => {
-    assert.equal(hasLocalReferenceCycle(recursive()), true);
-    const chain = {
-      openapi: '3.1.0',
-      components: {
+  const STUB = { responses: { default: { description: 'Route only' } } };
+
+  it('finds a schema an operation reaches that references itself, directly or through a chain', () => {
+    assert.equal(hasOperationReferenceCycle(recursive()), true);
+    const chain = answering(
+      { $ref: '#/components/schemas/A' },
+      {
         schemas: {
           A: { allOf: [{ $ref: '#/components/schemas/B' }] },
           B: { properties: { a: { $ref: '#/components/schemas/A' } } },
         },
       },
-    };
-    assert.equal(hasLocalReferenceCycle(chain), true);
+    );
+    assert.equal(hasOperationReferenceCycle(chain), true);
     // A reference to the document root re-enters everything.
-    assert.equal(hasLocalReferenceCycle({ paths: { '/x': { get: { $ref: '#' } } } }), true);
+    assert.equal(hasOperationReferenceCycle(answering({ $ref: '#' })), true);
+    // Through a request body, a parameter, and a Path Item reference.
+    const node = {
+      schemas: { Node: { properties: { next: { $ref: '#/components/schemas/Node' } } } },
+    };
+    const viaBody = answering({ type: 'string' }, node);
+    const xItem = (viaBody.paths as Record<string, Record<string, Record<string, unknown>>>)['/x']!;
+    xItem.post = {
+      requestBody: {
+        content: { 'application/json': { schema: { $ref: '#/components/schemas/Node' } } },
+      },
+    };
+    assert.equal(hasOperationReferenceCycle(viaBody), true);
+    const viaParameter = answering({ type: 'string' }, node);
+    (viaParameter.paths as Record<string, Record<string, unknown>>)['/x']!.parameters = [
+      { name: 'n', in: 'query', schema: { $ref: '#/components/schemas/Node' } },
+    ];
+    assert.equal(hasOperationReferenceCycle(viaParameter), true);
+    assert.equal(
+      hasOperationReferenceCycle({
+        paths: { '/x': { $ref: '#/components/pathItems/X' } },
+        components: {
+          ...node,
+          pathItems: {
+            X: {
+              get: {
+                responses: {
+                  '200': {
+                    content: {
+                      'application/json': { schema: { $ref: '#/components/schemas/Node' } },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      }),
+      true,
+    );
+  });
+
+  it('resolves references as the gateway does: an $anchor, and a percent-encoded pointer', () => {
+    // OpenAPI 3.1 schemas may name themselves with `$anchor`.
+    assert.equal(
+      hasOperationReferenceCycle(
+        answering(
+          { $ref: '#Node' },
+          { schemas: { Node: { $anchor: 'Node', properties: { next: { $ref: '#Node' } } } } },
+        ),
+      ),
+      true,
+    );
+    // The fragment is percent-decoded before it is split.
+    assert.equal(
+      hasOperationReferenceCycle(
+        answering(
+          { $ref: '#/components%2Fschemas%2FNode' },
+          { schemas: { Node: { properties: { next: { $ref: '#/components/schemas/Node' } } } } },
+        ),
+      ),
+      true,
+    );
+  });
+
+  it('ignores a loop no operation reaches, as the gateway always has', () => {
+    // Deployed before this check with the whole document: it must stay so.
+    const unused = answering(
+      { type: 'string' },
+      { schemas: { Node: { properties: { next: { $ref: '#/components/schemas/Node' } } } } },
+    );
+    assert.equal(hasOperationReferenceCycle(unused), false);
+    const document = recursive();
+    // Only webhooks and callbacks reach `Category` here: the importer
+    // expands neither.
+    const paths = document.paths as Record<string, Record<string, Record<string, unknown>>>;
+    delete paths['/categories/{id}'];
+    delete paths['/hooks/created'];
+    delete paths['/tagged'];
+    const categories = paths['/categories']!;
+    categories.get = { responses: { '200': { description: 'OK' } } };
+    delete categories.post!.requestBody;
+    assert.equal(hasOperationReferenceCycle(document), false);
   });
 
   it('finds no cycle where references only share a target', () => {
@@ -589,29 +736,32 @@ describe('recursive schemas under routes enforcement (#856)', () => {
         responses: {
           Ok: {
             description: 'OK',
-            content: { 'application/json': { schema: { $ref: '#/components/schemas/Name' } } },
+            content: { 'application/json': { schema: { $ref: '#/components/schemas/Alias' } } },
           },
         },
         // A YAML alias: the same node twice is not a cycle.
         schemas: { Name: shared, Alias: { properties: { x: shared, y: shared } } },
       },
     };
-    assert.equal(hasLocalReferenceCycle(document), false);
-    // A sibling reference to a part of the schema it sits in, which it does
-    // not contain, is not one either.
+    assert.equal(hasOperationReferenceCycle(document), false);
+    // A reference to a part of the schema it sits in, which it does not
+    // contain, is not one either.
     assert.equal(
-      hasLocalReferenceCycle({
-        components: {
-          schemas: {
-            A: {
-              properties: {
-                b: { type: 'string' },
-                c: { $ref: '#/components/schemas/A/properties/b' },
+      hasOperationReferenceCycle(
+        answering(
+          { $ref: '#/components/schemas/A' },
+          {
+            schemas: {
+              A: {
+                properties: {
+                  b: { type: 'string' },
+                  c: { $ref: '#/components/schemas/A/properties/b' },
+                },
               },
             },
           },
-        },
-      }),
+        ),
+      ),
       false,
     );
   });
@@ -622,9 +772,10 @@ describe('recursive schemas under routes enforcement (#856)', () => {
       schemas[`S${index}`] = { items: { $ref: `#/components/schemas/S${index + 1}` } };
     }
     schemas.S20000 = { type: 'string' };
-    assert.equal(hasLocalReferenceCycle({ components: { schemas } }), false);
+    const chain = answering({ $ref: '#/components/schemas/S0' }, { schemas });
+    assert.equal(hasOperationReferenceCycle(chain), false);
     schemas.S20000 = { items: { $ref: '#/components/schemas/S0' } };
-    assert.equal(hasLocalReferenceCycle({ components: { schemas } }), true);
+    assert.equal(hasOperationReferenceCycle(chain), true);
   });
 
   it('submits only the routes of a document with a recursive schema', () => {
@@ -640,36 +791,44 @@ describe('recursive schemas under routes enforcement (#856)', () => {
       tags: [{ name: 'tree' }],
       paths: {
         '/categories': {
-          get: { responses: { default: { description: 'Route only' } } },
-        },
-        '/categories/{id}': { $ref: '#/components/pathItems/Category' },
-        'x-internal': { note: 'kept' },
-      },
-      components: {
-        pathItems: {
-          Category: {
-            get: { responses: { default: { description: 'Route only' } } },
-            delete: { responses: { default: { description: 'Route only' } } },
+          get: STUB,
+          post: {
+            ...STUB,
+            callbacks: {
+              created: { '{$request.body#/hook}': { post: STUB } },
+              shared: { $ref: '#/components/callbacks/Audit' },
+            },
           },
         },
+        '/categories/{id}': { $ref: '#/components/pathItems/Category' },
+        '/hooks/created': {
+          $ref: '#/paths/~1categories/post/callbacks/created/{$request.body#~1hook}',
+        },
+        '/tagged': { $ref: '#/components/pathItems/x-tagged' },
+        'x-internal': { note: 'kept' },
+      },
+      webhooks: { 'x-category': { post: STUB } },
+      components: {
+        pathItems: {
+          Category: { get: STUB, delete: STUB },
+          'x-tagged': { get: STUB },
+        },
+        callbacks: { Audit: { '{$request.body#/audit}': { post: STUB } } },
       },
       'x-ferrum-proxy': PROXY,
       'x-ferrum-validate': { ...ROUTES_VALIDATE_EXTENSION },
     });
-    assert.equal(hasLocalReferenceCycle(submitted), false);
+    assert.equal(hasOperationReferenceCycle(submitted), false);
   });
 
-  it('submits a document without a cycle exactly as before', () => {
-    const document = recursive();
-    const components = document.components as Record<string, Record<string, unknown>>;
-    components.schemas = { Category: { type: 'object' } };
-    const submitted = routesSpecDocument(document, { proxy: PROXY });
-    const submittedComponents = submitted.components as Record<string, unknown>;
-    assert.equal(submittedComponents.schemas, components.schemas);
-    assert.deepEqual(
-      (submitted.paths as Record<string, unknown>)['/categories'],
-      (document.paths as Record<string, unknown>)['/categories'],
+  it('submits a document without a reachable cycle exactly as before', () => {
+    const document = answering(
+      { type: 'string' },
+      { schemas: { Node: { properties: { next: { $ref: '#/components/schemas/Node' } } } } },
     );
+    const submitted = routesSpecDocument(document, { proxy: PROXY });
+    assert.equal(submitted.components, document.components);
+    assert.equal(submitted.paths, document.paths);
   });
 
   it('keeps a hostile key a name when it reduces a document', () => {
@@ -677,6 +836,7 @@ describe('recursive schemas under routes enforcement (#856)', () => {
       '{"openapi":"3.1.0","info":{"title":"t","version":"1"},"paths":{"__proto__":' +
         '{"get":{"responses":{"200":{"$ref":"#/paths/__proto__"}}}}}}',
     ) as Record<string, unknown>;
+    assert.equal(hasOperationReferenceCycle(document), true);
     const skeleton = routeSkeleton(document);
     const paths = skeleton.paths as Record<string, unknown>;
     assert.equal(Object.getPrototypeOf(paths), Object.prototype);

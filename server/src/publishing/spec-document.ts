@@ -93,11 +93,7 @@
  * docs/plugin_execution_order.md in the Ferrum Edge repository.
  */
 
-import {
-  OPENAPI_OPERATION_METHODS,
-  resolveOpenApiPointer,
-  type SpecEnforcementLevel,
-} from '@ferrum-nexus/shared';
+import { OPENAPI_OPERATION_METHODS, type SpecEnforcementLevel } from '@ferrum-nexus/shared';
 
 import type { EdgeApiSpecDocument, EdgePluginConfig, EdgeProxy } from '../ferrum-admin/types.js';
 import { specInvalid } from '../lib/errors.js';
@@ -188,6 +184,16 @@ export function submittableProxyBody(proxy: EdgeProxy): Record<string, unknown> 
  * vendor extensions) is left exactly as uploaded.
  */
 const OPENAPI_OPERATION_KEYS = OPENAPI_OPERATION_METHODS;
+
+const TILDE_ONE = /~1/g;
+const TILDE_ZERO = /~0/g;
+
+/** An own member of an object or array, never an inherited one. */
+function ownMember(node: object, key: string): unknown {
+  return Object.prototype.hasOwnProperty.call(node, key)
+    ? (node as Record<string, unknown>)[key]
+    : undefined;
+}
 
 /** A plain object, i.e. something that could be an OpenAPI node. */
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -335,57 +341,131 @@ export function assertRoutesSubmittable(
   }
 }
 
+/** Most Path Item `$ref` hops followed from one `paths` entry. */
+const MAX_PATH_ITEM_HOPS = 16;
+
 /**
- * Whether expanding the document's same-document `$ref`s can re-enter a node
- * it is already expanding: a recursive schema (`Category.children.items` →
- * `Category`), a chain of components that loops, or a reference to an
- * ancestor of itself. Edge's importer dereferences every operation schema
- * and refuses exactly that (`SchemaReferenceCycle`), whatever the
- * enforcement level.
+ * Whether Edge's importer would re-enter a reference it is expanding: a
+ * recursive schema (`Category.children.items` → `Category`), a chain of
+ * components that loops, or a reference to an ancestor of itself, reachable
+ * from what the importer expands. Edge refuses exactly that
+ * (`SchemaReferenceCycle`), whatever the enforcement level.
  *
- * The document is a graph whose edges are its members plus one edge from
- * each `{ $ref: '#/…' }` to its target. Members alone never loop (a YAML
- * alias cycle is refused on upload), so a loop is a reference re-entering an
- * open node. One iterative depth-first walk, each node visited once, so the
- * cost is linear in the document and no nesting depth reaches the stack.
+ * The importer expands, for each Path Item under `paths` (through its
+ * `$ref`s), the Path Item's `parameters` and each operation's `parameters`,
+ * `requestBody` and `responses`. The walk starts there and nowhere else, so a
+ * loop in a component no operation reaches (which Edge has always accepted)
+ * leaves the answer `false`, and a document deployed before this check is
+ * submitted exactly as it was. From those roots it follows every member and
+ * every same-document `$ref`, resolved as Edge resolves one: the fragment
+ * percent-decoded before it is split into a JSON pointer, `#` the document,
+ * and `#name` an OpenAPI 3.1 `$anchor`.
  *
- * It looks at the whole document, not only what operations reach, so it may
- * answer `true` for a loop no operation uses. That only means
- * {@link routeSkeleton} is submitted where the whole document would also have
- * been accepted, which enforces the same routes.
+ * One iterative depth-first walk, each node visited once: linear in the
+ * document, and no nesting depth reaches the stack. Members alone never loop
+ * (a YAML alias cycle is refused on upload), so a loop is a reference
+ * re-entering a node still open on the walk.
  */
-export function hasLocalReferenceCycle(document: Record<string, unknown>): boolean {
+export function hasOperationReferenceCycle(document: Record<string, unknown>): boolean {
+  let anchors: Map<string, object> | null = null;
+  const anchorTargets = (): Map<string, object> => {
+    if (anchors) return anchors;
+    const found = new Map<string, object>();
+    const seen = new Set<object>();
+    const pending: unknown[] = [document];
+    while (pending.length > 0) {
+      const node = pending.pop();
+      if (typeof node !== 'object' || node === null || seen.has(node)) continue;
+      seen.add(node);
+      if (!Array.isArray(node)) {
+        const anchor = ownMember(node, '$anchor');
+        if (typeof anchor === 'string' && !found.has(anchor)) found.set(anchor, node);
+      }
+      pending.push(...(Array.isArray(node) ? node : Object.values(node)));
+    }
+    anchors = found;
+    return found;
+  };
+  const resolve = (ref: string): unknown => {
+    if (!ref.startsWith('#')) return undefined;
+    let fragment: string;
+    try {
+      fragment = decodeURIComponent(ref.slice(1));
+    } catch {
+      return undefined;
+    }
+    if (fragment === '') return document;
+    if (!fragment.startsWith('/')) return anchorTargets().get(fragment);
+    let node: unknown = document;
+    for (const token of fragment.slice(1).split('/')) {
+      if (typeof node !== 'object' || node === null) return undefined;
+      node = ownMember(node, token.replace(TILDE_ONE, '/').replace(TILDE_ZERO, '~'));
+    }
+    return node;
+  };
+  const successors = (node: object): unknown[] => {
+    if (Array.isArray(node)) return node;
+    const members = Object.values(node);
+    const ref = ownMember(node, '$ref');
+    if (typeof ref !== 'string') return members;
+    const target = resolve(ref);
+    return typeof target === 'object' && target !== null ? [...members, target] : members;
+  };
+
+  // What the importer expands, through each path's Path Item references.
+  const roots: unknown[] = [];
+  const paths = ownMember(document, 'paths');
+  if (isRecord(paths)) {
+    for (const [template, entry] of Object.entries(paths)) {
+      if (template.startsWith('x-')) continue;
+      let item: unknown = entry;
+      const visited = new Set<unknown>();
+      for (
+        let hop = 0;
+        isRecord(item) && !visited.has(item) && hop < MAX_PATH_ITEM_HOPS;
+        hop += 1
+      ) {
+        visited.add(item);
+        roots.push(ownMember(item, 'parameters'));
+        for (const method of OPENAPI_OPERATION_KEYS) {
+          const operation = ownMember(item, method);
+          if (!isRecord(operation)) continue;
+          roots.push(
+            ownMember(operation, 'parameters'),
+            ownMember(operation, 'requestBody'),
+            ownMember(operation, 'responses'),
+          );
+        }
+        const ref = ownMember(item, '$ref');
+        item = typeof ref === 'string' ? resolve(ref) : undefined;
+      }
+    }
+  }
+
   const OPEN = 1;
   const DONE = 2;
   const state = new Map<object, typeof OPEN | typeof DONE>();
-  const successors = (node: object): unknown[] => {
-    if (Array.isArray(node)) return node;
-    const record = node as Record<string, unknown>;
-    const members = Object.values(record);
-    const ref = Object.prototype.hasOwnProperty.call(record, '$ref') ? record.$ref : undefined;
-    if (typeof ref !== 'string' || !ref.startsWith('#')) return members;
-    const target = resolveOpenApiPointer(document, ref);
-    return typeof target === 'object' && target !== null ? [...members, target] : members;
-  };
-  const stack: { node: object; next: unknown[]; index: number }[] = [
-    { node: document, next: successors(document), index: 0 },
-  ];
-  state.set(document, OPEN);
-  while (stack.length > 0) {
-    const frame = stack[stack.length - 1]!;
-    if (frame.index >= frame.next.length) {
-      state.set(frame.node, DONE);
-      stack.pop();
-      continue;
+  const stack: { node: object; next: unknown[]; index: number }[] = [];
+  for (const root of roots) {
+    if (typeof root !== 'object' || root === null || state.has(root)) continue;
+    state.set(root, OPEN);
+    stack.push({ node: root, next: successors(root), index: 0 });
+    while (stack.length > 0) {
+      const frame = stack[stack.length - 1]!;
+      if (frame.index >= frame.next.length) {
+        state.set(frame.node, DONE);
+        stack.pop();
+        continue;
+      }
+      const child = frame.next[frame.index];
+      frame.index += 1;
+      if (typeof child !== 'object' || child === null) continue;
+      const seen = state.get(child);
+      if (seen === OPEN) return true;
+      if (seen === DONE) continue;
+      state.set(child, OPEN);
+      stack.push({ node: child, next: successors(child), index: 0 });
     }
-    const child = frame.next[frame.index];
-    frame.index += 1;
-    if (typeof child !== 'object' || child === null) continue;
-    const seen = state.get(child);
-    if (seen === OPEN) return true;
-    if (seen === DONE) continue;
-    state.set(child, OPEN);
-    stack.push({ node: child, next: successors(child), index: 0 });
   }
   return false;
 }
@@ -393,21 +473,41 @@ export function hasLocalReferenceCycle(document: Record<string, unknown>): boole
 /**
  * The provider's document reduced to what `routes` enforcement reads: which
  * methods each path template has. Every operation becomes a stub with one
- * `default` response; Path Item `parameters` go, and so does every
- * `components` member but `pathItems` (stubbed the same way), so no schema is
- * left for the gateway to expand. Path Item `$ref`s, the root keys and
+ * `default` response, keeping only its `callbacks` (stubbed the same way,
+ * since a path may be a `$ref` to a callback's Path Item); Path Item
+ * `parameters` go, and so does every `components` member but `pathItems` and
+ * `callbacks` (stubbed). No schema is left for the gateway to expand, and
+ * every Path Item a `$ref` may name is still there. The root keys and
  * everything else on a Path Item stay, so the same templates, methods and
- * Path Item references reach the importer.
+ * references reach the importer.
  *
- * Used only for a document {@link hasLocalReferenceCycle} finds a loop in,
- * and never for an agent deployment, whose tools are built from the
+ * Used only for a document {@link hasOperationReferenceCycle} finds a loop
+ * in, and never for an agent deployment, whose tools are built from the
  * operation schemas. The stored revision and the catalog document are not
  * built from this copy.
  */
 export function routeSkeleton(document: Record<string, unknown>): Record<string, unknown> {
   const operations: ReadonlySet<string> = new Set(OPENAPI_OPERATION_KEYS);
-  // Built with `Object.fromEntries`, never by assignment, so a key such as
-  // `__proto__` stays a name.
+  // Every copy is built with `Object.fromEntries`, never by assignment, so a
+  // key such as `__proto__` stays a name.
+  const mapValues = (value: unknown, child: (key: string, member: unknown) => unknown): unknown =>
+    isRecord(value)
+      ? Object.fromEntries(Object.entries(value).map(([key, member]) => [key, child(key, member)]))
+      : value;
+  // A Callback Object: runtime expressions to Path Items, or a `$ref`.
+  const stubCallback = (callback: unknown): unknown =>
+    mapValues(callback, (key, member) =>
+      key === '$ref' || key.startsWith('x-') ? member : stubItem(member),
+    );
+  const stubOperation = (operation: Record<string, unknown>): Record<string, unknown> => {
+    const callbacks = ownMember(operation, 'callbacks');
+    return {
+      responses: { default: { description: 'Route only' } },
+      ...(isRecord(callbacks)
+        ? { callbacks: mapValues(callbacks, (_name, callback) => stubCallback(callback)) }
+        : {}),
+    };
+  };
   const stubItem = (item: unknown): unknown =>
     isRecord(item)
       ? Object.fromEntries(
@@ -415,28 +515,31 @@ export function routeSkeleton(document: Record<string, unknown>): Record<string,
             .filter(([key]) => key !== 'parameters')
             .map(([key, value]) => [
               key,
-              operations.has(key) && isRecord(value)
-                ? { responses: { default: { description: 'Route only' } } }
-                : value,
+              operations.has(key) && isRecord(value) ? stubOperation(value) : value,
             ]),
         )
       : item;
-  const stubMap = (map: unknown): unknown =>
-    isRecord(map)
-      ? Object.fromEntries(
-          Object.entries(map).map(([key, item]) => [
-            key,
-            key.startsWith('x-') ? item : stubItem(item),
-          ]),
-        )
-      : map;
-  const components = document.components;
-  const pathItems = isRecord(components) ? components.pathItems : undefined;
+  // Only the Paths Object has `x-` extensions among its entries; a webhook or
+  // a component may be named `x-anything`.
+  const stubPaths = (paths: unknown): unknown =>
+    mapValues(paths, (key, item) => (key.startsWith('x-') ? item : stubItem(item)));
+  const stubItems = (items: unknown): unknown => mapValues(items, (_name, item) => stubItem(item));
+  const components = ownMember(document, 'components');
+  const kept: [string, unknown][] = [];
+  if (isRecord(components)) {
+    const pathItems = ownMember(components, 'pathItems');
+    const callbacks = ownMember(components, 'callbacks');
+    if (pathItems !== undefined) kept.push(['pathItems', stubItems(pathItems)]);
+    if (callbacks !== undefined) {
+      kept.push(['callbacks', mapValues(callbacks, (_name, callback) => stubCallback(callback))]);
+    }
+  }
   return Object.fromEntries(
     Object.entries(document).flatMap(([key, value]): [string, unknown][] => {
-      if (key === 'paths' || key === 'webhooks') return [[key, stubMap(value)]];
+      if (key === 'paths') return [[key, stubPaths(value)]];
+      if (key === 'webhooks') return [[key, stubItems(value)]];
       if (key !== 'components') return [[key, value]];
-      return pathItems === undefined ? [] : [[key, { pathItems: stubMap(pathItems) }]];
+      return kept.length === 0 ? [] : [[key, Object.fromEntries(kept)]];
     }),
   );
 }
@@ -467,7 +570,7 @@ export interface RoutesSpecDocumentOptions {
  *    and every **nested** `servers` is stripped so nothing can override that
  *    replacement back to a path no client can reach;
  * 3. `x-ferrum-proxy` and `x-ferrum-validate` are stamped on;
- * 4. a document with a schema reference cycle ({@link hasLocalReferenceCycle}),
+ * 4. a document with a schema reference cycle ({@link hasOperationReferenceCycle}),
  *    which Edge's importer refuses even though `routes` validates no schema,
  *    is submitted as its {@link routeSkeleton} when no agent deployment needs
  *    the schemas. Every other document is submitted whole, as before.
@@ -517,7 +620,7 @@ export function routesSpecDocument(
   // document with a reference cycle is submitted as its route skeleton
   // (issue #856). Agents build their tools from the schemas and need it whole.
   const routable =
-    !options.agentDeployment && hasLocalReferenceCycle(submitted)
+    !options.agentDeployment && hasOperationReferenceCycle(submitted)
       ? routeSkeleton(submitted)
       : submitted;
   const rewritten = rewriteSpecServers(routable, '/');
