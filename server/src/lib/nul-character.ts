@@ -6,6 +6,22 @@
 const NUL = '\u0000';
 const NULS = /\u0000/g;
 
+/** One object or array being walked, and where the walk is in it. */
+interface Frame {
+  node: object;
+  /** The object's own keys, or `null` for an array (walked by index). */
+  keys: string[] | null;
+  length: number;
+  index: number;
+  /** This node's key or index in its parent (`''` for the root). */
+  label: string;
+}
+
+/** A key as it appears in a reported path: U+0000 written `\u0000`. */
+function pathLabel(key: string): string {
+  return key.replace(NULS, '\\u0000');
+}
+
 /**
  * The path (`display_name`, `items.0.name`) of the first string or object key
  * in a request value or an uploaded document that contains U+0000, or `null`
@@ -19,9 +35,10 @@ const NULS = /\u0000/g;
  *
  * Walks every object's own enumerable keys and every array (a parsed query
  * string is an object of Fastify's own prototype), but not binary data,
- * iteratively and each object once, so a deeply nested value (a service
- * manifest) cannot reach the stack limit. A string value of a key in `exempt`
- * is not looked at; any other value under such a key is. A key carrying
+ * depth first with an explicit stack and each object once, so a deeply nested
+ * value cannot reach the stack limit and a long array costs no allocation per
+ * element; the path is built only for the value it reports. A string value of
+ * one of the root object's `exempt` keys is not looked at. A key carrying
  * U+0000 is named with it written `\u0000`, so the path itself can be stored
  * or logged anywhere.
  */
@@ -29,34 +46,44 @@ export function findNulPath(
   value: unknown,
   exempt: ReadonlySet<string> = new Set(),
 ): string | null {
-  const pending: { value: unknown; path: string }[] = [{ value, path: '' }];
+  if (typeof value === 'string') return value.includes(NUL) ? '' : null;
   const seen = new WeakSet<object>();
-  while (pending.length > 0) {
-    const { value: current, path } = pending.pop()!;
-    if (typeof current === 'string') {
-      if (current.includes(NUL)) return path;
+  const stack: Frame[] = [];
+  const open = (node: unknown, label: string): void => {
+    if (typeof node !== 'object' || node === null || seen.has(node)) return;
+    if (ArrayBuffer.isView(node) || node instanceof ArrayBuffer) return;
+    seen.add(node);
+    const keys = Array.isArray(node) ? null : Object.keys(node);
+    const length = keys === null ? (node as unknown[]).length : keys.length;
+    stack.push({ node, keys, length, index: 0, label });
+  };
+  const pathTo = (label: string): string =>
+    [...stack.slice(1).map((frame) => frame.label), label].join('.');
+  open(value, '');
+  while (stack.length > 0) {
+    const frame = stack[stack.length - 1]!;
+    if (frame.index >= frame.length) {
+      stack.pop();
       continue;
     }
-    if (typeof current !== 'object' || current === null || seen.has(current)) continue;
-    seen.add(current);
-    const at = (key: string): string => {
-      const name = key.replace(NULS, '\\u0000');
-      return path === '' ? name : `${path}.${name}`;
-    };
-    if (Array.isArray(current)) {
-      for (let index = current.length - 1; index >= 0; index -= 1) {
-        pending.push({ value: current[index], path: at(String(index)) });
-      }
+    const index = frame.index;
+    frame.index += 1;
+    let child: unknown;
+    let key: string | null = null;
+    if (frame.keys === null) {
+      child = (frame.node as unknown[])[index];
+    } else {
+      key = frame.keys[index]!;
+      if (key.includes(NUL)) return pathTo(pathLabel(key));
+      child = (frame.node as Record<string, unknown>)[key];
+    }
+    if (typeof child === 'string') {
+      if (stack.length === 1 && key !== null && exempt.has(key)) continue;
+      if (child.includes(NUL)) return pathTo(key === null ? String(index) : pathLabel(key));
       continue;
     }
-    if (ArrayBuffer.isView(current) || current instanceof ArrayBuffer) continue;
-    const keys = Object.keys(current);
-    for (const key of keys) if (key.includes(NUL)) return at(key);
-    for (let index = keys.length - 1; index >= 0; index -= 1) {
-      const key = keys[index]!;
-      const member = (current as Record<string, unknown>)[key];
-      if (exempt.has(key) && typeof member === 'string') continue;
-      pending.push({ value: member, path: at(key) });
+    if (typeof child === 'object' && child !== null) {
+      open(child, key === null ? String(index) : pathLabel(key));
     }
   }
   return null;

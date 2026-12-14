@@ -35,18 +35,6 @@ export function fromZodError(error: ZodError, message = 'Request validation fail
   return new NexusError('VALIDATION_FAILED', message, details);
 }
 
-/**
- * Request fields whose value is only ever hashed (or compared with a hash),
- * never stored as text, so U+0000 in them is no store's problem. Refusing it
- * would lock out an account whose password an earlier release accepted with
- * one.
- */
-const HASHED_FIELDS: ReadonlySet<string> = new Set([
-  'password',
-  'current_password',
-  'new_password',
-]);
-
 /** `VALIDATION_FAILED` for a value {@link findNulPath} found U+0000 in. */
 export function nulCharacterError(path: string, message?: string): NexusError {
   return new NexusError('VALIDATION_FAILED', message ?? 'Request validation failed', [
@@ -54,21 +42,32 @@ export function nulCharacterError(path: string, message?: string): NexusError {
   ]);
 }
 
+const NO_FIELDS: ReadonlySet<string> = new Set();
+
 /**
  * Validate `data` against `schema`, throwing `VALIDATION_FAILED` with
  * field-level details instead of a raw `ZodError`. Every route body, query and
  * params object goes through this, so it is also where U+0000 is refused in
  * any string or key ({@link findNulPath}): in the request as sent, before the
  * schema strips a key it does not know (so a misspelt filter carrying U+0000
- * is refused rather than silently dropped), and in the parsed result. Not in
- * the {@link HASHED_FIELDS}.
+ * is refused rather than silently dropped), and in the parsed result.
+ *
+ * `hashed` names top-level fields whose string value the route only hashes
+ * (or compares with a hash) and never stores as text, such as a sign-in
+ * password: U+0000 there is no store's problem, and refusing it would lock
+ * out an account whose password an earlier release accepted with one.
  */
-export function parseOrThrow<T>(schema: ZodType<T>, data: unknown, message?: string): T {
-  const sent = findNulPath(data, HASHED_FIELDS);
+export function parseOrThrow<T>(
+  schema: ZodType<T>,
+  data: unknown,
+  message?: string,
+  hashed: ReadonlySet<string> = NO_FIELDS,
+): T {
+  const sent = findNulPath(data, hashed);
   if (sent !== null) throw nulCharacterError(sent, message);
   const result = schema.safeParse(data);
   if (!result.success) throw fromZodError(result.error, message);
-  const nul = findNulPath(result.data, HASHED_FIELDS);
+  const nul = findNulPath(result.data, hashed);
   if (nul !== null) throw nulCharacterError(nul, message);
   return result.data;
 }
@@ -79,9 +78,9 @@ export function parseOrThrow<T>(schema: ZodType<T>, data: unknown, message?: str
  * fails the schema or carries U+0000.
  */
 export function parseOrNull<T>(schema: ZodType<T>, data: unknown): T | null {
-  if (findNulPath(data, HASHED_FIELDS) !== null) return null;
+  if (findNulPath(data) !== null) return null;
   const result = schema.safeParse(data);
-  return result.success && findNulPath(result.data, HASHED_FIELDS) === null ? result.data : null;
+  return result.success && findNulPath(result.data) === null ? result.data : null;
 }
 
 /**

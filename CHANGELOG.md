@@ -18,8 +18,8 @@ notes remain at their respective git tags.
   schema refused it, so on PostgreSQL (which cannot store it in text) nearly every endpoint that
   passed a caller's string to the database answered `500 INTERNAL`, unauthenticated registration
   included; on MongoDB every `q=` search did; and MySQL stored it. Every validated request body,
-  query and path now refuses it with `400 VALIDATION_FAILED` naming the field (password fields,
-  which are only hashed, excepted), and an uploaded OpenAPI document containing it anywhere with
+  query and path now refuses it with `400 VALIDATION_FAILED` naming the field (the passwords
+  sign-in, registration, reset and profile changes only hash excepted), and an uploaded OpenAPI document containing it anywhere with
   `400 SPEC_INVALID`. A driver refusal of an unstorable character that gets past those checks is
   also answered `400`, not `500`
   ([#857](https://github.com/ferrum-edge/ferrum-nexus/issues/857)).

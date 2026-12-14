@@ -136,8 +136,8 @@ listed above is unlimited.
 - No string or object key in a request body, query or path may contain the
   NUL character (U+0000): it answers `400 VALIDATION_FAILED`, the detail's
   `path` naming the field (a key's U+0000 written `\u0000`), on every
-  database. Password fields (`password`, `current_password`, `new_password`)
-  are exempt, as they are only hashed. An uploaded OpenAPI document with one
+  database. The passwords that registration, sign-in, password reset and
+  `PATCH /api/users/me` only hash are exempt. An uploaded OpenAPI document with one
   anywhere is refused the same way with `400 SPEC_INVALID` (`details.field`,
   for example `info.title`).
 - All `/api` responses carry `cache-control: no-store` unless stated otherwise.

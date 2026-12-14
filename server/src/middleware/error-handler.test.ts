@@ -74,23 +74,54 @@ describe('the NUL character at the request boundary', () => {
     assert.equal(parseOrNull(filter, { [`org_id${NUL}`]: '123' }), null);
   });
 
-  it('leaves the hashed password fields alone, so an earlier password still signs in', () => {
+  it('leaves only the fields a route names as hashed alone', () => {
     const login = z.object({ email: z.string(), password: z.string() });
     const credentials = { email: 'a@example.test', password: `pass${NUL}word` };
-    assert.deepEqual(parseOrThrow(login, credentials), credentials);
+    const hashed = new Set(['password']);
+    assert.deepEqual(parseOrThrow(login, credentials, undefined, hashed), credentials);
+    // Without the route naming it, a password is checked like anything else.
+    assert.throws(() => parseOrThrow(login, credentials));
     const change = z.object({ current_password: z.string(), new_password: z.string() });
     const passwords = { current_password: `a${NUL}`, new_password: `b${NUL}` };
-    assert.deepEqual(parseOrThrow(change, passwords), passwords);
-    // Not a subtree hidden under a password-named key.
+    assert.deepEqual(
+      parseOrThrow(change, passwords, undefined, new Set(['current_password', 'new_password'])),
+      passwords,
+    );
+    // Only a top-level string: a nested `password` (an SMTP setting, stored)
+    // and a subtree under a hashed name are checked.
+    const settings = z.object({ smtp: z.object({ password: z.string() }) });
+    assert.throws(
+      () => parseOrThrow(settings, { smtp: { password: `x${NUL}` } }, undefined, hashed),
+      (error: unknown) =>
+        isNexusError(error) && (error.details as { path: string }[])[0]?.path === 'smtp.password',
+    );
     const audience = z.object({ scope: z.string(), org_id: z.string().optional() });
     assert.throws(
-      () => parseOrThrow(audience, { scope: 'filtered', password: { [`org_id${NUL}`]: '1' } }),
+      () =>
+        parseOrThrow(
+          audience,
+          { scope: 'filtered', password: { [`org_id${NUL}`]: '1' } },
+          undefined,
+          hashed,
+        ),
       (error: unknown) =>
         isNexusError(error) &&
         (error.details as { path: string }[])[0]?.path === 'password.org_id\\u0000',
     );
     // Any other field next to them is still checked.
-    assert.throws(() => parseOrThrow(login, { ...credentials, email: `a${NUL}@example.test` }));
+    assert.throws(() =>
+      parseOrThrow(login, { ...credentials, email: `a${NUL}@example.test` }, undefined, hashed),
+    );
+  });
+
+  it('walks a long array without a path per element', () => {
+    const numbers = Array.from({ length: 1_000_000 }, (_, index) => index);
+    const started = process.hrtime.bigint();
+    assert.equal(findNulPath({ numbers }), null);
+    const tail = [...numbers.slice(0, 10), `x${NUL}`];
+    assert.equal(findNulPath({ numbers: tail }), 'numbers.10');
+    // Generous: catches a per-element allocation regression, not a slow runner.
+    assert.ok(process.hrtime.bigint() - started < 2_000_000_000n);
   });
 
   it('reads a value carrying it as malformed where a route answers for itself', () => {

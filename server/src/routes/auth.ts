@@ -48,6 +48,13 @@ export interface AuthRoutesOptions {
   sso: SsoService;
 }
 
+/**
+ * The fields these routes only hash, never store as text, so U+0000 in them
+ * is accepted (`parseOrThrow`'s `hashed`).
+ */
+const PASSWORD: ReadonlySet<string> = new Set(['password']);
+const NEW_PASSWORD: ReadonlySet<string> = new Set(['new_password']);
+
 const registerBody = z.object({
   email: z.string().trim().email().max(320),
   password: z.string().min(MIN_PASSWORD_LENGTH).max(1024),
@@ -109,7 +116,7 @@ export const authRoutes: FastifyPluginAsync<AuthRoutesOptions> = async (app, opt
   const { config, auth, sso } = options;
 
   app.post('/register', async (request, reply): Promise<RegisterResponse> => {
-    const input = parseOrThrow(registerBody, request.body);
+    const input = parseOrThrow(registerBody, request.body, undefined, PASSWORD);
     const result = await auth.register(
       {
         email: input.email,
@@ -129,7 +136,7 @@ export const authRoutes: FastifyPluginAsync<AuthRoutesOptions> = async (app, opt
   });
 
   app.post('/login', async (request, reply): Promise<LoginResponse> => {
-    const input = parseOrThrow(loginBody, request.body);
+    const input = parseOrThrow(loginBody, request.body, undefined, PASSWORD);
     const result = await auth.login(input, requestContext(request));
     setSessionCookies(reply, config, result.issued);
     return {
@@ -171,7 +178,7 @@ export const authRoutes: FastifyPluginAsync<AuthRoutesOptions> = async (app, opt
   });
 
   app.post('/reset-password', async (request, reply): Promise<ResetPasswordResponse> => {
-    const input = parseOrThrow(resetPasswordBody, request.body);
+    const input = parseOrThrow(resetPasswordBody, request.body, undefined, NEW_PASSWORD);
     await auth.resetPassword(input.token, input.new_password, requestContext(request));
     // Every session of the account was just destroyed server-side. If this
     // browser was holding one of them, its cookies are now dead weight that
