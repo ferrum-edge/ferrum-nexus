@@ -22,6 +22,14 @@ notes remain at their respective git tags.
   stored revision and catalog keep the whole document. Agents still need the schemas, so a
   recursive document cannot be offered to agents (documented in known limitations)
   ([#856](https://github.com/ferrum-edge/ferrum-nexus/issues/856)).
+- **Turning an API's AI agents off restores its `routes` gate on the MCP endpoint.** With agents
+  on, the gateway's route validator exempts `/<namespace>/<slug>/mcp` so the MCP gateway can claim
+  it. Turning agents off rebuilt the validator from the live one and kept that exemption, so with
+  no MCP gateway left, requests of any method to that path reached the backend although the spec
+  does not declare it (and, once the API was opened with `requestable: false`, without a grant).
+  An agents-off rebuild now drops the exemption, and the path answers `400` like any other
+  undeclared route. An API already in that state is corrected by its next gateway rebuild, for
+  example turning agents on and off again.
 - The registration form's **Account type** hint now says administrator roles are granted by a
   super admin. It said "an existing admin", but only a super admin can grant or remove `admin`
   ([#844](https://github.com/ferrum-edge/ferrum-nexus/issues/844)).
