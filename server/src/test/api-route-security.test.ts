@@ -310,6 +310,7 @@ describe('API route security over a listening socket', () => {
     // the sign-in page's CAPTCHA and single sign-on configuration. The SSO
     // start and callback are browser navigations, not reads.
     const answered: string[] = [];
+    const other: string[] = [];
     const apiReads = [...reads].filter((url) => url.startsWith('/api/') && !url.includes('*'));
     assert.ok(apiReads.length >= 30, 'the full read route inventory was captured');
     for (const url of apiReads) {
@@ -317,7 +318,11 @@ describe('API route security over a listening socket', () => {
       const path = url.replace(ROUTE_PARAMETER, '00000000-0000-4000-8000-000000000001');
       const response = await socketRequest(port, 'GET', path, {});
       if (response.statusCode < 400) answered.push(url);
+      // Everything else is refused for want of a session, not for a missing
+      // row or a bad parameter, which could hide a route left unguarded.
+      else if (response.statusCode !== 401) other.push(`${url} ${response.statusCode}`);
     }
+    assert.deepEqual(other, []);
     assert.deepEqual(answered.sort(), [
       '/api/auth/captcha',
       '/api/auth/sso',

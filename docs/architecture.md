@@ -561,8 +561,10 @@ Plugin configs are closed key sets; a typo is a `400`. What Nexus sends:
 Plugins are created as `{ plugin_name, scope: 'proxy', proxy_id, enabled,
 config }` **and then associated**. A proxy-scoped config does not run until
 the proxy's own `plugins[]` lists `{ plugin_config_id }` for it. So every
-create is followed by an association write on the proxy, and every removal is
-preceded by a disassociation, both through `mutateProxy`.
+create is followed by an association step on the proxy, and every removal is
+preceded by a disassociation, both through `mutateProxy`. The association step
+writes only what is missing: Edge v1.1.0 already lists a proxy-scoped config
+when it creates it, so against it the step reads the proxy and writes nothing.
 
 **The portal owns configs by id, not by name.** `api_gateway_plugins` holds one
 row per `(api_id, role)` for the first-class roles (`auth`, `access_control`,
@@ -704,7 +706,9 @@ authorization (the holding account, not a reviewer) and the notice differ.
 ### 5.6 Publishing: a multi-write sequence with no transaction
 
 Edge has no cross-resource transaction. `publish` creates the proxy, then each
-plugin config, then associates them all in **one** `PUT /proxies/{id}`. If any
+plugin config, then associates them all in **one** step: a single
+`PUT /proxies/{id}` when the gateway has not already listed them, none when it
+has (Edge v1.1.0; see [below](#the-listen-path-is-written-last)). If any
 step fails it **rolls back what it created** (plugin configs, then the proxy,
 which cascades association rows and any config the explicit deletes missed)
 and rethrows. Nexus rows are written last, so a failed publish leaves nothing
