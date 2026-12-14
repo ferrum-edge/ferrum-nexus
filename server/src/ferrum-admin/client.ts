@@ -1337,6 +1337,13 @@ function isUnsupportedSchemaRefusal(error: unknown): boolean {
   return details?.reason === UNSUPPORTED_SCHEMA_REASON;
 }
 
+/** The gateway refused the portal's admin JWT (`401`/`403` → `EDGE_ERROR`). */
+function isAdminCredentialRejection(error: unknown): boolean {
+  if (!(error instanceof NexusError) || error.code !== 'EDGE_ERROR') return false;
+  const details = error.details as { status?: unknown } | undefined;
+  return details?.status === 401 || details?.status === 403;
+}
+
 /** Injectable dependencies of {@link createFerrumAdminClient}. */
 export interface FerrumAdminClientDeps {
   /** Admin JWT minter. Defaults to one derived from `config`. */
@@ -2334,6 +2341,7 @@ export function createFerrumAdminClient(
         let backendEgressVerified = false;
         let publicEgressGuaranteed = false;
         let backendEgressSchemaUnsupported = false;
+        let backendEgressCredentialsRejected = false;
         let backendEgressDetail: string | null = null;
         try {
           const { reading, freshness } = await readEgressPolicy(signal);
@@ -2346,6 +2354,9 @@ export function createFerrumAdminClient(
         } catch (error) {
           // Observational only. No mutation ever consults this sampled result.
           backendEgressSchemaUnsupported = isUnsupportedSchemaRefusal(error);
+          // A mismatched admin secret fails this read first; say so rather
+          // than blame the egress pairing (#841).
+          backendEgressCredentialsRejected = isAdminCredentialRejection(error);
         }
         let version: string | null = null;
         try {
@@ -2377,6 +2388,7 @@ export function createFerrumAdminClient(
           backendEgressVerified,
           publicEgressGuaranteed,
           backendEgressSchemaUnsupported,
+          backendEgressCredentialsRejected,
           backendEgressDetail,
         };
       } catch (error) {
@@ -2393,6 +2405,7 @@ export function createFerrumAdminClient(
           backendEgressVerified: false,
           publicEgressGuaranteed: false,
           backendEgressSchemaUnsupported: false,
+          backendEgressCredentialsRejected: false,
         };
       }
     },

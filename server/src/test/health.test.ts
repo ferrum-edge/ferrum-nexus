@@ -11,7 +11,7 @@ import { attestedControlPlanePolicy } from './edge-egress-attestation-fixtures.j
 import { publicEgressPolicy } from './mock-ferrum-edge.js';
 import type { DataPlaneEgressAttestation } from '../ferrum-admin/egress-policy.js';
 import type { NexusError } from '../lib/errors.js';
-import { NEXUS_VERSION, OPAQUE_ERROR } from '../routes/health.js';
+import { ADMIN_CREDENTIALS_REJECTED, NEXUS_VERSION, OPAQUE_ERROR } from '../routes/health.js';
 import { buildTestApp, type TestApp, type TestSession } from './helpers.js';
 
 const HEALTHCHECK_TIMEOUT = /HEALTHCHECK[^\n]*--timeout=(\d+)s/;
@@ -22,6 +22,7 @@ const EXPECTED_DATA_PLANES_UNSET = /NEXUS_EXPECTED_DATA_PLANES is not set/;
 const FEWER_DISTINCT_DATA_PLANES =
   /fewer distinct data planes \(node_id\) are connected to the control plane than NEXUS_EXPECTED_DATA_PLANES/;
 const UNSUPPORTED_EGRESS_SCHEMA = /backend egress policy schema this portal does not read/;
+const ADMIN_JWT_SECRET = /FERRUM_ADMIN_JWT_SECRET/;
 
 describe('health probe deadline', () => {
   it('bounds a hung version lookup and preserves normal admin deadlines', async (t) => {
@@ -348,6 +349,42 @@ describe('health endpoints', () => {
       assert.equal(anonymous.json<EdgeHealth>().reason, 'unspecified');
       assert.equal(anonymous.json<EdgeHealth>().error, null);
     }
+  });
+
+  it('names rejected admin credentials, not the egress pairing, to admins (#841)', async (t) => {
+    // Nexus and the gateway disagree on FERRUM_ADMIN_JWT_SECRET. Like Edge
+    // v1.1.0, the gateway still answers `/health` (its minimal tier) and
+    // refuses every Admin API call with 401, the egress-policy read included.
+    const gateway = createHttpServer((request, response) => {
+      response.setHeader('content-type', 'application/json');
+      if (request.url === '/health') {
+        response.end(JSON.stringify({ status: 'ok', ready: true }));
+        return;
+      }
+      response.statusCode = 401;
+      response.end(JSON.stringify({ error: 'Invalid token signature' }));
+    });
+    t.after(async () => {
+      gateway.closeAllConnections();
+      await new Promise<void>((resolve) => gateway.close(() => resolve()));
+    });
+    await new Promise<void>((resolve) => gateway.listen(0, '127.0.0.1', resolve));
+    const address = gateway.address();
+    assert.ok(address && typeof address !== 'string');
+    const portal = await buildTestApp({
+      env: { FERRUM_ADMIN_URL: `http://127.0.0.1:${address.port}` },
+    });
+    t.after(() => portal.close());
+    const operator = await portal.registerUser();
+    const detailed = await portal.authed(operator, { method: 'GET', url: '/api/health/edge' });
+    assert.equal(detailed.statusCode, 200, detailed.body);
+    const health = detailed.json<EdgeHealth>();
+    assert.equal(health.status, 'degraded');
+    assert.equal(health.error, ADMIN_CREDENTIALS_REJECTED);
+    assert.match(health.error ?? '', ADMIN_JWT_SECRET);
+    const anonymous = await portal.app.inject({ method: 'GET', url: '/api/health/edge' });
+    assert.equal(anonymous.json<EdgeHealth>().reason, 'unspecified');
+    assert.equal(anonymous.json<EdgeHealth>().error, null);
   });
 
   it('names an unsupported policy schema to admins and keeps refusing writes', async (t) => {

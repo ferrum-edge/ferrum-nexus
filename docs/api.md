@@ -345,7 +345,9 @@ backend egress policy can still degrade this unknown pairing.
 
 Backend egress admission degrades the gateway when fresh sampled policy cannot establish
 the configured profile. An admin reads `edge.reason = "backend_egress_unverified"`, with a
-bounded `edge.error` that names an unsupported policy schema; everyone else reads the
+bounded `edge.error` that names an unsupported policy schema, or says the gateway rejected
+the Nexus admin credentials when it refused the policy read (`401`/`403`: check
+`FERRUM_ADMIN_JWT_SECRET`); everyone else reads the
 generic `"unspecified"`, because the egress posture is deployment topology. This is
 HTTP-200 degraded liveness, not mutation authorization: every backend
 write obtains its own authenticated namespace policy, including compensation. The

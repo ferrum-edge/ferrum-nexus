@@ -117,6 +117,15 @@ const startedAt = Date.now();
 /** What an unauthenticated caller is told instead of the driver's message. */
 export const OPAQUE_ERROR = 'unreachable';
 
+/**
+ * An admin's `edge.error` when the gateway refused the portal's admin JWT: the
+ * same words every write's `502 EDGE_ERROR` carries, and where to look (#841).
+ */
+export const ADMIN_CREDENTIALS_REJECTED =
+  'The gateway rejected the Nexus admin credentials, so its backend egress policy could not ' +
+  'be read; check that FERRUM_ADMIN_JWT_SECRET (and FERRUM_ADMIN_JWT_ISSUER and ' +
+  "FERRUM_ADMIN_JWT_AUDIENCE, if set) match the gateway's";
+
 /** A probe result and the moment it was taken. */
 interface Probed<T> {
   value: T;
@@ -214,11 +223,13 @@ function presentEdge(
     latency_ms: result.latencyMs,
     error:
       reason === 'backend_egress_unverified'
-        ? result.backendEgressSchemaUnsupported === true
-          ? 'The gateway publishes a backend egress policy schema this portal does not read; check the Ferrum Edge compatibility record'
-          : typeof result.backendEgressDetail === 'string'
-            ? `Required backend egress policy could not be verified: ${result.backendEgressDetail}`
-            : 'Required backend egress policy could not be verified; check the configured pairing'
+        ? result.backendEgressCredentialsRejected === true
+          ? ADMIN_CREDENTIALS_REJECTED
+          : result.backendEgressSchemaUnsupported === true
+            ? 'The gateway publishes a backend egress policy schema this portal does not read; check the Ferrum Edge compatibility record'
+            : typeof result.backendEgressDetail === 'string'
+              ? `Required backend egress policy could not be verified: ${result.backendEgressDetail}`
+              : 'Required backend egress policy could not be verified; check the configured pairing'
         : result.error === null
           ? null
           : detailAllowed
