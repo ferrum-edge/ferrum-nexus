@@ -14,14 +14,12 @@ notes remain at their respective git tags.
   which that Edge labels `backend_error` (ferrum-edge/ferrum-edge#7645); it now accepts either
   token and still requires the `502`, the delivered private answer and an untouched canary
   ([#845](https://github.com/ferrum-edge/ferrum-nexus/issues/845)).
-- **The consumer revision summary no longer misses three kinds of breaking change.** A `oneOf` or
-  `anyOf` added to a request schema now counts as restricting it (it counted as zero alternatives
-  becoming two, a widening), and any change to the number of `oneOf` entries is `breaking`
-  ([#849](https://github.com/ferrum-edge/ferrum-nexus/issues/849)); an `items` schema one revision
-  omits is compared as `items: {}`, so adding `items: { type: string }` to an array is reported
-  ([#850](https://github.com/ferrum-edge/ferrum-nexus/issues/850)); and a parameter written with
-  `content` instead of `schema` has its schema compared, with a switch between the two reported as
-  `breaking` ([#851](https://github.com/ferrum-edge/ferrum-nexus/issues/851)).
+- **The API catalog moves back to its last page when the page asked for no longer exists.** If the
+  catalog shrank between pages (an API retired or unlisted), **Next page** could land past the
+  end and show "No APIs found" with the count still above zero and no way back but a reload. It
+  now asks for the last page that still exists, showing the loading state meanwhile; an empty
+  catalog still says nothing is published
+  ([#852](https://github.com/ferrum-edge/ferrum-nexus/issues/852)).
 - **Turning an API's AI agents off restores its `routes` gate on the MCP endpoint.** With agents
   on, the gateway's route validator exempts `/<namespace>/<slug>/mcp` so the MCP gateway can claim
   it. Turning agents off rebuilt the validator from the live one and kept that exemption, so with
@@ -85,6 +83,17 @@ notes remain at their respective git tags.
   "`<NAME>` must be one of 1, true, yes, on, 0, false, no, off" instead of "must be true or
   false", which named only two of the eight accepted spellings
   ([#846](https://github.com/ferrum-edge/ferrum-nexus/issues/846)).
+- **The consumer revision summary no longer misses three kinds of breaking change.** A `oneOf` or
+  `anyOf` added to a request schema now counts as restricting it (it counted as zero alternatives
+  becoming two, a widening), and any change to the number of `oneOf` entries is `breaking`
+  ([#849](https://github.com/ferrum-edge/ferrum-nexus/issues/849)); an `items` schema one revision
+  omits is compared as `items: {}`, so adding `items: { type: string }` to an array is reported
+  ([#850](https://github.com/ferrum-edge/ferrum-nexus/issues/850)); and a parameter written with
+  `content` instead of `schema` has its schema compared, with a switch between the two reported as
+  `breaking` ([#851](https://github.com/ferrum-edge/ferrum-nexus/issues/851)). A media type is
+  compared by its own `schema`, the one the gateway enforces; one whose schema cannot be read (a
+  `$ref` that cannot be followed and no `schema` beside it) is reported as a `breaking` change
+  instead of being skipped.
 - **Operations guide corrections.** The outbox section lists the `address-released` and
   `recipient-address-changed` values a `failed` row can carry (nothing was sent, and re-driving
   fails the same way), and the re-drive runbook leaves them out
