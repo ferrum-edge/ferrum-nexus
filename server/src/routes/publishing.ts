@@ -25,7 +25,6 @@ import {
   MAX_CORS_ORIGINS,
   MAX_RATE_LIMIT_REQUESTS,
   MAX_RATE_LIMIT_WINDOW_SECONDS,
-  MAX_SPEC_BYTES,
   MAX_UPSTREAM_URL_LENGTH,
   SPEC_ENFORCEMENT_LEVELS,
   type ApiUsageResponse,
@@ -82,8 +81,18 @@ export interface PublishingRoutesOptions {
   apiViewers: ApiViewersService;
 }
 
-/** Character ceiling on an uploaded document; the byte check lives in `oas.ts`. */
-const specField = z.string().min(1).max(MAX_SPEC_BYTES);
+/**
+ * An uploaded document. Its size is checked in bytes, by `parseOpenApiSpec`
+ * in `oas.ts`, which answers `SPEC_INVALID` naming the `MAX_SPEC_BYTES` limit.
+ *
+ * No `.max()` here (ferrum-nexus#812): zod counts UTF-16 code units, so a
+ * character ceiling at the byte constant answered an ASCII document one byte
+ * over 2 MiB with `VALIDATION_FAILED` ("characters") instead of the documented
+ * `SPEC_INVALID`. A document never has more characters than UTF-8 bytes, so the
+ * byte check refuses everything the ceiling did; the 4 MiB request body limit
+ * still bounds what reaches it.
+ */
+const specField = z.string().min(1);
 
 /**
  * The route config every **mutating** route here shares.

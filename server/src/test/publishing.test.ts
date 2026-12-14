@@ -5,6 +5,7 @@ import type { LightMyRequestResponse } from 'fastify';
 
 import {
   aclGroupForApi,
+  MAX_SPEC_BYTES,
   MAX_SPEC_DEPTH,
   MAX_API_SLUG_LENGTH,
   slugify,
@@ -5979,5 +5980,107 @@ describe('publishing rate limit', () => {
       const response = await harness.authed(first, { method: 'GET', url: '/api/apis' });
       assert.equal(response.statusCode, 200, response.body);
     }
+  });
+});
+
+/**
+ * The 2 MiB document limit is a UTF-8 byte limit, refused with `SPEC_INVALID`
+ * naming it (ferrum-nexus#812). The request schema used to carry a character
+ * ceiling at the same constant, so an ASCII document one byte over got
+ * `VALIDATION_FAILED` ("characters") instead.
+ */
+describe('the 2 MiB OpenAPI document limit', () => {
+  let harness: TestApp;
+  let provider: TestSession;
+  let apiId: string;
+
+  /** `SAMPLE_SPEC_YAML` padded with a trailing comment to exactly `bytes` UTF-8 bytes. */
+  function asciiSpecOf(bytes: number): string {
+    const head = `${SAMPLE_SPEC_YAML.trimEnd()}\n# `;
+    const spec = head + 'x'.repeat(bytes - Buffer.byteLength(head, 'utf8'));
+    assert.equal(Buffer.byteLength(spec, 'utf8'), bytes);
+    assert.equal(spec.length, bytes, 'ASCII: one character per byte');
+    return spec;
+  }
+
+  function assertSizeRefusal(response: LightMyRequestResponse, bytes: number): void {
+    assert.equal(response.statusCode, 400, response.body);
+    const body = response.json<ApiErrorBody>();
+    assert.equal(body.error.code, 'SPEC_INVALID', response.body);
+    assert.deepEqual(body.error.details, { bytes, limit: MAX_SPEC_BYTES });
+  }
+
+  before(async () => {
+    harness = await buildTestApp();
+    await harness.registerUser({ email: 'spec-size-founder@example.test' });
+    provider = await harness.registerUser({
+      email: 'spec-size-provider@example.test',
+      role: 'provider',
+    });
+    const published = await harness.authed(provider, {
+      method: 'POST',
+      url: '/api/apis',
+      payload: {
+        name: 'Spec size',
+        slug: 'spec-size',
+        spec: SAMPLE_SPEC_YAML,
+        auth_plugin: 'key_auth',
+        requestable: true,
+        visibility: 'public',
+      },
+    });
+    assert.equal(published.statusCode, 201, published.body);
+    apiId = published.json<PublishApiResponse>().api.id;
+  });
+
+  after(async () => {
+    await harness.close();
+  });
+
+  it('refuses an ASCII document one byte over with SPEC_INVALID on publish, replace and diff', async () => {
+    const over = MAX_SPEC_BYTES + 1;
+    const spec = asciiSpecOf(over);
+
+    const publish = await harness.authed(provider, {
+      method: 'POST',
+      url: '/api/apis',
+      payload: {
+        name: 'Too big',
+        slug: 'spec-size-over',
+        spec,
+        auth_plugin: 'key_auth',
+        requestable: true,
+        visibility: 'public',
+      },
+    });
+    assertSizeRefusal(publish, over);
+    assert.equal(harness.edge.proxyByName('nexus-spec-size-over'), undefined);
+
+    const replace = await harness.authed(provider, {
+      method: 'PUT',
+      url: `/api/apis/${apiId}/spec`,
+      payload: { spec },
+    });
+    assertSizeRefusal(replace, over);
+
+    const diff = await harness.authed(provider, {
+      method: 'POST',
+      url: `/api/apis/${apiId}/spec/diff`,
+      payload: { spec },
+    });
+    assertSizeRefusal(diff, over);
+  });
+
+  it('refuses a multi-byte document under 2 MiB characters but over 2 MiB bytes the same way', async () => {
+    const head = `${SAMPLE_SPEC_YAML.trimEnd()}\n# `;
+    const spec = head + '\u00e9'.repeat(1_200_000);
+    const bytes = Buffer.byteLength(spec, 'utf8');
+    assert.ok(spec.length < MAX_SPEC_BYTES && bytes > MAX_SPEC_BYTES);
+    const replace = await harness.authed(provider, {
+      method: 'PUT',
+      url: `/api/apis/${apiId}/spec`,
+      payload: { spec },
+    });
+    assertSizeRefusal(replace, bytes);
   });
 });

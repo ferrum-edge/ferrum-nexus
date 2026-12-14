@@ -9,6 +9,13 @@ notes remain at their respective git tags.
 
 ### Fixed
 
+- **An OpenAPI document over 2 MiB is refused with `SPEC_INVALID`, as documented.**
+  The request schema also capped the document at 2,097,152 _characters_, so an
+  ordinary ASCII document one byte over the limit got `400 VALIDATION_FAILED`
+  (`too_big`, "characters") on publish, spec replace and spec diff. The
+  character cap is gone; the byte check answers `400 SPEC_INVALID` with
+  `details: { bytes, limit }` for every document over 2 MiB of UTF-8
+  ([#812](https://github.com/ferrum-edge/ferrum-nexus/issues/812)).
 - The Plugins tab and the provider guide no longer say a saved plugin is "live
   immediately". On a gateway with separate control and data planes each data
   plane applies the change at its next configuration sync, so the tab, the save
