@@ -709,10 +709,13 @@ Edge has no cross-resource transaction. `publish` creates the proxy, then each
 plugin config, then associates them all in **one** step: a single
 `PUT /proxies/{id}` when the gateway has not already listed them, none when it
 has (Edge v1.1.0; see [below](#the-listen-path-is-written-last)). If any
-step fails it **rolls back what it created** (plugin configs, then the proxy,
-which cascades association rows and any config the explicit deletes missed)
-and rethrows. Nexus rows are written last, so a failed publish leaves nothing
-on either side.
+step fails it **rolls back what it created**, best effort, and rethrows: the
+proxy first (which cascades its configs, association rows and, for `routes`,
+the spec), then any config the cascade missed. Nexus rows are written last, so
+a failed publish leaves nothing on the Nexus side. If the proxy delete fails,
+the proxy stays on the gateway with every plugin attached, so it stays gated,
+and `api.publish_rollback` records it with `withdrawn: false` (see the
+operations guide's repairs).
 
 ```
 apis row ─── proxy          name `nexus-<slug>`, listen_path `/<namespace>/<slug>`
