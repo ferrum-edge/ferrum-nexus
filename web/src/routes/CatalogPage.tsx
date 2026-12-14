@@ -1,6 +1,8 @@
 import { Link } from '@tanstack/react-router';
-import { useState, type ReactElement } from 'react';
+import { useEffect, useRef, useState, type ReactElement } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import { AUTH_PLUGIN_LABELS, DEFAULT_PAGE_SIZE, type CatalogApi } from '@ferrum-nexus/shared';
+import { queryKeys } from '../hooks/keys';
 import { useCatalog } from '../hooks/useCatalog';
 import { Badge } from '../components/ui/Badge';
 import { Card, PageHeader } from '../components/ui/Card';
@@ -84,14 +86,41 @@ export function CatalogPage(): ReactElement {
   const [offset, setOffset] = useState(0);
   const limit = DEFAULT_PAGE_SIZE;
 
-  const query = useCatalog({
-    limit,
-    offset,
-    ...(search.trim() ? { q: search.trim() } : {}),
-  });
+  const queryClient = useQueryClient();
+  const term = search.trim();
+  const query = useCatalog({ limit, offset, ...(term ? { q: term } : {}) });
 
   const items = query.data?.items ?? [];
   const total = query.data?.total ?? 0;
+  // The catalog can shrink between pages (an API retired, unlisted or
+  // removed), leaving the page asked for past the end. Then the page moves to
+  // the last page that still exists rather than claim nothing is published,
+  // showing the loading state throughout. Only an answer fetched since the
+  // user got here decides: a cached one (fresh for 30 seconds) is asked again
+  // first, as the page may exist once more. Only an empty page counts, whatever
+  // its count says: the stores count and read separately, so an API leaving
+  // or arriving between the two leaves the count one off either way.
+  const beyondTheEnd = query.isSuccess && offset > 0 && items.length === 0;
+  const arrivedAt = useRef(0);
+  useEffect(() => {
+    arrivedAt.current = Date.now();
+  }, [offset, term]);
+  const { isFetching, dataUpdatedAt, refetch } = query;
+  useEffect(() => {
+    if (!beyondTheEnd || isFetching) return;
+    if (dataUpdatedAt < arrivedAt.current) {
+      void refetch();
+      return;
+    }
+    // The last page the count leaves, and never this page again.
+    const last = Math.max(0, Math.min((Math.ceil(total / limit) - 1) * limit, offset - limit));
+    // That page may be cached from before the catalog shrank: fetch it anew.
+    queryClient.removeQueries({
+      queryKey: queryKeys.catalog.list({ limit, offset: last, ...(term ? { q: term } : {}) }),
+      exact: true,
+    });
+    setOffset(last);
+  }, [beyondTheEnd, isFetching, dataUpdatedAt, refetch, total, offset, limit, term, queryClient]);
 
   return (
     <>
@@ -110,7 +139,7 @@ export function CatalogPage(): ReactElement {
             setOffset(0);
           }}
         />
-        {query.isLoading || query.isError ? null : (
+        {query.isPending || query.isError ? null : (
           <p className="text-xs text-fg-subtle tabular-nums">
             {total} {total === 1 ? 'API' : 'APIs'}
             {search.trim() ? ' matching' : null}
@@ -118,7 +147,8 @@ export function CatalogPage(): ReactElement {
         )}
       </div>
 
-      {query.isLoading ? (
+      {/* Pending includes a fetch paused while offline, which is not loading. */}
+      {query.isPending || beyondTheEnd ? (
         <>
           <span role="status" className="sr-only">
             Loading catalog
