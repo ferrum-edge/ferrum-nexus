@@ -224,15 +224,64 @@ describe('catalog browsing', () => {
       .mockResolvedValueOnce({ items: [], total: DEFAULT_PAGE_SIZE })
       .mockImplementationOnce(() => firstPage.promise);
     renderPage(<CatalogPage />);
-    fireEvent.click(await screen.findByRole('button', { name: 'Next page' }));
+    const next = await screen.findByRole('button', { name: 'Next page' });
+    // Every node added on the way, however briefly it stays.
+    const shown: string[] = [];
+    const observer = new MutationObserver((records) => {
+      for (const record of records) {
+        for (const node of record.addedNodes) shown.push(node.textContent ?? '');
+      }
+    });
+    observer.observe(document.body, { childList: true, subtree: true, characterData: true });
+    fireEvent.click(next);
     await waitFor(() =>
       expect(catalogApi.list).toHaveBeenLastCalledWith({ limit: DEFAULT_PAGE_SIZE, offset: 0 }),
     );
-    expect(screen.queryByText('No APIs found')).not.toBeInTheDocument();
     await act(async () => {
       firstPage.resolve({ items, total: DEFAULT_PAGE_SIZE });
     });
     await screen.findByRole('heading', { name: 'Item 0' });
+    observer.disconnect();
+    expect(shown.some((text) => text.includes('No APIs found'))).toBe(false);
+    expect(shown.some((text) => text.includes('Nothing has been published'))).toBe(false);
+  });
+
+  it('asks again for a cached page rather than trust it while correcting (#852)', async () => {
+    const items = Array.from({ length: DEFAULT_PAGE_SIZE }, (_, index) =>
+      catalogEntry({ id: `api-${index}`, slug: `item-${index}`, name: `Item ${index}` }),
+    );
+    const extra = catalogEntry({ id: 'api-extra', slug: 'item-extra', name: 'Item extra' });
+    vi.mocked(catalogApi.list)
+      .mockResolvedValueOnce({ items, total: DEFAULT_PAGE_SIZE + 1 })
+      // One API left: page two is past the end, and page one (cached with a
+      // count of 26) is asked for anew.
+      .mockResolvedValueOnce({ items: [], total: DEFAULT_PAGE_SIZE })
+      .mockResolvedValueOnce({ items, total: DEFAULT_PAGE_SIZE + 1 })
+      // It came back: page two, cached empty, exists again.
+      .mockResolvedValueOnce({ items: [extra], total: DEFAULT_PAGE_SIZE + 1 });
+    // As in production, where a page stays fresh for 30 seconds.
+    renderPage(<CatalogPage />, { staleTime: 30_000 });
+    fireEvent.click(await screen.findByRole('button', { name: 'Next page' }));
+    await waitFor(() => expect(catalogApi.list).toHaveBeenCalledTimes(3));
+    expect(catalogApi.list).toHaveBeenLastCalledWith({ limit: DEFAULT_PAGE_SIZE, offset: 0 });
+    fireEvent.click(await screen.findByRole('button', { name: 'Next page' }));
+    expect(await screen.findByRole('heading', { name: 'Item extra' })).toBeInTheDocument();
+    expect(catalogApi.list).toHaveBeenCalledTimes(4);
+    expect(catalogApi.list).toHaveBeenLastCalledWith({
+      limit: DEFAULT_PAGE_SIZE,
+      offset: DEFAULT_PAGE_SIZE,
+    });
+  });
+
+  it('shows the empty state, not a cached page, when the catalog empties (#852)', async () => {
+    vi.mocked(catalogApi.list)
+      .mockResolvedValueOnce({ items: [catalogEntry()], total: DEFAULT_PAGE_SIZE + 1 })
+      .mockResolvedValue({ items: [], total: 0 });
+    renderPage(<CatalogPage />, { staleTime: 30_000 });
+    fireEvent.click(await screen.findByRole('button', { name: 'Next page' }));
+    await screen.findByText('Nothing has been published to this portal yet.');
+    expect(catalogApi.list).toHaveBeenCalledTimes(3);
+    expect(catalogApi.list).toHaveBeenLastCalledWith({ limit: DEFAULT_PAGE_SIZE, offset: 0 });
   });
 
   it('still says nothing is published when the whole catalog empties (#852)', async () => {
