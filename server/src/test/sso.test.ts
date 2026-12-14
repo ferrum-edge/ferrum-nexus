@@ -2119,6 +2119,24 @@ describe('single sign-on organization mapping and deprovisioning', () => {
       'the refused sign-in left the reset link alone',
     );
 
+    // Deployment-wide, not per provider (known-limitations.md): a provider
+    // entry carrying the key is refused.
+    const perProvider = await h.authed(founder, {
+      method: 'PUT',
+      url: '/api/admin/sso',
+      payload: { providers: [{ id: 'partner', deprovision_on_access_loss: true }] },
+    });
+    assert.equal(perProvider.statusCode, 400, perProvider.body);
+    assert.ok(
+      perProvider
+        .json<{ error: { details: { path: string; code: string }[] } }>()
+        .error.details.some(
+          (detail) =>
+            detail.path === 'providers.0.deprovision_on_access_loss' &&
+            detail.code === 'unrecognized_keys',
+        ),
+      perProvider.body,
+    );
     const enable = await h.authed(founder, {
       method: 'PUT',
       url: '/api/admin/sso',

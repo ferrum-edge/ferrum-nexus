@@ -77,6 +77,10 @@ notes remain at their respective git tags.
   Path Item with an equivalent reference is no longer listed as a removal. A
   path whose reference cannot be followed makes the comparison incomplete
   (#806).
+- **Single sign-on deprovisioning is deployment-wide.** `docs/known-limitations.md` described
+  `deprovision_on_access_loss` as a per-provider setting. It is one deployment-wide setting that
+  applies to every provider; a provider entry carrying the key is refused
+  ([#835](https://github.com/ferrum-edge/ferrum-nexus/issues/835)).
 - **Provider guide corrections.** The Usage card's backend states now list all
   five (Healthy and Unavailable were each missing from one place), and only a
   target removed by health checking shows a start time

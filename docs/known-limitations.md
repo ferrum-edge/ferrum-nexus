@@ -50,9 +50,10 @@ releases. A limitation that is lifted is removed here in the same change.
 - **No SCIM and no back-channel logout.** Nexus receives no provisioning or logout events
   from the identity provider and never polls it. It acts only when someone completes a
   sign-in with a valid ID token. If that token's claims map to no role, the sign-in is
-  refused; only when the provider has `deprovision_on_access_loss` turned on is the
-  account also disabled, its sessions ended and its gateway revocation queued (never for
-  a `super_admin`). When the provider itself refuses the sign-in, as it does for a user
+  refused; only when `deprovision_on_access_loss` is turned on is the account also
+  disabled, its sessions ended and its gateway revocation queued (never for a
+  `super_admin`). That setting is deployment-wide: it applies to every provider, and there
+  is no per-provider switch. When the provider itself refuses the sign-in, as it does for a user
   disabled or removed there, Nexus sees only an error and changes nothing. So
   offboarding someone at the provider alone leaves their Nexus sessions until they
   expire and their gateway credentials working: disable the account in Nexus as part of
