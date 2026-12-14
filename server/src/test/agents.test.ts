@@ -243,6 +243,120 @@ describe('agent publishing and Nexus authorization', () => {
     );
   });
 
+  it('drops the MCP endpoint bypass from the route gate when agents are turned off', async () => {
+    const { api } = await publish();
+    const proxyId = api.ferrum_proxy_id;
+    assert.ok(proxyId);
+    const validatorBypass = (): unknown[] =>
+      harness.edge
+        .effectivePluginsForProxy(proxyId)
+        .filter((item) => item.plugin_name === 'openapi_validator')
+        .map((item) => (item.config as Record<string, unknown>).bypass);
+    const embeddedBypass = (): unknown[] => {
+      const embedded = harness.edge.apiSpecForProxy(proxyId)?.document['x-ferrum-plugins'];
+      return (Array.isArray(embedded) ? embedded : [])
+        .filter((item: { plugin_name?: unknown }) => item.plugin_name === 'openapi_validator')
+        .map((item: { config?: Record<string, unknown> }) => item.config?.bypass);
+    };
+    const endpoint = `^/nexus/${api.slug.replaceAll('-', '\\-')}/mcp$`;
+    assert.deepEqual(validatorBypass(), [{ paths: [endpoint] }]);
+
+    const off = await harness.authed(provider, {
+      method: 'PATCH',
+      url: `/api/apis/${api.id}`,
+      payload: { agents: null },
+    });
+    assert.equal(off.statusCode, 200, off.body);
+    assert.equal(
+      harness.edge
+        .effectivePluginsForProxy(proxyId)
+        .some((item) => item.plugin_name === 'mcp_gateway'),
+      false,
+    );
+    // No mcp_gateway claims the endpoint any more, so the route gate must
+    // refuse it like any other undeclared path.
+    assert.deepEqual(validatorBypass(), [undefined]);
+    assert.deepEqual(embeddedBypass(), [undefined]);
+
+    // Opening the API rebuilds from the live validator again; nothing returns.
+    const opened = await harness.authed(provider, {
+      method: 'PATCH',
+      url: `/api/apis/${api.id}`,
+      payload: { requestable: false },
+    });
+    assert.equal(opened.statusCode, 200, opened.body);
+    assert.deepEqual(validatorBypass(), [undefined]);
+    assert.deepEqual(embeddedBypass(), [undefined]);
+
+    // The deployment is portal-shaped again: a conversion, which first
+    // checks the original deployment matches its catalog revision, proceeds.
+    const converted = await harness.authed(provider, {
+      method: 'PATCH',
+      url: `/api/apis/${api.id}`,
+      payload: { spec_enforcement: 'docs_only' },
+    });
+    assert.equal(converted.statusCode, 200, converted.body);
+
+    // Turning agents back on restores the exact endpoint exemption.
+    const routes = await harness.authed(provider, {
+      method: 'PATCH',
+      url: `/api/apis/${api.id}`,
+      payload: { spec_enforcement: 'routes', requestable: true, agents: AGENTS },
+    });
+    assert.equal(routes.statusCode, 200, routes.body);
+    const reproxied = (await harness.store.apis.findById(api.id))?.ferrum_proxy_id;
+    assert.equal(reproxied, proxyId);
+    assert.deepEqual(validatorBypass(), [{ paths: [endpoint] }]);
+  });
+
+  it('clears an MCP endpoint bypass an earlier agents-off rebuild left behind', async () => {
+    const { api } = await publish();
+    const proxyId = api.ferrum_proxy_id;
+    assert.ok(proxyId);
+    const off = async (): Promise<void> => {
+      const response = await harness.authed(provider, {
+        method: 'PATCH',
+        url: `/api/apis/${api.id}`,
+        payload: { agents: null },
+      });
+      assert.equal(response.statusCode, 200, response.body);
+    };
+    await off();
+    // Put back what an agents-off rebuild before this fix wrote: the live
+    // validator and the stored document both still carry the agent bypass.
+    const stale = { paths: [`^/nexus/${api.slug.replaceAll('-', '\\-')}/mcp$`] };
+    const [entry] = [...harness.edge.pluginConfigs.entries()].filter(
+      ([, config]) => config.proxy_id === proxyId && config.plugin_name === 'openapi_validator',
+    );
+    assert.ok(entry);
+    harness.edge.pluginConfigs.set(entry[0], {
+      ...entry[1],
+      config: { ...(entry[1].config as Record<string, unknown>), bypass: stale },
+    });
+    const stored = harness.edge.apiSpecForProxy(proxyId);
+    assert.ok(stored);
+    const embedded = stored.document['x-ferrum-plugins'] as { config: Record<string, unknown> }[];
+    assert.equal(embedded.length, 1);
+    embedded[0]!.config = { ...embedded[0]!.config, bypass: stale };
+
+    const on = await harness.authed(provider, {
+      method: 'PATCH',
+      url: `/api/apis/${api.id}`,
+      payload: { agents: AGENTS },
+    });
+    assert.equal(on.statusCode, 200, on.body);
+    await off();
+    const validators = harness.edge
+      .effectivePluginsForProxy(proxyId)
+      .filter((item) => item.plugin_name === 'openapi_validator');
+    assert.equal(validators.length, 1);
+    assert.equal((validators[0]?.config as Record<string, unknown>).bypass, undefined);
+    const rebuilt = harness.edge.apiSpecForProxy(proxyId)?.document['x-ferrum-plugins'] as {
+      config: Record<string, unknown>;
+    }[];
+    assert.equal(rebuilt[0]?.config.bypass, undefined);
+  });
+
   it('validates before hashing and audits fallbacks on create and PATCH', async () => {
     const expensiveSpec = hashFallbackDocument();
     const invalidDocument = await harness.authed(provider, {

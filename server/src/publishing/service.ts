@@ -6398,7 +6398,16 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
 
   /* ── Spec-owned proxies (`routes` mode) ───────────────────────────────── */
 
-  /** Carry generated resource/config fields; the owner alone regenerates operation schemas. */
+  /**
+   * Carry generated resource/config fields; the owner alone regenerates operation schemas.
+   *
+   * Every caller builds an API with agents off, whose route gate has no
+   * exemption: `bypass` is dropped. The live validator may still be the one an
+   * agents-on build wrote, whose bypass let the MCP endpoint past the gate for
+   * `mcp_gateway` to claim. With no `mcp_gateway` left, carrying it would
+   * forward that path to the backend undeclared. {@link deploymentMatches}
+   * likewise refuses any bypass on an agents-off validator.
+   */
   function preserveRouteValidator(
     document: Record<string, unknown>,
     plugins: EdgePluginConfig[],
@@ -6413,6 +6422,7 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
     if (!validator) return document;
     const config = { ...(validator.config as Record<string, unknown>) };
     delete config.operations;
+    delete config.bypass;
     return {
       ...document,
       'x-ferrum-plugins': [

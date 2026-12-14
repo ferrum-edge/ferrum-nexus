@@ -75,6 +75,8 @@ Nexus embeds `openapi_validator` with `enforcement_mode: block`, request/respons
 validation false, `fail_on_unknown_operation: true`, literal-prefix operation
 matchers and `bypass.paths` containing only the anchored exact MCP endpoint.
 This preserves the REST route gate while the MCP gateway claims that endpoint.
+Turning agents off rebuilds the validator without any `bypass`, so the endpoint is
+then refused with `400` like every other undeclared path.
 The governor, shield and budget each have an exact-path trigger. Transcript audit
 sinks and remote approval configuration remain operator-owned.
 
