@@ -389,6 +389,21 @@ const SCHEMA_KEYWORDS: ReadonlySet<string> = new Set([
   'contentSchema',
 ]);
 
+/** The subschemas a schema's own keywords hold (not its `$ref` target). */
+function schemaMembers(schema: Record<string, unknown>): unknown[] {
+  const members: unknown[] = [];
+  for (const [keyword, value] of Object.entries(schema)) {
+    if (SCHEMA_MAP_KEYWORDS.has(keyword) && isRecord(value)) {
+      for (const child of Object.values(value)) members.push(child);
+    } else if ((SCHEMA_LIST_KEYWORDS.has(keyword) || keyword === 'items') && Array.isArray(value)) {
+      for (const child of value) members.push(child);
+    } else if (SCHEMA_KEYWORDS.has(keyword)) {
+      members.push(value);
+    }
+  }
+  return members;
+}
+
 /** A URI without its fragment. */
 function withoutFragment(uri: URL): string {
   const copy = new URL(uri.href);
@@ -411,44 +426,77 @@ function withoutFragment(uri: URL): string {
  * - for each `paths` entry, through its Path Item `$ref`s: the parameters
  *   left once the operation's override the Path Item's (same `name` and
  *   `in`), except `Accept`, `Content-Type` and `Authorization` headers and
- *   any written with `content`, and each one's `schema`; the request body's
- *   and each response's media type `schema`s, through their `$ref`s;
+ *   any written with `content` or with a `style` that is not a string or an
+ *   `explode` that is not a boolean, and each one's `schema`; the request
+ *   body's and each response's media type `schema`s, through their `$ref`s,
+ *   and the request body's multipart encoding header schemas;
  * - within a schema, only the keywords that hold schemas (`properties`,
  *   `items`, `allOf`, `not`, …), never `example`, `enum` or `default`;
  * - a `$ref` resolved as Edge resolves one: against the base URI any `$id`
- *   sets, the fragment percent-decoded before it is split into a JSON
- *   pointer, and a plain-name fragment an OpenAPI 3.1 `$anchor`.
+ *   sets (a target inside a nested resource keeps that resource's base), the
+ *   fragment percent-decoded before it is split into a JSON pointer, and a
+ *   plain-name fragment an `$anchor` (or an OpenAPI 3.0 fragment-only `$id`),
+ *   identifiers counted only where they sit in a schema, never in an example.
  *
  * Iterative, each schema visited once, so it is linear in the document and no
  * nesting depth reaches the stack.
  */
 export function hasOperationReferenceCycle(document: Record<string, unknown>): boolean {
-  // Every `$id` resource and `$anchor`, by absolute URI, in one walk.
+  // Every `$id` resource and `$anchor`, by absolute URI, indexed as Edge
+  // indexes them: only in schemas (a `schema`, a `schemas` or `definitions`
+  // map, and what their schema keywords hold), never in an `example`, so an
+  // identifier inside example data binds nothing. `enclosing` is the base each
+  // schema sits in, before its own `$id`: the base a `$ref` into it, through
+  // any enclosing resource, carries on with.
   const resources = new Map<string, object>([[DOCUMENT_URI, document]]);
   const anchors = new Map<string, object>();
-  const indexed = new Set<object>();
-  const pending: { node: unknown; base: string }[] = [{ node: document, base: DOCUMENT_URI }];
-  while (pending.length > 0) {
-    const { node, base } = pending.pop()!;
-    if (typeof node !== 'object' || node === null || indexed.has(node)) continue;
-    indexed.add(node);
-    let childBase = base;
-    if (!Array.isArray(node)) {
-      const id = ownMember(node, '$id');
-      if (typeof id === 'string') {
-        try {
-          childBase = withoutFragment(new URL(id, base));
-          if (!resources.has(childBase)) resources.set(childBase, node);
-        } catch {
-          // Not a URI: Edge refuses the document for it anyway.
-        }
-      }
-      const anchor = ownMember(node, '$anchor');
-      const key = `${childBase}#${String(anchor)}`;
-      if (typeof anchor === 'string' && !anchors.has(key)) anchors.set(key, node);
+  const enclosing = new Map<object, string>();
+  const entries: { node: unknown; base: string }[] = [];
+  const structural: unknown[] = [document];
+  const walked = new Set<object>();
+  while (structural.length > 0) {
+    const node = structural.pop();
+    if (typeof node !== 'object' || node === null || walked.has(node)) continue;
+    walked.add(node);
+    if (Array.isArray(node)) {
+      for (const child of node) structural.push(child);
+      continue;
     }
-    const children: unknown[] = Array.isArray(node) ? node : Object.values(node);
-    for (const child of children) pending.push({ node: child, base: childBase });
+    for (const [key, value] of Object.entries(node)) {
+      if (key === 'example' || key === 'examples') continue;
+      if (key === 'schema') {
+        entries.push({ node: value, base: DOCUMENT_URI });
+      } else if ((key === 'schemas' || key === 'definitions') && isRecord(value)) {
+        for (const schema of Object.values(value))
+          entries.push({ node: schema, base: DOCUMENT_URI });
+      } else {
+        structural.push(value);
+      }
+    }
+  }
+  while (entries.length > 0) {
+    const { node, base } = entries.pop()!;
+    if (!isRecord(node) || enclosing.has(node)) continue;
+    enclosing.set(node, base);
+    let own = base;
+    const id = ownMember(node, '$id');
+    if (typeof id === 'string') {
+      try {
+        const uri = new URL(id, base);
+        own = withoutFragment(uri);
+        if (!resources.has(own)) resources.set(own, node);
+        // OpenAPI 3.0: a fragment-only `$id` names a plain-name anchor.
+        const name = decodeURIComponent(uri.hash.slice(1));
+        if (name !== '' && !anchors.has(`${own}#${name}`)) anchors.set(`${own}#${name}`, node);
+      } catch {
+        // Not a URI: Edge refuses the document for it anyway.
+      }
+    }
+    const anchor = ownMember(node, '$anchor');
+    if (typeof anchor === 'string' && !anchors.has(`${own}#${anchor}`)) {
+      anchors.set(`${own}#${anchor}`, node);
+    }
+    for (const child of schemaMembers(node)) entries.push({ node: child, base: own });
   }
 
   /** A `$ref` target and the base its own references resolve against. */
@@ -464,17 +512,19 @@ export function hasOperationReferenceCycle(document: Record<string, unknown>): b
     const resource = withoutFragment(uri);
     const root = resources.get(resource);
     if (root === undefined) return null;
-    if (fragment === '') return { target: root, base: resource };
-    if (!fragment.startsWith('/')) {
-      const anchored = anchors.get(`${resource}#${fragment}`);
-      return anchored === undefined ? null : { target: anchored, base: resource };
+    let target: unknown = root;
+    if (fragment !== '' && !fragment.startsWith('/')) {
+      target = anchors.get(`${resource}#${fragment}`);
+      if (target === undefined) return null;
+    } else if (fragment !== '') {
+      for (const token of fragment.slice(1).split('/')) {
+        if (typeof target !== 'object' || target === null) return null;
+        target = ownMember(target, token.replace(TILDE_ONE, '/').replace(TILDE_ZERO, '~'));
+      }
     }
-    let node: unknown = root;
-    for (const token of fragment.slice(1).split('/')) {
-      if (typeof node !== 'object' || node === null) return null;
-      node = ownMember(node, token.replace(TILDE_ONE, '/').replace(TILDE_ZERO, '~'));
-    }
-    return { target: node, base: resource };
+    const within =
+      typeof target === 'object' && target !== null ? enclosing.get(target) : undefined;
+    return { target, base: within ?? resource };
   };
 
   // A Reference Object (`requestBody`, a response, a parameter, a Path Item)
@@ -508,6 +558,27 @@ export function hasOperationReferenceCycle(document: Record<string, unknown>): b
       if (isRecord(media)) roots.push(ownMember(media, 'schema'));
     }
   };
+  // A request body's media types also expand their multipart encoding
+  // headers (`encoding.<property>.headers`): each header's `schema`, or the
+  // `schema` of its one `content` media type. `cycle` as above.
+  const encodingHeaderSchemas = (body: Record<string, unknown>): boolean => {
+    const content = ownMember(body, 'content');
+    for (const media of isRecord(content) ? Object.values(content) : []) {
+      if (!isRecord(media) || ownMember(media, 'schema') === undefined) continue;
+      const encoding = ownMember(media, 'encoding');
+      for (const property of isRecord(encoding) ? Object.values(encoding) : []) {
+        const headers = isRecord(property) ? ownMember(property, 'headers') : undefined;
+        for (const header of isRecord(headers) ? Object.values(headers) : []) {
+          const resolved = dereference(header);
+          if (resolved === CYCLE) return true;
+          if (resolved === null) continue;
+          roots.push(ownMember(resolved, 'schema'));
+          mediaSchemas(resolved);
+        }
+      }
+    }
+    return false;
+  };
   const paths = ownMember(document, 'paths');
   for (const [template, entry] of isRecord(paths) ? Object.entries(paths) : []) {
     if (template.startsWith('x-')) continue;
@@ -540,11 +611,20 @@ export function hasOperationReferenceCycle(document: Record<string, unknown>): b
           continue;
         }
         if (ownMember(parameter, 'content') !== undefined) continue;
+        // Edge leaves a parameter whose `style` is not a string, or whose
+        // `explode` is not a boolean, unvalidated before it reads the schema.
+        const style = ownMember(parameter, 'style');
+        const explode = ownMember(parameter, 'explode');
+        if (style !== undefined && typeof style !== 'string') continue;
+        if (explode !== undefined && typeof explode !== 'boolean') continue;
         roots.push(ownMember(parameter, 'schema'));
       }
       const body = dereference(ownMember(operation, 'requestBody'));
       if (body === CYCLE) return true;
-      if (body !== null) mediaSchemas(body);
+      if (body !== null) {
+        mediaSchemas(body);
+        if (encodingHeaderSchemas(body)) return true;
+      }
       const responses = ownMember(operation, 'responses');
       for (const response of isRecord(responses) ? Object.values(responses) : []) {
         const resolved = dereference(response);
@@ -557,7 +637,10 @@ export function hasOperationReferenceCycle(document: Record<string, unknown>): b
   // Depth-first over schemas: a schema's subschemas, and its `$ref` target.
   // Members alone never loop (a YAML alias cycle is refused on upload), so a
   // loop is a reference re-entering a schema still open on the walk.
-  const subschemas = (schema: object, base: string): { node: unknown; base: string }[] => {
+  const subschemas = (
+    schema: Record<string, unknown>,
+    base: string,
+  ): { node: unknown; base: string }[] => {
     if (Array.isArray(schema)) return [];
     let own = base;
     const id = ownMember(schema, '$id');
@@ -568,19 +651,7 @@ export function hasOperationReferenceCycle(document: Record<string, unknown>): b
         // As above.
       }
     }
-    const next: { node: unknown; base: string }[] = [];
-    for (const [keyword, value] of Object.entries(schema)) {
-      if (SCHEMA_MAP_KEYWORDS.has(keyword) && isRecord(value)) {
-        for (const child of Object.values(value)) next.push({ node: child, base: own });
-      } else if (
-        (SCHEMA_LIST_KEYWORDS.has(keyword) || keyword === 'items') &&
-        Array.isArray(value)
-      ) {
-        for (const child of value) next.push({ node: child, base: own });
-      } else if (SCHEMA_KEYWORDS.has(keyword)) {
-        next.push({ node: value, base: own });
-      }
-    }
+    const next = schemaMembers(schema).map((node) => ({ node, base: own }));
     const ref = ownMember(schema, '$ref');
     if (typeof ref === 'string') {
       const resolved = resolve(ref, own);
@@ -595,7 +666,11 @@ export function hasOperationReferenceCycle(document: Record<string, unknown>): b
   for (const root of roots) {
     if (!isRecord(root) || state.has(root)) continue;
     state.set(root, OPEN);
-    stack.push({ node: root, next: subschemas(root, DOCUMENT_URI), index: 0 });
+    stack.push({
+      node: root,
+      next: subschemas(root, enclosing.get(root) ?? DOCUMENT_URI),
+      index: 0,
+    });
     while (stack.length > 0) {
       const frame = stack[stack.length - 1]!;
       if (frame.index >= frame.next.length) {

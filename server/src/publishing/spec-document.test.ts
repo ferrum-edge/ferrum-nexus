@@ -805,6 +805,100 @@ describe('recursive schemas under routes enforcement (#856)', () => {
     assert.equal(hasOperationReferenceCycle(answering(sibling)), true);
   });
 
+  it('resolves a reference into a nested resource against that resource', () => {
+    // `Item` sits inside `Container`'s `$id`, so its `#Leaf` is the container's
+    // `Leaf`, not the document's recursive one.
+    const container = {
+      $id: 'https://example.org/container',
+      $defs: {
+        Item: { $ref: '#Leaf' },
+        Leaf: { $anchor: 'Leaf', type: 'string' },
+        Self: { $anchor: 'Self', items: { $ref: '#Self' } },
+      },
+    };
+    const schemas = {
+      Container: container,
+      Leaf: { $anchor: 'Leaf', properties: { next: { $ref: '#Leaf' } } },
+    };
+    const into = (name: string): Record<string, unknown> =>
+      answering({ $ref: `#/components/schemas/Container/$defs/${name}` }, { schemas });
+    assert.equal(hasOperationReferenceCycle(into('Item')), false);
+    assert.equal(hasOperationReferenceCycle(into('Self')), true);
+    // OpenAPI 3.0 names an anchor with a fragment-only `$id`.
+    const draft7 = answering(
+      { $ref: '#Leaf' },
+      { schemas: { Leaf: { $id: '#Leaf', items: { $ref: '#Leaf' } } } },
+    );
+    draft7.openapi = '3.0.3';
+    assert.equal(hasOperationReferenceCycle(draft7), true);
+  });
+
+  it('binds no identifier written in example data or an extension', () => {
+    const loop = { $anchor: 'Leaf', $ref: '#Leaf' };
+    // Only the example names `Leaf`: the reference resolves to nothing.
+    assert.equal(hasOperationReferenceCycle(answering({ $ref: '#Leaf', example: loop })), false);
+    const extended = answering({ $ref: '#Leaf' });
+    extended['x-data'] = { schema: { type: 'string' }, loop };
+    (extended.components as Record<string, unknown>).examples = { one: { value: loop } };
+    assert.equal(hasOperationReferenceCycle(extended), false);
+    // An identifier that is not a string is no identifier, and never throws.
+    const hostile = { toString: 'text' };
+    for (const schema of [
+      { type: 'object', $anchor: hostile, $id: hostile },
+      { type: 'object', example: { $anchor: hostile } },
+    ]) {
+      assert.equal(hasOperationReferenceCycle(answering(schema)), false);
+    }
+  });
+
+  it('expands a parameter only when Edge validates it, and multipart encoding headers', () => {
+    const node = {
+      schemas: { Node: { properties: { next: { $ref: '#/components/schemas/Node' } } } },
+      headers: { Tree: { schema: { $ref: '#/components/schemas/Node' } } },
+    };
+    const recursiveRef = { $ref: '#/components/schemas/Node' };
+    const withQuery = (extra: Record<string, unknown>): Record<string, unknown> => {
+      const document = answering({ type: 'string' }, node);
+      const get = (document.paths as Record<string, Record<string, Record<string, unknown>>>)['/x']!
+        .get!;
+      get.parameters = [{ name: 'q', in: 'query', schema: recursiveRef, ...extra }];
+      return document;
+    };
+    assert.equal(hasOperationReferenceCycle(withQuery({ explode: true, style: 'form' })), true);
+    // Edge reads neither schema: the parameter's serialization is malformed.
+    assert.equal(hasOperationReferenceCycle(withQuery({ explode: 'true' })), false);
+    assert.equal(hasOperationReferenceCycle(withQuery({ style: 5 })), false);
+
+    const multipart = (header: unknown): Record<string, unknown> => {
+      const document = answering({ type: 'string' }, node);
+      const item = (document.paths as Record<string, Record<string, unknown>>)['/x']!;
+      item.post = {
+        requestBody: {
+          content: {
+            'multipart/form-data': {
+              schema: { type: 'object', properties: { file: { type: 'string' } } },
+              encoding: { file: { headers: { 'X-Tree': header } } },
+            },
+          },
+        },
+        responses: { '204': { description: 'Stored' } },
+      };
+      return document;
+    };
+    assert.equal(hasOperationReferenceCycle(multipart({ schema: recursiveRef })), true);
+    assert.equal(
+      hasOperationReferenceCycle(
+        multipart({ content: { 'application/json': { schema: recursiveRef } } }),
+      ),
+      true,
+    );
+    assert.equal(
+      hasOperationReferenceCycle(multipart({ $ref: '#/components/headers/Tree' })),
+      true,
+    );
+    assert.equal(hasOperationReferenceCycle(multipart({ schema: { type: 'string' } })), false);
+  });
+
   it('follows a Path Item reference chain as long as Nexus accepts', () => {
     const pathItems: Record<string, unknown> = {};
     const hops = 31;
