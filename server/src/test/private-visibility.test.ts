@@ -337,15 +337,71 @@ describe('private API visibility', () => {
       method: 'GET',
       url: `/api/apis/${privateId}/viewers`,
     });
-    assert.equal(listed.statusCode, 403, listed.body);
+    // `404`, not `403`: the refusal must not confirm the private API exists.
+    assert.equal(listed.statusCode, 404, listed.body);
 
     const invited = await harness.authed(other, {
       method: 'POST',
       url: `/api/apis/${privateId}/viewers`,
       payload: { email: 'private-stranger@example.test' },
     });
-    assert.equal(invited.statusCode, 403, invited.body);
+    assert.equal(invited.statusCode, 404, invited.body);
     assert.equal(await openDetail(stranger, privateSlug), 404, 'and nothing changed');
+  });
+
+  it('answers another provider exactly as for an unknown id on every provider route (#811)', async () => {
+    const other = await harness.registerUser({
+      email: 'private-oracle-provider@example.test',
+      role: 'provider',
+    });
+    const unknownId = randomUUID();
+    const routes: Array<{
+      method: 'GET' | 'PATCH' | 'DELETE' | 'POST' | 'PUT';
+      path: string;
+      payload?: object;
+    }> = [
+      { method: 'GET', path: '' },
+      { method: 'PATCH', path: '', payload: { description: 'Probe' } },
+      { method: 'DELETE', path: '' },
+      { method: 'GET', path: '/spec' },
+      { method: 'PUT', path: '/spec', payload: { spec: SAMPLE_SPEC_YAML } },
+      { method: 'GET', path: '/usage' },
+      { method: 'GET', path: '/viewers' },
+      { method: 'GET', path: '/revisions' },
+      { method: 'GET', path: '/plugins' },
+      { method: 'POST', path: '/restore-gateway' },
+    ];
+    for (const route of routes) {
+      const call = async (id: string): Promise<[number, string]> => {
+        const response = await harness.authed(other, {
+          method: route.method,
+          url: `/api/apis/${id}${route.path}`,
+          ...(route.payload !== undefined ? { payload: route.payload } : {}),
+        });
+        return [response.statusCode, response.body.replaceAll(id, '<id>')];
+      };
+      const label = `${route.method} /api/apis/:id${route.path}`;
+      const forPrivate = await call(privateId);
+      const forUnknown = await call(unknownId);
+      assert.equal(forPrivate[0], 404, `${label}: ${forPrivate[1]}`);
+      assert.deepEqual(forPrivate, forUnknown, `${label} must not tell a private API from no API`);
+    }
+
+    // A public or internal API is no secret, so the owner-only refusal keeps
+    // its explanatory `403`.
+    for (const id of [publicId, internalId]) {
+      const response = await harness.authed(other, { method: 'GET', url: `/api/apis/${id}` });
+      assert.equal(response.statusCode, 403, response.body);
+    }
+
+    // And the owner and an administrator still administer the private API.
+    for (const session of [provider, admin]) {
+      const response = await harness.authed(session, {
+        method: 'GET',
+        url: `/api/apis/${privateId}`,
+      });
+      assert.equal(response.statusCode, 200, response.body);
+    }
   });
 
   it('revokes the authorization consistently across every read', async () => {

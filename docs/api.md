@@ -1740,7 +1740,10 @@ Registered under `/api/catalog`; _session_, reads only.
   docs and request access.
 - **`private` is enforced.** A caller who is not on one of the lists gets
   `404`, never `403`, and search results and `total` exclude it too. Such a
-  caller also cannot request access to it or attach a thread to it.
+  caller also cannot request access to it or attach a thread to it. The
+  provider routes under `/api/apis/:id` answer the same way: a caller who
+  neither owns a `private` API nor is an admin gets the `404 NOT_FOUND` an
+  unknown id gets, where a `public` or `internal` API answers `403 FORBIDDEN`.
 
 **None of this is data-plane authorization.** What stops an unapproved caller
 reaching the API is the `access_control` plugin on the gateway. A `private` API
