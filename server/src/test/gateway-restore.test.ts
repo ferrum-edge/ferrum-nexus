@@ -412,6 +412,8 @@ describe('restoring a missing gateway deployment', () => {
     harness.edge.queueFailure(503, { error: 'unavailable' }, `/proxies/${originalProxyId}`, 'GET');
     const response = await restore(provider, apiId);
     assert.equal(response.statusCode, 502, response.body);
+    // An answer, if an error one: `EDGE_ERROR`, not `EDGE_UNAVAILABLE` (#825).
+    assert.equal(response.json<{ error: { code: string } }>().error.code, 'EDGE_ERROR');
 
     const row = await harness.store.apis.findById(apiId);
     assert.equal(row?.ferrum_proxy_id, originalProxyId, 'the reference is untouched');

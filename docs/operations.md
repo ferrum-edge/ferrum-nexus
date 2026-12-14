@@ -3945,13 +3945,15 @@ spec history, gateway URL and grants, and approved clients keep their
 credentials (the ACL group derives from the API id). Audit rows:
 `api.gateway_restore_start` before the first gateway call, `api.gateway_restore`
 on success, and `api.gateway_restore_failed` on failure, in which case what was
-built is withdrawn and the API stays flagged for a retry. A gateway that cannot
-be reached answers `502 EDGE_UNAVAILABLE` (not `502 EDGE_ERROR`, which is a
-gateway that refused a write). Unreachable when the restore reads the recorded
+built is withdrawn where the gateway allows and the API stays flagged. A gateway
+that cannot be reached answers `502 EDGE_UNAVAILABLE` (not `502 EDGE_ERROR`,
+which is a gateway that answered with an error). Unreachable when the restore reads the recorded
 proxy, it is never taken for a deleted proxy and nothing changes. Once the proxy
 is confirmed missing, the API is flagged `repair_required` before anything is
 built, so a failure after that leaves it flagged; the
-`api.gateway_restore_failed` row says whether what was built was withdrawn.
+`api.gateway_restore_failed` row says whether what was built was withdrawn; if
+it was not, the cleanup journal is kept and another restore is refused with
+`409 CONFLICT` until the stranded proxy is resolved.
 
 The repair response lists every target with a per-target `error`:
 

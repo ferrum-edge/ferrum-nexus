@@ -2759,7 +2759,7 @@ existence, or an incomplete original-id staging proxy, never counts as restored.
 | `403 FORBIDDEN`        | not the owner or an admin                                                                                                                                                                                             |
 | `404 NOT_FOUND`        | no such API                                                                                                                                                                                                           |
 | `409 CONFLICT`         | a live proxy already exists; no stored spec revision; another restore is in flight; or the API's settings or current spec changed during the build (retry). Also `409 EDGE_NAMESPACE_UNSERVED`                        |
-| `502 EDGE_ERROR`       | the gateway refused a write (a refused spec is `400 EDGE_REJECTED_SPEC`)                                                                                                                                              |
+| `502 EDGE_ERROR`       | the gateway answered with an error (a refused spec is `400 EDGE_REJECTED_SPEC`)                                                                                                                                       |
 | `502 EDGE_UNAVAILABLE` | the gateway was unreachable. Unreachable when the stored proxy is read, it is never taken for a deleted proxy and the row is unchanged; after the proxy is confirmed missing, the API stays flagged `repair_required` |
 
 Audit rows: `api.gateway_restore_start` (before the first gateway call; if it
