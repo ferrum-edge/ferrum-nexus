@@ -214,6 +214,51 @@ describe('catalog browsing', () => {
     expect(screen.queryByText('No APIs found')).not.toBeInTheDocument();
   });
 
+  it('moves to the last page left, not the first (#852)', async () => {
+    const page = (from: number, count: number) =>
+      Array.from({ length: count }, (_, index) =>
+        catalogEntry({
+          id: `api-${from + index}`,
+          slug: `item-${from + index}`,
+          name: `Item ${from + index}`,
+        }),
+      );
+    vi.mocked(catalogApi.list)
+      .mockResolvedValueOnce({ items: page(0, DEFAULT_PAGE_SIZE), total: 51 })
+      .mockResolvedValueOnce({ items: page(DEFAULT_PAGE_SIZE, DEFAULT_PAGE_SIZE), total: 51 })
+      // Eleven APIs left before page three was asked for: 40 remain.
+      .mockResolvedValueOnce({ items: [], total: 40 })
+      .mockResolvedValueOnce({ items: page(DEFAULT_PAGE_SIZE, 15), total: 40 });
+    renderPage(<CatalogPage />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Next page' }));
+    await screen.findByRole('heading', { name: `Item ${DEFAULT_PAGE_SIZE}` });
+    fireEvent.click(screen.getByRole('button', { name: 'Next page' }));
+    await waitFor(() => expect(catalogApi.list).toHaveBeenCalledTimes(4));
+    expect(catalogApi.list).toHaveBeenLastCalledWith({
+      limit: DEFAULT_PAGE_SIZE,
+      offset: DEFAULT_PAGE_SIZE,
+    });
+    await screen.findByText('40 APIs');
+    expect(screen.getByRole('heading', { name: `Item ${DEFAULT_PAGE_SIZE}` })).toBeInTheDocument();
+  });
+
+  it('moves back from an empty page whose count still covers it (#852)', async () => {
+    const items = Array.from({ length: DEFAULT_PAGE_SIZE }, (_, index) =>
+      catalogEntry({ id: `api-${index}`, slug: `item-${index}`, name: `Item ${index}` }),
+    );
+    vi.mocked(catalogApi.list)
+      .mockResolvedValueOnce({ items, total: DEFAULT_PAGE_SIZE + 1 })
+      // Counted before the 26th API left, read after.
+      .mockResolvedValueOnce({ items: [], total: DEFAULT_PAGE_SIZE + 1 })
+      .mockResolvedValue({ items, total: DEFAULT_PAGE_SIZE });
+    renderPage(<CatalogPage />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Next page' }));
+    await waitFor(() => expect(catalogApi.list).toHaveBeenCalledTimes(3));
+    expect(catalogApi.list).toHaveBeenLastCalledWith({ limit: DEFAULT_PAGE_SIZE, offset: 0 });
+    await screen.findByText(`${DEFAULT_PAGE_SIZE} APIs`);
+    expect(screen.queryByText('No APIs found')).not.toBeInTheDocument();
+  });
+
   it('never shows the empty catalog while it corrects the page (#852)', async () => {
     const items = Array.from({ length: DEFAULT_PAGE_SIZE }, (_, index) =>
       catalogEntry({ id: `api-${index}`, slug: `item-${index}`, name: `Item ${index}` }),

@@ -97,8 +97,10 @@ export function CatalogPage(): ReactElement {
   // the last page that still exists rather than claim nothing is published,
   // showing the loading state throughout. Only an answer fetched since the
   // user got here decides: a cached one (fresh for 30 seconds) is asked again
-  // first, as the page may exist once more.
-  const beyondTheEnd = query.isSuccess && offset > 0 && offset >= total;
+  // first, as the page may exist once more. An empty page whose count still
+  // covers it counts too: the stores count and read separately, so an API
+  // leaving between the two leaves the count one behind.
+  const beyondTheEnd = query.isSuccess && offset > 0 && (offset >= total || items.length === 0);
   const arrivedAt = useRef(0);
   useEffect(() => {
     arrivedAt.current = Date.now();
@@ -110,14 +112,15 @@ export function CatalogPage(): ReactElement {
       void refetch();
       return;
     }
-    const last = Math.max(0, Math.ceil(total / limit) - 1) * limit;
+    // The last page the count leaves, and never this page again.
+    const last = Math.max(0, Math.min((Math.ceil(total / limit) - 1) * limit, offset - limit));
     // That page may be cached from before the catalog shrank: fetch it anew.
     queryClient.removeQueries({
       queryKey: queryKeys.catalog.list({ limit, offset: last, ...(term ? { q: term } : {}) }),
       exact: true,
     });
     setOffset(last);
-  }, [beyondTheEnd, isFetching, dataUpdatedAt, refetch, total, limit, term, queryClient]);
+  }, [beyondTheEnd, isFetching, dataUpdatedAt, refetch, total, offset, limit, term, queryClient]);
 
   return (
     <>
