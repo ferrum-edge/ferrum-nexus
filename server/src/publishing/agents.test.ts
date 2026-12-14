@@ -431,6 +431,10 @@ describe('a tool definition digest', () => {
     }
     const rebased = withParameter({ type: 'object', properties: { $id: { type: 'string' } } });
     assert.notEqual(hash(unusedChanged(rebased)), hash(rebased), 'a property named $id falls back');
+    // The examples provider-guide.md and api.md give (#843): ones Edge accepts
+    // for an agent API, unlike an external or dangling reference.
+    const dynamic = withParameter({ $dynamicRef: '#meta' });
+    assert.notEqual(hash(unusedChanged(dynamic)), hash(dynamic), 'a $dynamicRef falls back');
   });
 
   it('collapses every spelling of one target, so a reference bomb costs its size once', () => {

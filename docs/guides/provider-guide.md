@@ -197,7 +197,11 @@ The picker displays fixed protection: an enforcing tool governor with unselected
 tools denied, argument-only prompt shielding for SSNs, credit cards, API and AWS
 keys, and 60 tool calls per consumer per 60-second window. With local counters
 that budget applies per gateway process; the operator's Redis configuration
-shares it across processes and fails closed on Redis errors. Initialize and
+shares it across processes and fails closed on Redis errors. A call over the
+budget gets JSON-RPC error `-32015` (`MCP tool-call rate limit exceeded`); a call
+refused because Redis is unreachable gets `-32016`
+(`MCP tool-call rate limit unavailable`). Both arrive on HTTP 200 without
+calling your backend. Initialize and
 discovery calls do not spend this budget. The regular REST quota remains separate.
 These plugins are not free-form palette settings. Transcript sinks, remote
 approval webhooks and other AI operator configuration cannot be supplied here.
@@ -223,7 +227,7 @@ without interrupting the access it already gives. Denying it leaves the grant as
 A spec update that leaves a tool's
 definition alone (an `info.version` bump, another operation, an unreferenced schema)
 usually keeps its ID, so subsets carry. The exception is a tool whose definition Nexus
-cannot hash on its own (an external or unresolvable reference, or a very large document):
+cannot hash on its own (for example an anchor `$ref` such as `#inv`, a `$dynamicRef`, a schema property named `$id`, or a very large document):
 it is hashed with the whole document, so any change outside `info` rotates it. A bump of the document's `openapi` version rotates every
 tool. Grantees are told which tools changed, after a spec update or an edit in Settings,
 including the new name of a tool you renamed.

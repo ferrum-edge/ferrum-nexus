@@ -3100,8 +3100,8 @@ A tool ID persists across spec revisions, rollbacks and agents edits only while 
 method, path, name and `definition_hash` are unchanged, so explicit subsets carry across
 whitespace and `info` edits, and usually across changes to other operations or
 unreferenced components. The exception is a tool whose hash falls back to the whole
-document (an unresolvable or external reference, or a document past the hashing work
-or depth budget): any change outside `info` re-ids it, and its subset holders must ask
+document (for example an anchor `$ref`, a `$dynamicRef`, a schema property named `$id`,
+or a document past the hashing work or depth budget): any change outside `info` re-ids it, and its subset holders must ask
 for it again. Only the budget fallback is recorded, as `tool_hash_fallback: true` in the
 audit row that commits the change. Any
 definition change, description-only edits included, mints a new ID, as do rename,
