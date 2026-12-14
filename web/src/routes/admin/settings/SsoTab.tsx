@@ -211,6 +211,12 @@ function PolicyCard({ settings }: { settings: SsoAdminSettingsResponse }): React
       },
       {
         onSuccess: (saved) => {
+          // The fields and the revision both from the saved response, which
+          // is one read: another save that landed just after this one shows
+          // here, rather than being reverted by this page's next save.
+          setPolicy(saved.policy);
+          setDomains(saved.allowed_email_domains.join('\n'));
+          setDeprovision(saved.deprovision_on_access_loss);
           setBase(saved.revision.policy);
           toast.success('Sign-in policy saved');
         },

@@ -31,8 +31,13 @@ describe('<SsoTab>', () => {
     const update = vi
       .spyOn(adminApi, 'updateSso')
       .mockResolvedValueOnce(settings('policy-1', 'providers-2'))
-      .mockResolvedValueOnce(settings('policy-1', 'providers-3'))
-      .mockResolvedValueOnce(settings('policy-2', 'providers-3'));
+      // The policy save's response reveals another administrator's change:
+      // their domain, and a providers revision this page's drafts never saw.
+      .mockResolvedValueOnce({
+        ...settings('policy-2', 'providers-9'),
+        allowed_email_domains: ['other.example'],
+      })
+      .mockResolvedValue(settings('policy-3', 'providers-9'));
     renderPage(<SsoTab />);
 
     const saveProviders = await screen.findByRole('button', { name: 'Save providers' });
@@ -43,19 +48,32 @@ describe('<SsoTab>', () => {
       expected_revision: { providers: 'providers-1' },
     });
     await waitFor(() => expect(saveProviders).not.toBeDisabled());
-    fireEvent.click(saveProviders);
-    await waitFor(() => expect(update).toHaveBeenCalledTimes(2));
-    expect(update.mock.calls[1]?.[0]).toMatchObject({
-      expected_revision: { providers: 'providers-2' },
-    });
 
-    fireEvent.click(screen.getByRole('button', { name: 'Save sign-in policy' }));
-    await waitFor(() => expect(update).toHaveBeenCalledTimes(3));
-    expect(update.mock.calls[2]?.[0]).toEqual({
+    const savePolicy = screen.getByRole('button', { name: 'Save sign-in policy' });
+    fireEvent.click(savePolicy);
+    await waitFor(() => expect(update).toHaveBeenCalledTimes(2));
+    expect(update.mock.calls[1]?.[0]).toEqual({
       policy: 'local_and_sso',
       allowed_email_domains: [],
       deprovision_on_access_loss: false,
       expected_revision: { policy: 'policy-1' },
+    });
+    await waitFor(() => expect(savePolicy).not.toBeDisabled());
+
+    // The providers card keeps the revision of its own drafts, not the newer
+    // one the policy save put in the shared query.
+    fireEvent.click(saveProviders);
+    await waitFor(() => expect(update).toHaveBeenCalledTimes(3));
+    expect(update.mock.calls[2]?.[0]).toMatchObject({
+      expected_revision: { providers: 'providers-2' },
+    });
+
+    // The policy card took its fields and revision from its save's response.
+    fireEvent.click(savePolicy);
+    await waitFor(() => expect(update).toHaveBeenCalledTimes(4));
+    expect(update.mock.calls[3]?.[0]).toMatchObject({
+      allowed_email_domains: ['other.example'],
+      expected_revision: { policy: 'policy-2' },
     });
   });
 

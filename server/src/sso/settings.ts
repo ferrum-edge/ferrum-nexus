@@ -71,15 +71,34 @@ function digest(value: unknown): string {
  * The revision tokens of `stored`, one per part a save replaces (ferrum-nexus
  * #818). A page sends back the tokens it loaded; a part whose token no longer
  * matches was changed by another save since, and the save is refused.
+ *
+ * The `providers` token covers everything a providers save is decided from:
+ * the stored list, each stored provider's client-secret row (its ciphertext,
+ * which changes on every write and reveals nothing of the secret), and the
+ * environment provider ids, which decide which stored providers the page
+ * shows at all.
  */
-export function ssoSettingsRevision(stored: StoredSsoSettings): SsoSettingsRevision {
+export async function readSsoSettingsRevision(
+  config: NexusConfig,
+  store: NexusStore,
+  stored: StoredSsoSettings,
+): Promise<SsoSettingsRevision> {
+  const secrets: Record<string, string | null> = {};
+  for (const provider of stored.providers) {
+    const row = await store.settings.get(ssoClientSecretKey(provider.id));
+    secrets[provider.id] = row === null ? null : digest(String(row.value));
+  }
   return {
     policy: digest({
       policy: stored.policy,
       allowed_email_domains: stored.allowed_email_domains,
       deprovision_on_access_loss: stored.deprovision_on_access_loss,
     }),
-    providers: digest(stored.providers),
+    providers: digest({
+      providers: stored.providers,
+      secrets,
+      environment: config.sso.providers.map((provider) => provider.settings.id),
+    }),
   };
 }
 

@@ -133,11 +133,11 @@ import {
 } from './oidc.js';
 import {
   providersInForce,
+  readSsoSettingsRevision,
   readStoredSsoSettings,
   resolveSsoProviders,
   shadowedProviderIds,
   ssoClientSecretKey,
-  ssoSettingsRevision,
   SSO_SETTINGS_KEY,
   type ResolvedSsoProvider,
   type StoredSsoSettings,
@@ -1153,7 +1153,7 @@ export function createSsoService(deps: SsoServiceDeps): SsoService {
         redirect_uri: redirectUri(provider.settings.id),
       })),
       shadowed_provider_ids: shadowedProviderIds(config, stored),
-      revision: ssoSettingsRevision(stored),
+      revision: await readSsoSettingsRevision(config, store, stored),
     };
   }
 
@@ -1290,7 +1290,7 @@ export function createSsoService(deps: SsoServiceDeps): SsoService {
       // than silently undoing it (issue #818): `providers` replaces the whole
       // list, so a stale page would remove a provider someone else added. The
       // compare-and-swap below makes this check hold at commit as well.
-      const current = ssoSettingsRevision(stored);
+      const current = await readSsoSettingsRevision(config, store, stored);
       for (const part of ['policy', 'providers'] as const) {
         const expected = patch.expected_revision?.[part];
         if (expected !== undefined && expected !== current[part]) {

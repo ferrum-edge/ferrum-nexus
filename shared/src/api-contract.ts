@@ -282,7 +282,8 @@ export interface SsoAdminSettingsResponse {
    * Opaque tokens for the stored settings this response shows, one per part a
    * save replaces: `policy` covers `policy`, `allowed_email_domains` and
    * `deprovision_on_access_loss`; `providers` the settings-sourced provider
-   * list. Send them back as {@link UpdateSsoSettingsRequest.expected_revision}
+   * list, their stored client secrets and the environment provider ids. Send
+   * them back as {@link UpdateSsoSettingsRequest.expected_revision}
    * so a save made from an out-of-date page is refused instead of overwriting
    * another administrator's change.
    */

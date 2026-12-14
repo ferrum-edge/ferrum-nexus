@@ -1388,7 +1388,8 @@ _admin_ — single sign-on settings. Client secrets are never returned.
   the next `providers` save removes the stored one.
 - `revision`: opaque tokens for the stored settings shown, `policy` for
   `policy`, `allowed_email_domains` and `deprovision_on_access_loss`, and
-  `providers` for the settings providers. Send them back as
+  `providers` for the settings providers, their stored client secrets and
+  which ids the environment declares. Send them back as
   `expected_revision` on `PUT`.
 - The fields are described in
   [`operations.md` §14](operations.md#configure-the-provider-in-nexus).

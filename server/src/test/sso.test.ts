@@ -1385,6 +1385,21 @@ describe('single sign-on', () => {
     assert.equal(stale.json<{ error: { code: string } }>().error.code, 'CONFLICT');
     assert.deepEqual(await stored(), ['first', 'second']);
 
+    // A client-secret change alone moves the providers revision too, so a page
+    // loaded before it cannot overwrite (or clear) the new secret.
+    const rotated = await put({
+      providers: [provider('first'), { ...provider('second'), client_secret: 'rotated-secret-1' }],
+      expected_revision: { providers: after.providers },
+    });
+    assert.equal(rotated.statusCode, 200, rotated.body);
+    assert.notEqual(rotated.json<SsoAdminSettingsResponse>().revision.providers, after.providers);
+    const staleSecret = await put({
+      providers: [provider('first'), { ...provider('second'), client_secret: null }],
+      expected_revision: { providers: after.providers },
+    });
+    assert.equal(staleSecret.statusCode, 409, staleSecret.body);
+    assert.notEqual(await h.store.settings.get(ssoClientSecretKey('second')), null);
+
     // A policy save from the same page checks only the policy part, which no
     // one changed.
     const policy = await put({
