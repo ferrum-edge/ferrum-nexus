@@ -694,6 +694,13 @@ export interface EdgeProbe {
    */
   backendEgressSchemaUnsupported?: boolean;
   /**
+   * Whether the gateway refused the egress-policy read as unauthorized (`401` or
+   * `403`): the portal's admin credentials (`FERRUM_ADMIN_JWT_SECRET`, issuer,
+   * audience) are not the gateway's, so nothing about egress was learned.
+   * Admin diagnostic only.
+   */
+  backendEgressCredentialsRejected?: boolean;
+  /**
    * Why a control plane's data-plane attestation did not prove public-only
    * egress, from a fixed set of sentences; `null` when it did or when the
    * answer was not a control plane's. Admin diagnostic only.

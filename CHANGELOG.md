@@ -124,6 +124,11 @@ notes remain at their respective git tags.
   header and the `Message-ID` now use the same canonical literal as the
   envelope, as the operations guide says
   ([#820](https://github.com/ferrum-edge/ferrum-nexus/issues/820)).
+- With a `FERRUM_ADMIN_JWT_SECRET` that does not match the gateway's, admin health
+  (`GET /api/health`, `/api/health/edge`) now says the gateway rejected the Nexus admin
+  credentials and names the variable to check, instead of blaming the backend egress pairing
+  ("check the configured pairing"). `edge.reason` is unchanged, and anonymous callers still read
+  only `unspecified` ([#841](https://github.com/ferrum-edge/ferrum-nexus/issues/841)).
 - **A private API's provider routes no longer confirm that it exists.** Another
   provider calling `GET`, `PATCH` or `DELETE /api/apis/:id`, or a route under
   it (`/spec`, `/usage`, `/viewers`, `/revisions`, `/plugins` and the rest),
