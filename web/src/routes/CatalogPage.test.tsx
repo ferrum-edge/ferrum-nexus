@@ -1,4 +1,5 @@
 import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { onlineManager } from '@tanstack/react-query';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   DEFAULT_PAGE_SIZE,
@@ -257,6 +258,35 @@ describe('catalog browsing', () => {
     expect(catalogApi.list).toHaveBeenLastCalledWith({ limit: DEFAULT_PAGE_SIZE, offset: 0 });
     await screen.findByText(`${DEFAULT_PAGE_SIZE} APIs`);
     expect(screen.queryByText('No APIs found')).not.toBeInTheDocument();
+  });
+
+  it('keeps a page that has APIs whatever its count says (#852)', async () => {
+    const items = Array.from({ length: DEFAULT_PAGE_SIZE }, (_, index) =>
+      catalogEntry({ id: `api-${index}`, slug: `item-${index}`, name: `Item ${index}` }),
+    );
+    const extra = catalogEntry({ id: 'api-extra', slug: 'item-extra', name: 'Item extra' });
+    vi.mocked(catalogApi.list)
+      .mockResolvedValueOnce({ items, total: DEFAULT_PAGE_SIZE + 1 })
+      // Counted before an API arrived, read after: the count is one short.
+      .mockResolvedValueOnce({ items: [extra], total: DEFAULT_PAGE_SIZE });
+    renderPage(<CatalogPage />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Next page' }));
+    expect(await screen.findByRole('heading', { name: 'Item extra' })).toBeInTheDocument();
+    expect(catalogApi.list).toHaveBeenCalledTimes(2);
+  });
+
+  it('shows the loading state, not an empty catalog, while a fetch waits offline', async () => {
+    onlineManager.setOnline(false);
+    try {
+      vi.mocked(catalogApi.list).mockResolvedValue({ items: [catalogEntry()], total: 1 });
+      renderPage(<CatalogPage />);
+      expect(await screen.findByRole('status')).toHaveTextContent('Loading catalog');
+      expect(screen.queryByText('No APIs found')).not.toBeInTheDocument();
+      expect(screen.queryByText('Nothing has been published to this portal yet.')).toBeNull();
+    } finally {
+      onlineManager.setOnline(true);
+    }
+    expect(await screen.findByText('1 API')).toBeInTheDocument();
   });
 
   it('never shows the empty catalog while it corrects the page (#852)', async () => {
