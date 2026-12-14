@@ -62,14 +62,20 @@ What to expect:
 
 - The confirmation always says "If an account exists for that address". The
   portal never tells a visitor which addresses are registered.
-- **Setting a new password signs you out everywhere.** Your API credentials
-  normally keep working, because they authenticate to the gateway, not the
-  portal. One exception: when a reset is the **first trusted proof** of your
-  address (for example the account was registered without email verification,
-  or under a new address), the portal treats it as account recovery — it
-  cancels your pending access requests and revokes all credentials held by
-  you and your applications, and refuses new issuance until that revocation
-  lands. Reissue credentials afterwards.
+- **Setting a new password signs you out everywhere.**
+- **Your first password reset revokes your API credentials.** A reset that is
+  the portal's **first trusted proof** of your address is treated as account
+  recovery: it cancels your pending access requests, revokes every credential
+  held by you and your applications (gateway calls with those keys start
+  failing with `401`), and refuses new issuance until that revocation lands.
+  For an account that signs in with a password, that is the first reset, and
+  the first reset after your address changes. This applies even if you
+  verified your address when you registered: a registration verification
+  link is not a trusted proof. Only a completed reset, or a single sign-on
+  sign-in that created or automatically linked your account, is. Your
+  approved access is kept, so reissue credentials afterwards and update your
+  integrations. Later resets of the same address leave your credentials
+  working, because they authenticate to the gateway, not the portal.
 - Only one reset link is live at a time, and a second request within 10
   minutes sends nothing. If no email arrives, wait rather than clicking again.
   If it never arrives, the address may not be registered or the account may be
