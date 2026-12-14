@@ -14,6 +14,12 @@ notes remain at their respective git tags.
   which that Edge labels `backend_error` (ferrum-edge/ferrum-edge#7645); it now accepts either
   token and still requires the `502`, the delivered private answer and an untouched canary
   ([#845](https://github.com/ferrum-edge/ferrum-nexus/issues/845)).
+- **The API catalog moves back to its last page when the page asked for no longer exists.** If the
+  catalog shrank between pages (an API retired or unlisted), **Next page** could land past the
+  end and show "No APIs found" with the count still above zero and no way back but a reload. It
+  now asks for the last page that still exists, showing the loading state meanwhile; an empty
+  catalog still says nothing is published
+  ([#852](https://github.com/ferrum-edge/ferrum-nexus/issues/852)).
 - **Turning an API's AI agents off restores its `routes` gate on the MCP endpoint.** With agents
   on, the gateway's route validator exempts `/<namespace>/<slug>/mcp` so the MCP gateway can claim
   it. Turning agents off rebuilt the validator from the live one and kept that exemption, so with

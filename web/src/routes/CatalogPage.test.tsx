@@ -195,6 +195,56 @@ describe('catalog browsing', () => {
     await screen.findByText('Nothing has been published to this portal yet.');
   });
 
+  it('moves back to the last page when the page asked for no longer exists (#852)', async () => {
+    const items = Array.from({ length: DEFAULT_PAGE_SIZE }, (_, index) =>
+      catalogEntry({ id: `api-${index}`, slug: `item-${index}`, name: `Item ${index}` }),
+    );
+    vi.mocked(catalogApi.list)
+      .mockResolvedValueOnce({ items, total: DEFAULT_PAGE_SIZE + 1 })
+      // One API left the catalog before the second page was asked for.
+      .mockResolvedValueOnce({ items: [], total: DEFAULT_PAGE_SIZE })
+      .mockResolvedValue({ items, total: DEFAULT_PAGE_SIZE });
+    renderPage(<CatalogPage />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Next page' }));
+    // Page one, asked for again once the second page came back past the end.
+    await waitFor(() => expect(catalogApi.list).toHaveBeenCalledTimes(3));
+    expect(catalogApi.list).toHaveBeenLastCalledWith({ limit: DEFAULT_PAGE_SIZE, offset: 0 });
+    await screen.findByText(`${DEFAULT_PAGE_SIZE} APIs`);
+    expect(await screen.findByRole('heading', { name: 'Item 0' })).toBeInTheDocument();
+    expect(screen.queryByText('No APIs found')).not.toBeInTheDocument();
+  });
+
+  it('never shows the empty catalog while it corrects the page (#852)', async () => {
+    const items = Array.from({ length: DEFAULT_PAGE_SIZE }, (_, index) =>
+      catalogEntry({ id: `api-${index}`, slug: `item-${index}`, name: `Item ${index}` }),
+    );
+    const firstPage = deferred<CatalogListResponse>();
+    vi.mocked(catalogApi.list)
+      .mockResolvedValueOnce({ items, total: DEFAULT_PAGE_SIZE + 1 })
+      .mockResolvedValueOnce({ items: [], total: DEFAULT_PAGE_SIZE })
+      .mockImplementationOnce(() => firstPage.promise);
+    renderPage(<CatalogPage />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Next page' }));
+    await waitFor(() =>
+      expect(catalogApi.list).toHaveBeenLastCalledWith({ limit: DEFAULT_PAGE_SIZE, offset: 0 }),
+    );
+    expect(screen.queryByText('No APIs found')).not.toBeInTheDocument();
+    await act(async () => {
+      firstPage.resolve({ items, total: DEFAULT_PAGE_SIZE });
+    });
+    await screen.findByRole('heading', { name: 'Item 0' });
+  });
+
+  it('still says nothing is published when the whole catalog empties (#852)', async () => {
+    vi.mocked(catalogApi.list)
+      .mockResolvedValueOnce({ items: [catalogEntry()], total: DEFAULT_PAGE_SIZE + 1 })
+      .mockResolvedValue({ items: [], total: 0 });
+    renderPage(<CatalogPage />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Next page' }));
+    await screen.findByText('Nothing has been published to this portal yet.');
+    expect(catalogApi.list).toHaveBeenLastCalledWith({ limit: DEFAULT_PAGE_SIZE, offset: 0 });
+  });
+
   it('labels a non-requestable API as open access on the catalog card', async () => {
     vi.mocked(catalogApi.list).mockResolvedValue({
       items: [catalogEntry({ requestable: false, access_state: 'open' })],

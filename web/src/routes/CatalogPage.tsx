@@ -1,5 +1,5 @@
 import { Link } from '@tanstack/react-router';
-import { useState, type ReactElement } from 'react';
+import { useEffect, useState, type ReactElement } from 'react';
 import { AUTH_PLUGIN_LABELS, DEFAULT_PAGE_SIZE, type CatalogApi } from '@ferrum-nexus/shared';
 import { useCatalog } from '../hooks/useCatalog';
 import { Badge } from '../components/ui/Badge';
@@ -92,6 +92,13 @@ export function CatalogPage(): ReactElement {
 
   const items = query.data?.items ?? [];
   const total = query.data?.total ?? 0;
+  // The catalog can shrink between pages (an API retired, unlisted or
+  // removed), leaving the page asked for past the end. Move to the last page
+  // that still exists rather than claim nothing is published.
+  const pastTheEnd = query.isSuccess && offset > 0 && offset >= total;
+  useEffect(() => {
+    if (pastTheEnd) setOffset(Math.max(0, Math.ceil(total / limit) - 1) * limit);
+  }, [pastTheEnd, total, limit]);
 
   return (
     <>
@@ -118,7 +125,7 @@ export function CatalogPage(): ReactElement {
         )}
       </div>
 
-      {query.isLoading ? (
+      {query.isLoading || pastTheEnd ? (
         <>
           <span role="status" className="sr-only">
             Loading catalog
