@@ -9,6 +9,11 @@ notes remain at their respective git tags.
 
 ### Fixed
 
+- The packaged public-only DNS-rebinding fixture (`e2e/public-only`) passes again on the pinned
+  Edge v1.1.0. It required the egress refusal to carry `X-Gateway-Error: connection_failure`,
+  which that Edge labels `backend_error` (ferrum-edge/ferrum-edge#7645); it now accepts either
+  token and still requires the `502`, the delivered private answer and an untouched canary
+  ([#845](https://github.com/ferrum-edge/ferrum-nexus/issues/845)).
 - The registration form's **Account type** hint now says administrator roles are granted by a
   super admin. It said "an existing admin", but only a super admin can grant or remove `admin`
   ([#844](https://github.com/ferrum-edge/ferrum-nexus/issues/844)).
