@@ -1140,6 +1140,10 @@ export function createSsoService(deps: SsoServiceDeps): SsoService {
 
   async function getAdminSettings(): Promise<SsoAdminSettingsResponse> {
     const stored = await readStoredSsoSettings(store);
+    // Before the providers and their secrets are read: a secret written in
+    // between then shows with an older revision, so a save from this view is
+    // refused rather than overwriting a secret the view did not reflect (#818).
+    const revision = await readSsoSettingsRevision(config, store, stored);
     const providers = await resolveSsoProviders(config, store, crypto, stored);
     return {
       policy: stored.policy,
@@ -1153,7 +1157,7 @@ export function createSsoService(deps: SsoServiceDeps): SsoService {
         redirect_uri: redirectUri(provider.settings.id),
       })),
       shadowed_provider_ids: shadowedProviderIds(config, stored),
-      revision: await readSsoSettingsRevision(config, store, stored),
+      revision,
     };
   }
 
@@ -1469,6 +1473,20 @@ export function createSsoService(deps: SsoServiceDeps): SsoService {
                 throw conflict(
                   'Single sign-on settings changed since they were read; reload and try again',
                 );
+              }
+              // The revision check again, under the keys: the compare-and-swap
+              // above does not see the secret rows, so a secret-only save that
+              // landed since the first check would otherwise be overwritten.
+              if (patch.expected_revision !== undefined) {
+                const now = await readSsoSettingsRevision(config, tx, stored);
+                for (const part of ['policy', 'providers'] as const) {
+                  if (patch.expected_revision[part] !== undefined && now[part] !== current[part]) {
+                    throw conflict(
+                      'Single sign-on settings changed since this page loaded them; reload and save again',
+                      { part },
+                    );
+                  }
+                }
               }
               for (const id of reissued) {
                 if ((await tx.userIdentities.countByProvider(id)) > 0) throw issuerHasLinks(id);

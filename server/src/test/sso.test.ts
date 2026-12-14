@@ -1400,6 +1400,27 @@ describe('single sign-on', () => {
     assert.equal(staleSecret.statusCode, 409, staleSecret.body);
     assert.notEqual(await h.store.settings.get(ssoClientSecretKey('second')), null);
 
+    // The same when the other secret save lands while this save is in progress,
+    // after its first check: the check is repeated in its transaction.
+    const current = rotated.json<SsoAdminSettingsResponse>().revision;
+    const transaction = h.store.transaction.bind(h.store);
+    const racedSecret = h.app.nexus.crypto.encryptJson(ssoClientSecretKey('first'), 'raced-1');
+    h.store.transaction = (async (...args: Parameters<NexusStore['transaction']>) => {
+      h.store.transaction = transaction;
+      await h.store.settings.set(ssoClientSecretKey('first'), racedSecret, true);
+      return transaction(...args);
+    }) as NexusStore['transaction'];
+    try {
+      const raced = await put({
+        providers: [{ ...provider('first'), client_secret: null }, provider('second')],
+        expected_revision: { providers: current.providers },
+      });
+      assert.equal(raced.statusCode, 409, raced.body);
+    } finally {
+      h.store.transaction = transaction;
+    }
+    assert.equal((await h.store.settings.get(ssoClientSecretKey('first')))?.value, racedSecret);
+
     // A policy save from the same page checks only the policy part, which no
     // one changed.
     const policy = await put({

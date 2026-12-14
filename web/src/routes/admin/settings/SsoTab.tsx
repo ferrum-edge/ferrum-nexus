@@ -202,6 +202,7 @@ function PolicyCard({ settings }: { settings: SsoAdminSettingsResponse }): React
   const breakGlass = settings.break_glass_local_login;
 
   const save = (): void => {
+    const sent = { policy, domains, deprovision };
     update.mutate(
       {
         policy,
@@ -213,10 +214,15 @@ function PolicyCard({ settings }: { settings: SsoAdminSettingsResponse }): React
         onSuccess: (saved) => {
           // The fields and the revision both from the saved response, which
           // is one read: another save that landed just after this one shows
-          // here, rather than being reverted by this page's next save.
-          setPolicy(saved.policy);
-          setDomains(saved.allowed_email_domains.join('\n'));
-          setDeprovision(saved.deprovision_on_access_loss);
+          // here, rather than being reverted by this page's next save. A
+          // field edited while the save was in flight keeps the edit.
+          setPolicy((current) => (current === sent.policy ? saved.policy : current));
+          setDomains((current) =>
+            current === sent.domains ? saved.allowed_email_domains.join('\n') : current,
+          );
+          setDeprovision((current) =>
+            current === sent.deprovision ? saved.deprovision_on_access_loss : current,
+          );
           setBase(saved.revision.policy);
           toast.success('Sign-in policy saved');
         },

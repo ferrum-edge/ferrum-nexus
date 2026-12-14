@@ -77,6 +77,27 @@ describe('<SsoTab>', () => {
     });
   });
 
+  it('keeps a policy edit made while its save was in flight (#818)', async () => {
+    vi.spyOn(adminApi, 'getSso').mockResolvedValue(settings('policy-1', 'providers-1'));
+    let answer: (value: SsoAdminSettingsResponse) => void = () => undefined;
+    vi.spyOn(adminApi, 'updateSso').mockReturnValue(
+      new Promise((resolve) => {
+        answer = resolve;
+      }),
+    );
+    renderPage(<SsoTab />);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Save sign-in policy' }));
+    await waitFor(() => expect(adminApi.updateSso).toHaveBeenCalledTimes(1));
+    const domains = screen.getByLabelText('Allowed email domains');
+    fireEvent.change(domains, { target: { value: 'typed.example' } });
+    answer({ ...settings('policy-2', 'providers-1'), allowed_email_domains: ['other.example'] });
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Save sign-in policy' })).not.toBeDisabled(),
+    );
+    expect(domains).toHaveValue('typed.example');
+  });
+
   it('reports a failed first load with a retry instead of spinning forever', async () => {
     vi.spyOn(adminApi, 'getSso').mockRejectedValue(new Error('Bad gateway'));
     renderPage(<SsoTab />);
