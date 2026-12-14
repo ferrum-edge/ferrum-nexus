@@ -12,6 +12,7 @@ import { ZodError, type ZodType } from 'zod';
 import type { ApiErrorBody, ErrorCode } from '@ferrum-nexus/shared';
 
 import { NexusError, isNexusError } from '../lib/errors.js';
+import { findNulPath } from '../lib/nul-character.js';
 import { sanitizeUrlForLog } from '../lib/sanitize-url-for-log.js';
 import { isApiRequest } from './api-route.js';
 
@@ -34,49 +35,17 @@ export function fromZodError(error: ZodError, message = 'Request validation fail
   return new NexusError('VALIDATION_FAILED', message, details);
 }
 
-/** The character no request string may carry; see {@link findNulPath}. */
-const NUL = '\u0000';
-
 /**
- * The path (`display_name`, `items.0.name`) of the first string or object key
- * in a validated request value that contains U+0000, or `null` when none does.
- *
- * PostgreSQL cannot store or compare the NUL character in `TEXT`, and
- * MongoDB refuses it in a `$regex`, so a request carrying one would fail
- * deep in the store with a `500` on those backends while SQLite and MySQL
- * stored it. Refusing it here, once, keeps every store and every route the
- * same: `400 VALIDATION_FAILED` naming the field.
- *
- * Walks plain objects and arrays only, iteratively, so a deeply nested
- * value (a service manifest) cannot reach the stack limit.
+ * Request fields whose value is only ever hashed (or compared with a hash),
+ * never stored as text, so U+0000 in them is no store's problem. Refusing it
+ * would lock out an account whose password an earlier release accepted with
+ * one.
  */
-export function findNulPath(value: unknown): string | null {
-  const pending: { value: unknown; path: string }[] = [{ value, path: '' }];
-  while (pending.length > 0) {
-    const { value: current, path } = pending.pop()!;
-    if (typeof current === 'string') {
-      if (current.includes(NUL)) return path;
-      continue;
-    }
-    if (typeof current !== 'object' || current === null) continue;
-    const at = (key: string): string => (path === '' ? key : `${path}.${key}`);
-    if (Array.isArray(current)) {
-      for (let index = current.length - 1; index >= 0; index -= 1) {
-        pending.push({ value: current[index], path: at(String(index)) });
-      }
-      continue;
-    }
-    const prototype: unknown = Object.getPrototypeOf(current);
-    if (prototype !== Object.prototype && prototype !== null) continue;
-    const keys = Object.keys(current);
-    for (const key of keys) if (key.includes(NUL)) return at(key);
-    for (let index = keys.length - 1; index >= 0; index -= 1) {
-      const key = keys[index]!;
-      pending.push({ value: (current as Record<string, unknown>)[key], path: at(key) });
-    }
-  }
-  return null;
-}
+const HASHED_FIELDS: ReadonlySet<string> = new Set([
+  'password',
+  'current_password',
+  'new_password',
+]);
 
 /** `VALIDATION_FAILED` for a value {@link findNulPath} found U+0000 in. */
 export function nulCharacterError(path: string, message?: string): NexusError {
@@ -89,12 +58,17 @@ export function nulCharacterError(path: string, message?: string): NexusError {
  * Validate `data` against `schema`, throwing `VALIDATION_FAILED` with
  * field-level details instead of a raw `ZodError`. Every route body, query and
  * params object goes through this, so it is also where U+0000 is refused in
- * any string or key of the result ({@link findNulPath}).
+ * any string or key ({@link findNulPath}): in the request as sent, before the
+ * schema strips a key it does not know (so a misspelt filter carrying U+0000
+ * is refused rather than silently dropped), and in the parsed result. Not in
+ * the {@link HASHED_FIELDS}.
  */
 export function parseOrThrow<T>(schema: ZodType<T>, data: unknown, message?: string): T {
+  const sent = findNulPath(data, HASHED_FIELDS);
+  if (sent !== null) throw nulCharacterError(sent, message);
   const result = schema.safeParse(data);
   if (!result.success) throw fromZodError(result.error, message);
-  const nul = findNulPath(result.data);
+  const nul = findNulPath(result.data, HASHED_FIELDS);
   if (nul !== null) throw nulCharacterError(nul, message);
   return result.data;
 }
@@ -105,8 +79,9 @@ export function parseOrThrow<T>(schema: ZodType<T>, data: unknown, message?: str
  * fails the schema or carries U+0000.
  */
 export function parseOrNull<T>(schema: ZodType<T>, data: unknown): T | null {
+  if (findNulPath(data, HASHED_FIELDS) !== null) return null;
   const result = schema.safeParse(data);
-  return result.success && findNulPath(result.data) === null ? result.data : null;
+  return result.success && findNulPath(result.data, HASHED_FIELDS) === null ? result.data : null;
 }
 
 /**

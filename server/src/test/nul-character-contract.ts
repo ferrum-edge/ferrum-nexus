@@ -71,6 +71,23 @@ export function runNulCharacterContract(
       assert.equal(await target.store.users.findByEmail(email), null);
     });
 
+    it('accepts it in a password, which is only ever hashed', async () => {
+      const email = `nul-password-${Date.now()}@example.test`;
+      const password = `${TEST_PASSWORD}${NUL}`;
+      const registered = await harness.app.inject({
+        method: 'POST',
+        url: '/api/auth/register',
+        payload: { email, password, role: 'client', display_name: 'Nul Password' },
+      });
+      assert.equal(registered.statusCode, 201, registered.body);
+      const login = await harness.app.inject({
+        method: 'POST',
+        url: '/api/auth/login',
+        payload: { email, password },
+      });
+      assert.equal(login.statusCode, 200, login.body);
+    });
+
     it('refuses U+0000 in a body, a query filter and a path parameter', async () => {
       const cases: {
         method: 'GET' | 'POST' | 'PATCH';
@@ -107,15 +124,21 @@ export function runNulCharacterContract(
       }
     });
 
-    it('refuses a spec whose info strings carry U+0000', async () => {
-      for (const field of ['title', 'version', 'description'] as const) {
-        const info: Record<string, string> = { title: 'Orders', version: '1.0.0' };
-        info[field] = `A${NUL}B`;
+    it('refuses a spec with U+0000 anywhere in the document', async () => {
+      const cases: { name: string; field: string; info?: Record<string, string>; path?: string }[] =
+        ['title', 'version', 'description'].map((field) => ({
+          name: field,
+          field: `info.${field}`,
+          info: { title: 'Orders', version: '1.0.0', [field]: `A${NUL}B` },
+        }));
+      // An operation path reaches the change notices grantees are sent.
+      cases.push({ name: 'path', field: 'paths./list\\u0000items', path: `/list${NUL}items` });
+      for (const { name, field, info, path } of cases) {
         const spec = JSON.stringify({
           openapi: '3.1.0',
-          info,
+          info: info ?? { title: 'Orders', version: '1.0.0' },
           servers: [{ url: 'https://billing.example.com' }],
-          paths: { '/orders': { get: { responses: { '200': { description: 'OK' } } } } },
+          paths: { [path ?? '/orders']: { get: { responses: { '200': { description: 'OK' } } } } },
         });
         // The upload text has no raw NUL, only its JSON escape.
         assert.equal(spec.includes(NUL), false);
@@ -123,8 +146,8 @@ export function runNulCharacterContract(
           method: 'POST',
           url: '/api/apis',
           payload: {
-            name: `NUL ${field}`,
-            slug: `nul-info-${field}`,
+            name: `NUL ${name}`,
+            slug: `nul-info-${name}`,
             spec,
             auth_plugin: 'key_auth',
             requestable: true,
@@ -134,8 +157,8 @@ export function runNulCharacterContract(
         assert.equal(response.statusCode, 400, response.body);
         const { error } = JSON.parse(response.body) as ApiErrorBody;
         assert.equal(error.code, 'SPEC_INVALID');
-        assert.deepEqual((error.details as { field?: string }).field, `info.${field}`);
-        assert.equal(await target.store.apis.findBySlug(`nul-info-${field}`), null);
+        assert.deepEqual((error.details as { field?: string }).field, field);
+        assert.equal(await target.store.apis.findBySlug(`nul-info-${name}`), null);
       }
     });
   });

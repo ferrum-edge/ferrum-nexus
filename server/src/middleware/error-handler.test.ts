@@ -9,7 +9,8 @@ import { describe, it } from 'node:test';
 import { z } from 'zod';
 
 import { isNexusError } from '../lib/errors.js';
-import { findNulPath, parseOrNull, parseOrThrow, toNexusError } from './error-handler.js';
+import { findNulPath } from '../lib/nul-character.js';
+import { parseOrNull, parseOrThrow, toNexusError } from './error-handler.js';
 
 const NUL = '\u0000';
 
@@ -18,7 +19,9 @@ describe('the NUL character at the request boundary', () => {
     assert.equal(findNulPath('plain'), null);
     assert.equal(findNulPath(`a${NUL}b`), '');
     assert.equal(findNulPath({ name: 'ok', tags: ['x', `y${NUL}`] }), 'tags.1');
-    assert.equal(findNulPath({ outer: { [`k${NUL}`]: 1 } }), `outer.k${NUL}`);
+    // A key is named with the character written out, so the path stores anywhere.
+    assert.equal(findNulPath({ outer: { [`k${NUL}`]: 1 } }), 'outer.k\\u0000');
+    assert.equal(findNulPath({ secret: NUL, ok: 'x' }, new Set(['secret'])), null);
     assert.equal(findNulPath({ when: new Date(0), count: 3, flag: true, none: null }), null);
   });
 
@@ -45,6 +48,29 @@ describe('the NUL character at the request boundary', () => {
       (error: unknown) =>
         isNexusError(error) && (error.details as { path: string }[])[0]?.path === 'manifest.a.0.b',
     );
+  });
+
+  it('refuses it in a key the schema would strip, rather than dropping the key', () => {
+    const filter = z.object({ role: z.string().optional(), org_id: z.string().optional() });
+    // Unknown keys are stripped: without the check on the request as sent,
+    // this would parse as `{}`, a filter matching everyone.
+    assert.throws(
+      () => parseOrThrow(filter, { [`org_id${NUL}`]: '123' }),
+      (error: unknown) =>
+        isNexusError(error) && (error.details as { path: string }[])[0]?.path === 'org_id\\u0000',
+    );
+    assert.equal(parseOrNull(filter, { [`org_id${NUL}`]: '123' }), null);
+  });
+
+  it('leaves the hashed password fields alone, so an earlier password still signs in', () => {
+    const login = z.object({ email: z.string(), password: z.string() });
+    const credentials = { email: 'a@example.test', password: `pass${NUL}word` };
+    assert.deepEqual(parseOrThrow(login, credentials), credentials);
+    const change = z.object({ current_password: z.string(), new_password: z.string() });
+    const passwords = { current_password: `a${NUL}`, new_password: `b${NUL}` };
+    assert.deepEqual(parseOrThrow(change, passwords), passwords);
+    // Any other field next to them is still checked.
+    assert.throws(() => parseOrThrow(login, { ...credentials, email: `a${NUL}@example.test` }));
   });
 
   it('reads a value carrying it as malformed where a route answers for itself', () => {
