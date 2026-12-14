@@ -164,6 +164,12 @@ export interface CaptchaService {
    * still be able to prove a fixed configuration before turning the switch off.
    */
   selfTest(input: CaptchaSelfTestInput): Promise<void>;
+  /**
+   * Log a warning, and answer `true`, when a stored secret exists that the
+   * current `NEXUS_SECRET_KEY` cannot decrypt. Run once at startup, so a wrong
+   * key after a restore shows in the log whether or not CAPTCHA is on.
+   */
+  warnIfStoredSecretUnreadable(): Promise<boolean>;
 }
 
 /** Dependencies of {@link createCaptchaService}. */
@@ -194,11 +200,17 @@ export interface CaptchaServiceDeps {
  */
 const BYPASS_LOG_INTERVAL_MS = 60_000;
 
+/** Logged for a stored secret the current key cannot open (#832). */
+const UNREADABLE_SECRET_WARNING =
+  'The stored CAPTCHA secret cannot be decrypted with the current NEXUS_SECRET_KEY; CAPTCHA ' +
+  'checks fail until an administrator re-enters it (see the key rotation runbook)';
+
 /** Build the CAPTCHA service. */
 export function createCaptchaService(deps: CaptchaServiceDeps): CaptchaService {
   const transport = deps.transport ?? undiciCaptchaTransport;
   const enforcement: CaptchaEnforcement = deps.enforcement ?? 'enforced';
   let lastBypassLogAt = 0;
+  let lastUnreadableSecretLogAt = 0;
 
   async function readSettings(): Promise<StoredCaptchaSettings> {
     return parseSettings(await deps.store.settings.get(CAPTCHA_SETTINGS_KEY));
@@ -215,18 +227,30 @@ export function createCaptchaService(deps: CaptchaServiceDeps): CaptchaService {
     };
   }
 
-  async function readSecret(reader: NexusStore = deps.store): Promise<string | null> {
+  /**
+   * The stored secret, or `null`. `unreadable` tells a stored row that does not
+   * open (a lost or rotated `NEXUS_SECRET_KEY`) from no row at all.
+   */
+  async function readSecret(
+    reader: NexusStore = deps.store,
+  ): Promise<{ secret: string | null; unreadable: boolean }> {
     const row = await reader.settings.get(CAPTCHA_SECRET_SETTINGS_KEY);
-    if (!row) return null;
-    if (!row.encrypted) return typeof row.value === 'string' ? row.value : null;
+    if (!row) return { secret: null, unreadable: false };
+    if (!row.encrypted) {
+      return typeof row.value === 'string'
+        ? { secret: row.value, unreadable: false }
+        : { secret: null, unreadable: true };
+    }
     try {
       const decrypted = deps.crypto.decryptJson<unknown>(
         CAPTCHA_SECRET_SETTINGS_KEY,
         String(row.value),
       );
-      return typeof decrypted === 'string' ? decrypted : null;
+      return typeof decrypted === 'string'
+        ? { secret: decrypted, unreadable: false }
+        : { secret: null, unreadable: true };
     } catch {
-      return null;
+      return { secret: null, unreadable: true };
     }
   }
 
@@ -311,13 +335,23 @@ export function createCaptchaService(deps: CaptchaServiceDeps): CaptchaService {
         CAPTCHA_SETTINGS_KEY,
         async (row, reader) => ({
           settings: parseSettings(row),
-          secret: await readSecret(reader),
+          ...(await readSecret(reader)),
         }),
       );
       if (!isConfigured(bound.settings)) return 'not_required';
       const { secret } = bound;
       settings = bound.settings;
       if (!settings.site_key || !secret?.trim()) {
+        if (bound.unreadable) {
+          // The settings page reads `secret_set: false` for this (#832); the
+          // log says why sign-ins fail, at most once per interval because
+          // anonymous traffic drives this path.
+          const now = Date.now();
+          if (now - lastUnreadableSecretLogAt >= BYPASS_LOG_INTERVAL_MS) {
+            lastUnreadableSecretLogAt = now;
+            deps.log?.({ provider: settings.provider }, UNREADABLE_SECRET_WARNING);
+          }
+        }
         // Configured as enabled but unusable — fail closed rather than letting
         // registrations through unverified.
         throw captchaFailed('CAPTCHA is enabled but not fully configured');
@@ -348,6 +382,12 @@ export function createCaptchaService(deps: CaptchaServiceDeps): CaptchaService {
         throw captchaFailed();
       }
       return 'verified';
+    },
+
+    async warnIfStoredSecretUnreadable(): Promise<boolean> {
+      const { unreadable } = await readSecret();
+      if (unreadable) deps.log?.({}, UNREADABLE_SECRET_WARNING);
+      return unreadable;
     },
 
     async selfTest(input: CaptchaSelfTestInput): Promise<void> {

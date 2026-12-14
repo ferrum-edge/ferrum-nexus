@@ -510,12 +510,16 @@ export function createSettingsService(deps: SettingsServiceDeps): SettingsServic
   async function readCaptcha(reader: NexusStore = store): Promise<CaptchaAdminSettings> {
     const row = await reader.settings.get(CAPTCHA_SETTINGS_KEY);
     const value = asRecord(row?.value);
-    const secret = await reader.settings.get(CAPTCHA_SECRET_SETTINGS_KEY);
+    const secret = await readEncryptedSettingState(reader, crypto, CAPTCHA_SECRET_SETTINGS_KEY);
     return {
       enabled: value.enabled === true,
       provider: (str(value.provider) ?? 'none') as CaptchaProvider,
       site_key: str(value.site_key),
-      secret_set: secret !== null,
+      // A secret the current `NEXUS_SECRET_KEY` cannot decrypt is not a usable
+      // one: reporting it as set hid a lost key from the post-restore check and
+      // from the administrator who has to re-enter it (#832), as
+      // `smtp.password_set` already does not (#342).
+      secret_set: secret.state === 'value',
       // Environment, not storage: an administrator reading a block that says
       // `enabled: true` has to be able to see that the server is not acting on
       // it, rather than concluding the portal ignores its own settings.
@@ -588,12 +592,16 @@ export function createSettingsService(deps: SettingsServiceDeps): SettingsServic
     // The stored provider and its secret from one committed generation: the
     // self-test below may post the stored secret, and it must only ever reach
     // the vendor that secret was stored for (see readBoundToSetting).
-    const { current, storedSecretRead } = await readBoundToSetting(
+    const { current, storedSecretRead, secretStored } = await readBoundToSetting(
       store,
       CAPTCHA_SETTINGS_KEY,
       async (_row, reader) => ({
         current: await readCaptcha(reader),
         storedSecretRead: await readEncryptedSetting(reader, crypto, CAPTCHA_SECRET_SETTINGS_KEY),
+        // Whether a row exists, readable or not. `current.secret_set` is only
+        // the readable case; a secret this key cannot open still belongs to
+        // the previous vendor once the original key is back.
+        secretStored: (await reader.settings.get(CAPTCHA_SECRET_SETTINGS_KEY)) !== null,
       }),
     );
     const next: StoredCaptchaSettings = {
@@ -609,7 +617,7 @@ export function createSettingsService(deps: SettingsServiceDeps): SettingsServic
       next.provider !== 'none' &&
       next.provider !== current.provider &&
       patch.secret_key === undefined &&
-      current.secret_set
+      secretStored
     ) {
       throw validationFailed(
         'Changing the CAPTCHA provider requires sending captcha.secret_key in the same request ' +

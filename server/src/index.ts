@@ -1279,6 +1279,9 @@ export async function main(): Promise<void> {
   if (generatedBootstrapToken !== null && founderSeatOpen) {
     logGeneratedBootstrapToken(app, generatedBootstrapToken);
   }
+  // A wrong NEXUS_SECRET_KEY after a restore, said once whether or not CAPTCHA
+  // is on (the SMTP password gets the same line when mail is sent). Best effort.
+  void app.nexus.services.captcha.warnIfStoredSecretUnreadable().catch(() => undefined);
   // Best-effort gateway prerequisites must not delay serving the portal.
   void reconcileGateway(app.nexus.edge, app.nexus.services.audit, app.log);
 

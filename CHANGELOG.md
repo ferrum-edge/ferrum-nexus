@@ -95,6 +95,13 @@ notes remain at their respective git tags.
   refused before the write: the `409` comes after one wait, nothing is
   compensated, and the request goes back to `pending`
   ([#823](https://github.com/ferrum-edge/ferrum-nexus/issues/823)).
+- `captcha.secret_set` in `GET /api/admin/settings` now reads `false` when the stored CAPTCHA
+  secret cannot be decrypted with the current `NEXUS_SECRET_KEY`, as `smtp.password_set` already
+  does, so the post-restore key check in the operations guide fails with the wrong key and the
+  settings page prompts for the secret to be re-entered. The server logs a warning at startup,
+  and while CAPTCHA is on sign-in and registration still fail closed and log why (at most once a
+  minute). A provider change that would keep such a secret is still refused
+  ([#832](https://github.com/ferrum-edge/ferrum-nexus/issues/832)).
 - **Client guide: the first password reset revokes API credentials.** The guide said credentials
   "normally keep working" after a reset and described revocation only for unverified or
   re-addressed accounts. The first reset of any account revokes them, including one that verified
