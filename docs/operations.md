@@ -1322,8 +1322,10 @@ every response that does set one is `Cache-Control: private, no-store`.
   their `max-age`.
 - The `portal_name` that email templates receive is memoised the same way, so a
   rename reaches mail rendered on another instance within the same TTL.
-- `bootstrap_required: true` (open founder seat) is never cached, so a founder
-  seated on any instance shows everywhere at once. `false` is held for 1 s.
+- `bootstrap_required: true` (open founder seat) is never cached: the server
+  reads it live and serves it `Cache-Control: no-store` with no `ETag`, so no
+  browser or CDN holds it either, and a founder seated on any instance shows
+  everywhere at once. `false` is held for 1 s.
 
 #### Access requests
 

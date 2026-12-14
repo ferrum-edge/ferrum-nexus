@@ -180,7 +180,13 @@ export const brandingRoutes: FastifyPluginAsync<BrandingRoutesOptions> = async (
       const maxAgeSec =
         config.brandingCacheMs > 0 ? Math.max(1, Math.ceil(config.brandingCacheMs / 1000)) : 0;
 
-      if (maxAgeSec > 0) {
+      // An open founder seat is never cacheable, here or downstream: the
+      // server-side memo above never holds it, and a browser or shared cache
+      // holding it for `max-age` would keep offering the bootstrap registration
+      // after another instance filled the seat (#838). Without a
+      // `Cache-Control` of its own the response gets the API default,
+      // `no-store`, and it carries no `ETag` to revalidate against.
+      if (maxAgeSec > 0 && !bootstrap_required) {
         const etag = etagFor(cached.value, payload);
         reply.header('cache-control', `public, max-age=${maxAgeSec}`);
         reply.header('etag', etag);

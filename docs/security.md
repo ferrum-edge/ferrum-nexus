@@ -1745,7 +1745,9 @@ carries `Set-Cookie`; see
 
 Settings writes invalidate the cache before responding. An open founder seat
 (`bootstrap_required: true`) is read live (concurrent requests share one count
-query per instance), so no instance keeps advertising a seat another has filled.
+query per instance) and served `Cache-Control: no-store` without an `ETag`, so
+neither an instance nor a browser or shared cache keeps advertising a seat
+another has filled.
 A taken seat cannot reopen, so that answer is cached for 1 s.
 
 ### Access-request abuse resistance
