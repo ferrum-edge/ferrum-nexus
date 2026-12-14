@@ -14,6 +14,7 @@
  * failing every sign-in — and writes are strict (`sso/service.ts`).
  */
 
+import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 
 import {
@@ -23,6 +24,7 @@ import {
   type Role,
   type SsoProviderSettings,
   type SsoProviderSource,
+  type SsoSettingsRevision,
 } from '@ferrum-nexus/shared';
 
 import type { NexusConfig } from '../config/index.js';
@@ -47,6 +49,38 @@ export interface StoredSsoSettings {
   deprovision_on_access_loss: boolean;
   /** Settings-sourced providers only. */
   providers: SsoProviderSettings[];
+}
+
+/** JSON with every object's keys sorted, so equal settings hash equally. */
+function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
+  if (value !== null && typeof value === 'object') {
+    const entries = Object.entries(value as Record<string, unknown>)
+      .filter(([, item]) => item !== undefined)
+      .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0));
+    return `{${entries.map(([key, item]) => `${JSON.stringify(key)}:${canonicalJson(item)}`).join(',')}}`;
+  }
+  return JSON.stringify(value);
+}
+
+function digest(value: unknown): string {
+  return createHash('sha256').update(canonicalJson(value)).digest('base64url').slice(0, 22);
+}
+
+/**
+ * The revision tokens of `stored`, one per part a save replaces (ferrum-nexus
+ * #818). A page sends back the tokens it loaded; a part whose token no longer
+ * matches was changed by another save since, and the save is refused.
+ */
+export function ssoSettingsRevision(stored: StoredSsoSettings): SsoSettingsRevision {
+  return {
+    policy: digest({
+      policy: stored.policy,
+      allowed_email_domains: stored.allowed_email_domains,
+      deprovision_on_access_loss: stored.deprovision_on_access_loss,
+    }),
+    providers: digest(stored.providers),
+  };
 }
 
 /** A provider in force, from either source. */

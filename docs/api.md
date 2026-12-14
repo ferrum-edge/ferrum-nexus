@@ -1374,7 +1374,8 @@ _admin_ — single sign-on settings. Client secrets are never returned.
       "redirect_uri": "https://portal.example.com/api/auth/sso/corp/callback"
     }
   ],
-  "shadowed_provider_ids": []
+  "shadowed_provider_ids": [],
+  "revision": { "policy": "kq3V0oJ7pE1mH0bYc2Wl4g", "providers": "bF8xTt1u9rQ2Zs5dN6aVwA" }
 }
 ```
 
@@ -1385,6 +1386,10 @@ _admin_ — single sign-on settings. Client secrets are never returned.
 - `shadowed_provider_ids`: settings providers whose id an environment provider
   now also declares. The environment one is in force and is the one listed;
   the next `providers` save removes the stored one.
+- `revision`: opaque tokens for the stored settings shown, `policy` for
+  `policy`, `allowed_email_domains` and `deprovision_on_access_loss`, and
+  `providers` for the settings providers. Send them back as
+  `expected_revision` on `PUT`.
 - The fields are described in
   [`operations.md` §14](operations.md#configure-the-provider-in-nexus).
 
@@ -1405,6 +1410,12 @@ update of `policy`, `allowed_email_domains`, `deprovision_on_access_loss` and
   provider that holds a stored secret must send `client_secret` (or `null`),
   because the stored secret belongs to the previous client. Environment
   providers are never part of the list.
+- `expected_revision` (optional) `{ "policy"?: string, "providers"?: string }`:
+  the `revision` the edit was based on. If a part named here was changed by
+  another save since, the save is refused with `409 CONFLICT` (`details.part`)
+  and nothing is saved, so an out-of-date page cannot remove a provider someone
+  else added. The web console sends the part each card edits. A part left out
+  is not checked.
 - `role` in a mapping is `client`, `provider` or `admin`; `super_admin` is
   refused. `default_role` may be `null` (no match → no access).
 - Allowed domains, deployment-wide and per provider, are normalized
@@ -1430,8 +1441,9 @@ Errors: `400 VALIDATION_FAILED` for any of:
   their own to an enabled provider.
 
 Also `403 FORBIDDEN` (not a `super_admin`), `404 NOT_FOUND` (an `org_id`
-that does not exist) and `409 CONFLICT` (another save changed the settings
-after this one read them; reload and save again).
+that does not exist) and `409 CONFLICT`: another save changed a part named in
+`expected_revision` since that revision was read, or changed the settings while
+this save was in progress. Reload and save again.
 
 ### `POST /api/admin/settings/smtp-test`
 

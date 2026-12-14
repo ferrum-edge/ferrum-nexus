@@ -1339,6 +1339,72 @@ describe('single sign-on', () => {
     assert.equal(await h.store.settings.get(ssoClientSecretKey('extra')), null);
   });
 
+  it('refuses a save made from a page loaded before another save (#818)', async () => {
+    const provider = (id: string) => ({
+      id,
+      display_name: id,
+      issuer: `https://${id}.example.com`,
+      client_id: `nexus-${id}`,
+      scopes: ['openid', 'email'],
+      enabled: false,
+      jit_provisioning: true,
+      link_existing_accounts: false,
+      require_verified_email: true,
+      allowed_email_domains: [],
+      disable_local_password_for_linked: false,
+      sync_roles: false,
+      default_role: 'client',
+      role_mappings: [],
+      org_mappings: [],
+    });
+    const put = (payload: Record<string, unknown>) =>
+      h.authed(founder, { method: 'PUT', url: '/api/admin/sso', payload });
+    const stored = async (): Promise<string[]> =>
+      (await readStoredSsoSettings(h.store)).providers.map((entry) => entry.id);
+    const base = await put({ providers: [provider('first')] });
+    assert.equal(base.statusCode, 200, base.body);
+
+    // Two pages load the same settings.
+    const page = base.json<SsoAdminSettingsResponse>().revision;
+    const other = await put({
+      providers: [provider('first'), provider('second')],
+      expected_revision: { providers: page.providers },
+    });
+    assert.equal(other.statusCode, 200, other.body);
+    const after = other.json<SsoAdminSettingsResponse>().revision;
+    assert.notEqual(after.providers, page.providers);
+    assert.equal(after.policy, page.policy, 'the policy part did not change');
+
+    // The first page, unaware of `second`, saves its list: refused, and
+    // `second` survives.
+    const stale = await put({
+      providers: [provider('first'), provider('third')],
+      expected_revision: { providers: page.providers },
+    });
+    assert.equal(stale.statusCode, 409, stale.body);
+    assert.equal(stale.json<{ error: { code: string } }>().error.code, 'CONFLICT');
+    assert.deepEqual(await stored(), ['first', 'second']);
+
+    // A policy save from the same page checks only the policy part, which no
+    // one changed.
+    const policy = await put({
+      deprovision_on_access_loss: true,
+      expected_revision: { policy: page.policy },
+    });
+    assert.equal(policy.statusCode, 200, policy.body);
+    const stalePolicy = await put({
+      deprovision_on_access_loss: false,
+      expected_revision: { policy: page.policy },
+    });
+    assert.equal(stalePolicy.statusCode, 409, stalePolicy.body);
+    assert.equal((await readStoredSsoSettings(h.store)).deprovision_on_access_loss, true);
+
+    // Without a revision a save is unconditional, as before.
+    const reset = await put({ providers: [], deprovision_on_access_loss: false });
+    assert.equal(reset.statusCode, 200, reset.body);
+    assert.deepEqual(await stored(), []);
+  });
+
   it('restricts sign-in to the allowed email domains', async () => {
     const set = await h.authed(founder, {
       method: 'PUT',

@@ -278,6 +278,21 @@ export interface SsoAdminSettingsResponse {
    * environment one is in force; the stored one is ignored until it is removed.
    */
   shadowed_provider_ids: string[];
+  /**
+   * Opaque tokens for the stored settings this response shows, one per part a
+   * save replaces: `policy` covers `policy`, `allowed_email_domains` and
+   * `deprovision_on_access_loss`; `providers` the settings-sourced provider
+   * list. Send them back as {@link UpdateSsoSettingsRequest.expected_revision}
+   * so a save made from an out-of-date page is refused instead of overwriting
+   * another administrator's change.
+   */
+  revision: SsoSettingsRevision;
+}
+
+/** See {@link SsoAdminSettingsResponse.revision}. */
+export interface SsoSettingsRevision {
+  policy: string;
+  providers: string;
 }
 
 /** One provider in {@link UpdateSsoSettingsRequest.providers}. */
@@ -303,6 +318,13 @@ export interface UpdateSsoSettingsRequest {
   allowed_email_domains?: string[];
   deprovision_on_access_loss?: boolean;
   providers?: SsoProviderInput[];
+  /**
+   * The {@link SsoAdminSettingsResponse.revision} the edit was based on. A part
+   * named here whose stored settings changed since is refused with
+   * `409 CONFLICT` and nothing is saved. Omit a part (or the field) to skip
+   * the check for it.
+   */
+  expected_revision?: Partial<SsoSettingsRevision>;
 }
 
 /** `PUT /api/admin/sso` */
