@@ -43,7 +43,9 @@ releases. A limitation that is lifted is removed here in the same change.
   schemas, so enabling agents on an API whose document has a recursive schema fails with
   `400 EDGE_REJECTED_SPEC` (`SchemaReferenceCycle`). The same document publishes at
   `routes` without agents, because Nexus then gives the gateway only its paths and
-  methods. See
+  methods. The check for a cycle stops after a fixed amount of work; a document shaped to
+  exceed it (one Path Item's parameters merged into thousands of operations) is submitted
+  whole, so a cycle in it is still refused. See
   [enforcement level](guides/provider-guide.md#what-it-does-not-do).
 - **Agent APIs bridge five methods.** An agent (MCP) tool can call a REST operation whose
   method is `GET`, `POST`, `PUT`, `PATCH` or `DELETE`. Ferrum Edge does not bridge
