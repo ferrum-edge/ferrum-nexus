@@ -14,11 +14,12 @@ notes remain at their respective git tags.
   which that Edge labels `backend_error` (ferrum-edge/ferrum-edge#7645); it now accepts either
   token and still requires the `502`, the delivered private answer and an untouched canary
   ([#845](https://github.com/ferrum-edge/ferrum-nexus/issues/845)).
-- A provider's **Settings** tab shows an API's rate-limit window when it is not one of the
-  presets. An API may set any window from 1 to 86,400 seconds, but the **Window** select offered
-  only per second, minute and hour, so a window such as 90 seconds or a day showed blank and could
-  not be picked again. The saved window is now listed, labelled ("per 90 seconds", "per day"), and
-  kept by unrelated saves ([#855](https://github.com/ferrum-edge/ferrum-nexus/issues/855)).
+- **The API catalog moves back to its last page when the page asked for no longer exists.** If the
+  catalog shrank between pages (an API retired or unlisted), **Next page** could land past the
+  end and show "No APIs found" with the count still above zero and no way back but a reload. It
+  now asks for the last page that still exists, showing the loading state meanwhile; an empty
+  catalog still says nothing is published
+  ([#852](https://github.com/ferrum-edge/ferrum-nexus/issues/852)).
 - **Turning an API's AI agents off restores its `routes` gate on the MCP endpoint.** With agents
   on, the gateway's route validator exempts `/<namespace>/<slug>/mcp` so the MCP gateway can claim
   it. Turning agents off rebuilt the validator from the live one and kept that exemption, so with
@@ -53,6 +54,12 @@ notes remain at their respective git tags.
   registration as soon as any instance seats the founder, as the API reference says. A
   bootstrapped portal's branding is still served `public, max-age=…` with an `ETag`
   ([#838](https://github.com/ferrum-edge/ferrum-nexus/issues/838)).
+- A provider's **Settings** tab shows an API's rate-limit window when it is not one of the
+  presets. An API may set any window from 1 to 86,400 seconds, but the **Window** select offered
+  only per second, minute and hour, so a window such as 90 seconds or a day showed blank and could
+  not be picked again. The saved window is now listed, labelled ("per 90 seconds", "per day"), and
+  kept by unrelated saves ([#855](https://github.com/ferrum-edge/ferrum-nexus/issues/855)).
+
 - The Plugins tab and the provider guide no longer say a saved plugin is "live
   immediately". On a gateway with separate control and data planes each data
   plane applies the change at its next configuration sync, so the tab, the save
