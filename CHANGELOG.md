@@ -22,8 +22,8 @@ notes remain at their respective git tags.
 - **Security model corrections.** `docs/security.md` now matches the product (behaviour
   unchanged): the capability matrix lists single sign-on settings (readable by any admin,
   changeable only by a super admin) ([#830](https://github.com/ferrum-edge/ferrum-nexus/issues/830));
-  `existing_credentials_invalidated: false` after an auth swap is in the `api.update` audit row,
-  not the `PATCH` response ([#831](https://github.com/ferrum-edge/ferrum-nexus/issues/831));
+  `existing_credentials_invalidated: false` after an auth swap is in the `api.update` (or
+  `api.retire`) audit row, not the `PATCH` response ([#831](https://github.com/ferrum-edge/ferrum-nexus/issues/831));
   `GET /api/branding` is the one `/api` response that may be publicly cacheable
   ([#833](https://github.com/ferrum-edge/ferrum-nexus/issues/833)); the daily access-request
   budget counts tool requests too ([#834](https://github.com/ferrum-edge/ferrum-nexus/issues/834));

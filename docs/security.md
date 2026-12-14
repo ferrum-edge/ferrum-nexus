@@ -1133,9 +1133,9 @@ Ambiguous cases are refused with `409 CONFLICT` before any gateway write (see
 `auth_plugin` swap whose only outgoing-flavour config carries operator
 settings. When a swap goes through beside an outgoing-flavour config the portal
 does not own, that config keeps accepting the old credentials, so the
-`api.update` audit row records `existing_credentials_invalidated: false`, and
-both that row and the `PATCH` response list the config ids under
-`outgoing_auth_configs_remaining`.
+`api.update` audit row (`api.retire` when the same `PATCH` retires the API)
+records `existing_credentials_invalidated: false`, and both that row and the
+`PATCH` response list the config ids under `outgoing_auth_configs_remaining`.
 
 **Compensation is in memory.** A gateway write that fails, including one Edge
 applied but never acknowledged, is undone before the error is returned
