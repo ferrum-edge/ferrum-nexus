@@ -66,6 +66,12 @@ notes remain at their respective git tags.
   `404 NOT_FOUND`. It now gets the same `404` as an unknown id, as the catalog
   already answers; `public` and `internal` APIs keep the `403`
   ([#811](https://github.com/ferrum-edge/ferrum-nexus/issues/811)).
+- The MongoDB refusal for a held schema migration lock now reads in order: "… holds the MongoDB
+  schema migration lock (taken …), so nothing was changed. Wait for it to finish, then run the
+  command (or start the server) again. If no migrator is running (one crashed), clear the lock
+  with the migrate command and --force-unlock." The `--force-unlock` advice was spliced into the
+  middle of the sentence before
+  ([#847](https://github.com/ferrum-edge/ferrum-nexus/issues/847)).
 
 ## [1.1.0] - 2026-12-07
 
