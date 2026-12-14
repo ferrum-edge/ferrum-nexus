@@ -107,6 +107,63 @@ describe('health probe deadline', () => {
   }
 });
 
+describe('database probe deadline', () => {
+  // ferrum-nexus#816: a database that stops answering without closing its
+  // connections used to hold `/api/health` open until the caller gave up.
+  for (const cacheMs of ['0', '5000']) {
+    it(
+      `answers 503 at the probe deadline while the database hangs (cache ${cacheMs} ms)`,
+      { timeout: 10_000 },
+      async (t) => {
+        const harness = await buildTestApp({
+          env: { NEXUS_HEALTH_PROBE_TIMEOUT_MS: '200', NEXUS_HEALTH_CACHE_MS: cacheMs },
+        });
+        t.after(() => harness.close());
+        const original = harness.store.healthCheck.bind(harness.store);
+        let calls = 0;
+        let answer: (() => void) | undefined;
+        harness.store.healthCheck = () => {
+          calls += 1;
+          return new Promise((resolve) => {
+            answer = () => resolve({ ok: true, latencyMs: 1, error: null });
+          });
+        };
+        t.after(() => {
+          harness.store.healthCheck = original;
+          answer?.();
+        });
+
+        const started = Date.now();
+        const response = await harness.app.inject({ method: 'GET', url: '/api/health' });
+        const elapsed = Date.now() - started;
+        assert.equal(response.statusCode, 503, response.body);
+        const body = response.json<AppHealth>();
+        assert.equal(body.status, 'down');
+        assert.equal(body.database.status, 'down');
+        assert.equal(body.database.error, OPAQUE_ERROR, 'the timeout text stays in the log');
+        assert.ok(elapsed >= 150, `${elapsed} ms`);
+        assert.ok(elapsed < 2_000, `${elapsed} ms`);
+
+        if (cacheMs === '0') {
+          // A second probe waits on the same unanswered query instead of
+          // taking another pool connection for one.
+          const again = await harness.app.inject({ method: 'GET', url: '/api/health' });
+          assert.equal(again.statusCode, 503, again.body);
+          assert.equal(calls, 1, 'the hung query is not re-issued');
+
+          // Once it answers, the next probe asks afresh and sees a healthy database.
+          harness.store.healthCheck = original;
+          answer?.();
+          await delay(0);
+          const recovered = await harness.app.inject({ method: 'GET', url: '/api/health' });
+          assert.notEqual(recovered.statusCode, 503, recovered.body);
+          assert.equal(recovered.json<AppHealth>().database.status, 'ok');
+        }
+      },
+    );
+  }
+});
+
 describe('health endpoints', () => {
   let harness: TestApp;
   /** The first account registered on an empty portal is the super_admin. */

@@ -23,6 +23,15 @@ notes remain at their respective git tags.
   guide explain how to confirm on every data plane that a retry is replayed
   before clients rely on it (#807).
 
+- **`/api/health` answers `503` while the database hangs.** A database that
+  stopped answering without closing its connections (a hung or paused server,
+  a network partition that drops packets) held every `/api/health` request
+  until the caller gave up, with no `503` and no log line. The database probe
+  now has the same deadline as the gateway's, `NEXUS_HEALTH_PROBE_TIMEOUT_MS`
+  (default 1.5 s): past it the portal reports `database.status: "down"`, answers
+  `503` and logs `Database health check failed`. A probe that arrives while the
+  hung query is still outstanding waits on it instead of sending another
+  ([#816](https://github.com/ferrum-edge/ferrum-nexus/issues/816)).
 - A boolean environment variable with an unrecognised value is now refused with
   "`<NAME>` must be one of 1, true, yes, on, 0, false, no, off" instead of "must be true or
   false", which named only two of the eight accepted spellings

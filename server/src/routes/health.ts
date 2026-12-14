@@ -77,7 +77,7 @@ import {
 
 import type { GatewayReconciliationService } from '../admin/gateway-reconciliation.js';
 import type { NexusConfig } from '../config/index.js';
-import type { NexusStore } from '../db/store.js';
+import type { NexusStore, StoreHealth } from '../db/store.js';
 import {
   NAMESPACE_UNSERVED_REASON,
   type EdgeProbe,
@@ -295,11 +295,48 @@ function presentReconciliation(
 export const healthRoutes: FastifyPluginAsync<HealthRoutesOptions> = async (app, options) => {
   const { config, store, edge, reconciliation } = options;
 
+  // A database that stops answering without closing its connections (a hung
+  // or paused server, a partition that drops packets) used to hold the probe,
+  // and so every `/api/health` request, until the caller gave up: no `503`, no
+  // log line (ferrum-nexus#816). The probe now gets the same deadline as the
+  // gateway's, and a probe still unanswered at the deadline is a failed one.
+  //
+  // The unanswered query is kept and awaited again rather than re-issued, so a
+  // hung database holds at most one pool connection for health checks however
+  // many probes arrive; a fresh query goes out once it settles.
+  let unanswered: Promise<StoreHealth> | null = null;
+  async function checkDatabaseWithin(deadlineMs: number): Promise<StoreHealth> {
+    const started = Date.now();
+    const check = unanswered ?? store.healthCheck();
+    let timer: NodeJS.Timeout | undefined;
+    const expired = new Promise<null>((resolve) => {
+      timer = setTimeout(() => resolve(null), deadlineMs);
+    });
+    try {
+      const result = await Promise.race([check, expired]);
+      if (result !== null) return result;
+    } finally {
+      clearTimeout(timer);
+    }
+    if (unanswered !== check) {
+      unanswered = check;
+      const settle = (): void => {
+        if (unanswered === check) unanswered = null;
+      };
+      check.then(settle, settle);
+    }
+    return {
+      ok: false,
+      latencyMs: Date.now() - started,
+      error: `The database did not answer the health check within ${deadlineMs} ms`,
+    };
+  }
+
   // Logging lives inside the memo rather than in the handler: a cached `down`
   // is served for the whole window, and re-logging it on every hit would
   // reproduce exactly the amplification the cache exists to stop.
   const probeDatabase = memoizeProbe(config.healthCacheMs, async () => {
-    const result = await store.healthCheck();
+    const result = await checkDatabaseWithin(config.healthProbeTimeoutMs);
     if (!result.ok) {
       // The operator gets the driver's text; the caller gets a constant.
       app.log.error(
