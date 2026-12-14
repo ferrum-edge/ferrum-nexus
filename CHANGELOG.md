@@ -110,6 +110,17 @@ notes remain at their respective git tags.
   "`<NAME>` must be one of 1, true, yes, on, 0, false, no, off" instead of "must be true or
   false", which named only two of the eight accepted spellings
   ([#846](https://github.com/ferrum-edge/ferrum-nexus/issues/846)).
+- **The consumer revision summary no longer misses three kinds of breaking change.** A `oneOf` or
+  `anyOf` added to a request schema now counts as restricting it (it counted as zero alternatives
+  becoming two, a widening), and any change to the number of `oneOf` entries is `breaking`
+  ([#849](https://github.com/ferrum-edge/ferrum-nexus/issues/849)); an `items` schema one revision
+  omits is compared as `items: {}`, so adding `items: { type: string }` to an array is reported
+  ([#850](https://github.com/ferrum-edge/ferrum-nexus/issues/850)); and a parameter written with
+  `content` instead of `schema` has its schema compared, with a switch between the two reported as
+  `breaking` ([#851](https://github.com/ferrum-edge/ferrum-nexus/issues/851)). A media type is
+  compared by its own `schema`, the one the gateway enforces; one whose schema cannot be read (a
+  `$ref` that cannot be followed and no `schema` beside it) is reported as a `breaking` change
+  instead of being skipped.
 - **Operations guide corrections.** The outbox section lists the `address-released` and
   `recipient-address-changed` values a `failed` row can carry (nothing was sent, and re-driving
   fails the same way), and the re-drive runbook leaves them out

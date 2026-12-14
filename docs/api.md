@@ -1988,29 +1988,37 @@ A schema is _sent_ when it is a parameter's or a request body's, and _read_
 when it is a response's. A change is `breaking` when a caller written against
 the previous revision may fail against the new one:
 
-| Kind                                                                | Breaking when                                                                                   |
-| ------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
-| `operation_added`, `operation_deprecated`, `operation_undeprecated` | never                                                                                           |
-| `operation_removed`                                                 | always: requests to it may now fail                                                             |
-| `parameter_added`                                                   | the parameter is required (every `path` parameter is)                                           |
-| `parameter_removed`, `parameter_required`                           | always                                                                                          |
-| `parameter_optional`                                                | never                                                                                           |
-| `request_body_added`                                                | the body is required                                                                            |
-| `request_body_removed`, `request_body_required`                     | always                                                                                          |
-| `request_body_optional`, `response_added`, `media_type_added`       | never                                                                                           |
-| `response_removed`                                                  | the status is a `2xx` success                                                                   |
-| `media_type_removed`                                                | always                                                                                          |
-| `schema_type_changed`                                               | a sent schema accepts fewer types, or a read one more (`integer` to `number` widens)            |
-| `schema_property_added`                                             | a sent schema gains a required property                                                         |
-| `schema_property_removed`, `schema_property_optional`               | the schema is read                                                                              |
-| `schema_property_required`, `schema_enum_values_removed`            | the schema is sent                                                                              |
-| `schema_enum_values_added`                                          | the schema is read, or an enum now restricts a sent one                                         |
-| `schema_composition_changed`                                        | a sent schema accepts less (fewer `oneOf` or `anyOf` entries, more `allOf`), or a read one more |
+| Kind                                                                | Breaking when                                                                           |
+| ------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
+| `operation_added`, `operation_deprecated`, `operation_undeprecated` | never                                                                                   |
+| `operation_removed`                                                 | always: requests to it may now fail                                                     |
+| `parameter_added`                                                   | the parameter is required (every `path` parameter is)                                   |
+| `parameter_removed`, `parameter_required`                           | always                                                                                  |
+| `parameter_optional`                                                | never                                                                                   |
+| `request_body_added`                                                | the body is required                                                                    |
+| `request_body_removed`, `request_body_required`                     | always                                                                                  |
+| `request_body_optional`, `response_added`                           | never                                                                                   |
+| `response_removed`                                                  | the status is a `2xx` success                                                           |
+| `media_type_added`                                                  | a parameter switches from `schema` to `content`, which changes how its value is written |
+| `media_type_removed`                                                | always                                                                                  |
+| `schema_type_changed`                                               | a sent schema accepts fewer types, or a read one more (`integer` to `number` widens)    |
+| `schema_property_added`                                             | a sent schema gains a required property                                                 |
+| `schema_property_removed`, `schema_property_optional`               | the schema is read                                                                      |
+| `schema_property_required`, `schema_enum_values_removed`            | the schema is sent                                                                      |
+| `schema_enum_values_added`                                          | the schema is read, or an enum now restricts a sent one                                 |
+| `schema_composition_changed`                                        | a sent schema accepts less, or a read one more; see below                               |
 
 The comparison reads types (with `nullable`), properties, `required` (including
 names a schema requires without declaring them, as in
-`allOf: [{ $ref: … }, { required: [id] }]`), enums, `items` and
-`oneOf`/`anyOf`/`allOf` entries. It does not compare formats, patterns, numeric
+`allOf: [{ $ref: … }, { required: [id] }]`), enums, `items` (an omitted `items`,
+like a media type's omitted `schema`, counts as `{}`: any value) and `oneOf`/`anyOf`/`allOf` entries, and a
+parameter's schema whether it is written as `schema` or under `content`.
+`schema_composition_changed` is judged from the number of entries: a
+`oneOf`, `anyOf` or `allOf` that appears restricts the schema and one that
+disappears relaxes it; between two lists, more `anyOf` entries or fewer `allOf`
+entries accept more, and any change to the number of `oneOf` entries is
+`breaking`, since a new entry can also make a value match two entries, which
+`oneOf` refuses. The comparison does not compare formats, patterns, numeric
 bounds, examples or security requirements, and it cannot see how the API
 behaves, so an empty list means it found nothing, not that a change is safe.
 Some of what it does report needs reading with care:
@@ -2022,6 +2030,18 @@ Some of what it does report needs reading with care:
   its changes are reported under the first operation that reaches it only.
 - `oneOf`, `anyOf` and `allOf` entries are matched by position, so reordering
   them reads as changes to each.
+- Any change to the number of `oneOf` entries is `breaking`, so adding an entry
+  no existing value can match to a sent schema is reported although it only
+  accepts more.
+- A change inside one `oneOf` entry is classified as if the entry stood alone.
+  Restricting a read schema's entry can also make a value that matched two
+  entries match one, which the `oneOf` then accepts for the first time.
+- A media type is compared by its own `schema`, the one the gateway enforces
+  and the catalog shows; a `$ref` on the media type is followed only when it
+  has no `schema`, to the first object along it that has one. A media type
+  whose schema cannot be read on one side (a reference that cannot be
+  followed) is a `breaking` `schema_type_changed` from what one side is to what
+  the other is.
 - Only the seven JSON Schema type names count in a `type`, and only its first
   32 entries are read.
 - On an API with no gateway proxy, two revisions published at the same moment
