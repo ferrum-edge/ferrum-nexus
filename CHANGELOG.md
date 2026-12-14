@@ -95,6 +95,9 @@ notes remain at their respective git tags.
   refused before the write: the `409` comes after one wait, nothing is
   compensated, and the request goes back to `pending`
   ([#823](https://github.com/ferrum-edge/ferrum-nexus/issues/823)).
+- **`.env.example` no longer says `NEXUS_PUBLIC_URL` is used for CORS.** Nexus serves the web
+  app and `/api` from one origin and sets no CORS headers; the variable builds absolute links
+  ([#836](https://github.com/ferrum-edge/ferrum-nexus/issues/836)).
 - `captcha.secret_set` in `GET /api/admin/settings` now reads `false` when the stored CAPTCHA
   secret cannot be decrypted with the current `NEXUS_SECRET_KEY`, as `smtp.password_set` already
   does, so the post-restore key check in the operations guide fails with the wrong key and the

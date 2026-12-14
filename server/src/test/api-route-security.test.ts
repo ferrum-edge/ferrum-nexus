@@ -448,6 +448,27 @@ describe('API route security over a listening socket', () => {
     assert.deepEqual(await snapshot(), before);
   });
 
+  it('sets no CORS headers, even for its own public origin (#836)', async () => {
+    // .env.example: NEXUS_PUBLIC_URL builds links; the portal is same-origin
+    // and has no CORS layer, so no Origin is ever granted cross-origin access.
+    for (const origin of [harness.config.publicUrl, 'https://elsewhere.example.test']) {
+      const preflight = await socketRequest(port, 'OPTIONS', '/api/users/me', {
+        origin,
+        'access-control-request-method': 'PATCH',
+        cookie: admin.cookieHeader,
+      });
+      assertError(preflight, 404, 'NOT_FOUND');
+      const read = await socketRequest(port, 'GET', '/api/health', { origin });
+      assert.equal(read.statusCode, 200, read.body);
+      for (const response of [preflight, read]) {
+        const cors = Object.keys(response.headers).filter((name) =>
+          name.startsWith('access-control-'),
+        );
+        assert.deepEqual(cors, [], `${origin}: ${cors.join(', ')}`);
+      }
+    }
+  });
+
   it('answers API misses with JSON and preserves the SPA boundary', async () => {
     const before = await snapshot();
     for (const prefix of API_PREFIXES) {
