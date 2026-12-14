@@ -51,6 +51,14 @@ notes remain at their respective git tags.
   its address at registration, because a registration verification link is not a trusted proof.
   The behaviour is unchanged; the guide now says so, and a test pins it
   ([#810](https://github.com/ferrum-edge/ferrum-nexus/issues/810)).
+- **A sender written with a leading-zero IPv4 literal is sent in plain decimal
+  everywhere.** With `NEXUS_EMAIL_FROM=portal@[192.000.002.001]` (or the same
+  value in **Admin → Settings → Email**) only `MAIL FROM` carried
+  `[192.0.2.1]`; the `From:` header and the `Message-ID` kept
+  `[192.000.002.001]`, which mail software such as mailpit cannot parse. The
+  header and the `Message-ID` now use the same canonical literal as the
+  envelope, as the operations guide says
+  ([#820](https://github.com/ferrum-edge/ferrum-nexus/issues/820)).
 - **A private API's provider routes no longer confirm that it exists.** Another
   provider calling `GET`, `PATCH` or `DELETE /api/apis/:id`, or a route under
   it (`/spec`, `/usage`, `/viewers`, `/revisions`, `/plugins` and the rest),

@@ -1106,7 +1106,8 @@ or `IPv6:` address literals are accepted. An IPv4 address must be in brackets
   (`""@example.com`). **Send test email** shows whether yours accepts the
   sender.
 - An IPv4 literal may write its octets with leading zeros (`[192.000.002.001]`);
-  it is sent as `[192.0.2.1]`.
+  it is sent as `[192.0.2.1]`, in the `From:` header and the `Message-ID` as
+  well as the SMTP envelope (`MAIL FROM`).
 - Nexus first trims whitespace, line breaks included, from both ends of the
   value. What remains must be one line: a folded value (a line break inside it)
   is refused. Nexus limits that trimmed value, display name and comments

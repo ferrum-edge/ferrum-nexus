@@ -67,7 +67,11 @@ describe('parseSenderAddress', () => {
     ['"smtp sender"@acme.example', '', '"smtp sender"@acme.example'],
     ['Acme <"smtp sender"@acme.example>', 'Acme', '"smtp sender"@acme.example'],
     ['portal@[192.0.2.1]', '', 'portal@[192.0.2.1]'],
-    ['portal@[IPv6:2001:db8::1]', '', 'portal@[IPv6:2001:db8::1]'],
+    // An address literal is written in the header as it is sent (#820):
+    // Nodemailer lowercases it anyway, and leading zeros become plain decimal.
+    ['portal@[IPv6:2001:db8::1]', '', 'portal@[ipv6:2001:db8::1]'],
+    ['portal@[192.000.002.001]', '', 'portal@[192.0.2.1]'],
+    ['Portal <portal@[IPv6:::ffff:192.000.002.001]>', 'Portal', 'portal@[ipv6:::ffff:192.0.2.1]'],
     // SMTP limits, at the boundary: a 64-octet local part, a 254-octet path.
     [`${'a'.repeat(64)}@acme.example`, '', `${'a'.repeat(64)}@acme.example`],
     [LONGEST_PATH, '', LONGEST_PATH],
@@ -402,6 +406,20 @@ describe('parseSenderAddress', () => {
       const headerAddress = inHeader && 'address' in inHeader ? (inHeader.address ?? '') : '';
       assert.ok(sameEnvelopeSender(headerAddress, parsed), `${value} -> ${header}`);
     }
+  });
+
+  it('writes a leading-zero IPv4 literal as sent in From: and the Message-ID (#820)', async () => {
+    const value = 'Portal <portal@[192.000.002.001]>';
+    const lines = await sentHeaderLines(value);
+    const from = fromLines(lines).join('');
+    assert.equal(from, 'From: Portal <portal@[192.0.2.1]>');
+    const messageId = lines.find((line) => /^Message-ID:/iu.test(line)) ?? '';
+    assert.match(messageId, /@\[192\.0\.2\.1\]>$/u, messageId);
+    assert.ok(!lines.join('\n').includes('192.000'), lines.join('\n'));
+    // A reader parses the header to the mailbox sent as MAIL FROM.
+    const [parsed] = addressparser(from.slice('From: '.length));
+    assert.equal(parsed && 'address' in parsed ? parsed.address : null, 'portal@[192.0.2.1]');
+    assert.equal(parseSenderAddress(value)?.envelope, 'portal@[192.0.2.1]');
   });
 
   it('rejects a rendered envelope sender that is not the validated mailbox', () => {
