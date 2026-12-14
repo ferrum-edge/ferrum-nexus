@@ -2031,9 +2031,10 @@ Some of what it does report needs reading with care:
   entries match one, which the `oneOf` then accepts for the first time.
 - A media type is compared by its own `schema`, the one the gateway enforces
   and the catalog shows; a `$ref` on the media type is followed only when it
-  has no `schema`. A media type whose schema cannot be read on one side (a
-  reference that cannot be followed) is a `breaking` `schema_type_changed` from
-  what one side is written as to what the other is.
+  has no `schema`, to the first object along it that has one. A media type
+  whose schema cannot be read on one side (a reference that cannot be
+  followed) is a `breaking` `schema_type_changed` from what one side is to what
+  the other is.
 - Only the seven JSON Schema type names count in a `type`, and only its first
   32 entries are read.
 - On an API with no gateway proxy, two revisions published at the same moment

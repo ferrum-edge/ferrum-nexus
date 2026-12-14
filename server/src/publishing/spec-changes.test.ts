@@ -1366,6 +1366,51 @@ describe('consumer-facing revision comparison: keywords one revision omits', () 
     }
   });
 
+  it('reads the first `schema` along a media type reference chain', () => {
+    const body = (first: string, schemas: Document = {}, media?: unknown): Document =>
+      document(
+        {
+          '/orders': {
+            post: {
+              requestBody: {
+                content: {
+                  'application/json': media ?? { $ref: '#/components/mediaTypes/A' },
+                },
+              },
+              responses: { '200': {} },
+            },
+          },
+        },
+        {
+          mediaTypes: {
+            A: { $ref: '#/components/mediaTypes/B', schema: { type: first } },
+            B: { schema: text },
+          },
+          schemas,
+        },
+        { openapi: '3.2.0' },
+      );
+    const changes = (from: Document, to: Document): string[] =>
+      compareSpecRevisions(from, to).changes.map(
+        (change) => `${line(change)} | ${change.from} -> ${change.to}`,
+      );
+    // `A` carries its own schema: `B` beyond it is not what is enforced.
+    assert.deepEqual(changes(body('string'), body('integer')), [
+      `breaking | schema_type_changed | ${SENT} |  | string -> integer`,
+    ]);
+    assert.deepEqual(changes(body('string'), body('string')), []);
+    // A schema that could be read, now behind a reference that cannot, is
+    // reported even when both are written as the same `$ref`.
+    const order = { Order: { type: 'object' } };
+    assert.deepEqual(
+      changes(
+        body('string', order, { schema: { $ref: '#/components/schemas/Order' } }),
+        body('string', {}, { $ref: '#/components/schemas/Order' }),
+      ),
+      [`breaking | schema_type_changed | ${SENT} |  | object -> $ref #/components/schemas/Order`],
+    );
+  });
+
   it('reports a parameter that switches to a `content` it cannot read', () => {
     const at = 'POST /orders | parameter | query filter';
     const filtered = (parameter: Document): Document =>

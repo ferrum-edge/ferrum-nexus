@@ -78,6 +78,7 @@
  */
 
 import {
+  MAX_OPENAPI_REF_HOPS,
   MAX_OPENAPI_REF_LENGTH,
   MAX_SPEC_CHANGE_TEXT,
   MAX_SPEC_CHANGE_UNITS,
@@ -1014,29 +1015,61 @@ export function compareSpecRevisions(
 
   /* ── Operations ────────────────────────────────────────────────────── */
 
-  /**
-   * The schema a Media Type Object carries: its own `schema` when it has one,
-   * which is what the gateway enforces and the portal renders, and only when
-   * it has none, for a Media Type Object that is a reference (OpenAPI 3.2),
-   * its target's. `{ schema: undefined }` when the schema is omitted; `null`
-   * when the media type is not an object or its reference cannot be followed.
-   */
-  const mediaSchemaOf = (refs: OpenApiRefResolver, media: unknown): { schema: unknown } | null => {
-    if (!isRecord(media)) return null;
-    const schema = own(media, 'schema');
-    if (schema !== undefined || refOf(media) === null) return { schema };
-    const resolved = resolveSchema(refs, media);
-    return resolved === null ? null : { schema: own(resolved, 'schema') };
+  // What each side's Media Type Objects carry, read once per object.
+  const mediaReads = {
+    before: new WeakMap<object, { schema: unknown } | null>(),
+    after: new WeakMap<object, { schema: unknown } | null>(),
   };
 
   /**
-   * A change to a value written one way on one side and another way on the
-   * other, where one side's schema cannot be read: `breaking`, with what each
-   * side is, as {@link compareSchema} reports a reference it cannot follow,
-   * unless both read the same.
+   * The schema a Media Type Object carries: its own `schema` when it has one,
+   * which is what the gateway enforces and the portal renders, and only when
+   * it has none, for one that is a reference (OpenAPI 3.2), the `schema` of
+   * the first object along its `$ref` chain that has one. `{ schema:
+   * undefined }` when the schema is omitted; `null` when the media type is not
+   * an object or its chain cannot be followed (dangling, a loop, or longer
+   * than {@link MAX_OPENAPI_REF_HOPS} hops).
    */
-  const recordUnreadable = (place: Place, fromText: string, toText: string): void => {
-    if (fromText === toText) return;
+  const mediaSchemaOf = (side: 'before' | 'after', media: unknown): { schema: unknown } | null => {
+    if (!isRecord(media)) return null;
+    const reads = mediaReads[side];
+    const known = reads.get(media);
+    if (known !== undefined) return known;
+    const document = side === 'before' ? before : after;
+    let read: { schema: unknown } | null = null;
+    const seen = new Set<object>();
+    let node: unknown = media;
+    for (let hop = 0; hop <= MAX_OPENAPI_REF_HOPS; hop += 1) {
+      if (!isRecord(node) || seen.has(node)) break;
+      seen.add(node);
+      const schema = own(node, 'schema');
+      const ref = refOf(node);
+      if (schema !== undefined || ref === null) {
+        read = { schema };
+        break;
+      }
+      // Only a reference followed costs more than the media type already did.
+      spend(1);
+      node = resolveOpenApiPointer(document, ref);
+    }
+    reads.set(media, read);
+    return read;
+  };
+
+  /**
+   * Record a change where one side's schema cannot be read, or neither can:
+   * `breaking`, with what each side is, as {@link compareSchema} reports a
+   * reference it cannot follow. A readable side against an unreadable one is
+   * always recorded, even when the two read alike; two unreadable ones only
+   * when they differ.
+   */
+  const recordUnreadable = (
+    place: Place,
+    fromText: string,
+    toText: string,
+    oneSided: boolean,
+  ): void => {
+    if (!oneSided && fromText === toText) return;
     record(place, 'schema_type_changed', 'breaking', {
       schemaPath: '',
       from: fromText,
@@ -1044,9 +1077,16 @@ export function compareSpecRevisions(
     });
   };
 
+  /** What a readable schema is: its reference's target, when it has one. */
+  const describeSchema = (refs: OpenApiRefResolver, schema: unknown): string =>
+    describeValue(resolveSchema(refs, schema) ?? schema);
+
   /** What a media type's schema is, for a change that cannot compare it. */
-  const describeMedia = (media: unknown, read: { schema: unknown } | null): string =>
-    read === null ? describeValue(media) : describeValue(read.schema ?? {});
+  const describeMedia = (
+    refs: OpenApiRefResolver,
+    media: unknown,
+    read: { schema: unknown } | null,
+  ): string => (read === null ? describeValue(media) : describeSchema(refs, read.schema ?? {}));
 
   const compareContent = (
     left: Record<string, unknown> | null,
@@ -1065,17 +1105,18 @@ export function compareSpecRevisions(
         record(mediaPlace, 'media_type_added', 'non_breaking');
         continue;
       }
-      const before = from.get(media);
-      const previous = mediaSchemaOf(beforeRefs, before);
-      const current = mediaSchemaOf(afterRefs, value);
+      const earlier = from.get(media);
+      const previous = mediaSchemaOf('before', earlier);
+      const current = mediaSchemaOf('after', value);
       if (previous !== null && current !== null) {
         const [fromSchema, toSchema] = withOmitted(previous.schema, current.schema);
         compareSchema(fromSchema, toSchema, mediaPlace, '', direction);
       } else {
         recordUnreadable(
           mediaPlace,
-          describeMedia(before, previous),
-          describeMedia(value, current),
+          describeMedia(beforeRefs, earlier, previous),
+          describeMedia(afterRefs, value, current),
+          (previous === null) !== (current === null),
         );
       }
     }
@@ -1122,38 +1163,31 @@ export function compareSpecRevisions(
       return;
     }
     const content = entriesOf(fromContent ?? toContent);
-    const written = fromContent !== null ? own(parameter, 'schema') : own(previous, 'schema');
+    const removed = fromContent !== null;
+    const written = removed ? own(parameter, 'schema') : own(previous, 'schema');
+    const schemaText = describeSchema(removed ? afterRefs : beforeRefs, written);
     spend(content.size + 1);
     if (content.size === 0) {
       // `content` with no media type says nothing about the value: an invalid
       // document, reported as the schema it replaces or is replaced by.
-      const [fromText, toText] =
-        fromContent !== null
-          ? [describeValue(undefined), describeValue(written)]
-          : [describeValue(written), describeValue(undefined)];
-      recordUnreadable(place, fromText, toText);
+      const contentText = describeValue(undefined);
+      const [fromText, toText] = removed ? [contentText, schemaText] : [schemaText, contentText];
+      recordUnreadable(place, fromText, toText, written !== undefined);
       return;
     }
     for (const [media, value] of content) {
       const mediaPlace: Place = { ...place, location: `${place.location} ${media}` };
-      record(
-        mediaPlace,
-        fromContent !== null ? 'media_type_removed' : 'media_type_added',
-        'breaking',
-      );
-      const read = mediaSchemaOf(fromContent !== null ? beforeRefs : afterRefs, value);
+      record(mediaPlace, removed ? 'media_type_removed' : 'media_type_added', 'breaking');
+      const read = mediaSchemaOf(removed ? 'before' : 'after', value);
       if (read === null) {
-        const [fromText, toText] =
-          fromContent !== null
-            ? [describeMedia(value, read), describeValue(written)]
-            : [describeValue(written), describeMedia(value, read)];
-        recordUnreadable(place, fromText, toText);
+        const mediaText = describeValue(value);
+        const [fromText, toText] = removed ? [mediaText, schemaText] : [schemaText, mediaText];
+        recordUnreadable(place, fromText, toText, true);
         continue;
       }
-      const [fromSchema, toSchema] =
-        fromContent !== null
-          ? withOmitted(read.schema, written)
-          : withOmitted(written, read.schema);
+      const [fromSchema, toSchema] = removed
+        ? withOmitted(read.schema, written)
+        : withOmitted(written, read.schema);
       compareSchema(fromSchema, toSchema, place, '', 'parameter');
     }
   };
