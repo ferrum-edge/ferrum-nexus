@@ -181,6 +181,12 @@ const INFO_FIELDS = ['title', 'version', 'description'] as const;
 
 const COMPOSITIONS = ['oneOf', 'anyOf', 'allOf'] as const;
 
+/**
+ * The schema an omitted subschema keyword stands for: it constrains nothing.
+ * Frozen and shared, so the pair memo still compares it once per partner.
+ */
+const UNCONSTRAINED_SCHEMA: Readonly<Record<string, unknown>> = Object.freeze({});
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
@@ -789,15 +795,36 @@ export function compareSpecRevisions(
 
     compareEnums(left, right, place, path, direction);
 
+    /**
+     * Which way a change in the number of a composition's entries goes. A
+     * keyword that is absent (or empty) constrains nothing, so introducing any
+     * of the three accepts less and dropping it accepts more, whatever the
+     * entry count would suggest. Between two non-empty lists, more `anyOf`
+     * alternatives accept more and more `allOf` members accept less. A
+     * `oneOf` can go either way: a new entry can admit new values and also
+     * make a value that matched one entry match two, which `oneOf` refuses;
+     * a removed one can do the reverse. So any change to its count is
+     * `breaking`.
+     */
+    const compositionSeverity = (
+      composition: (typeof COMPOSITIONS)[number],
+      from: readonly unknown[],
+      to: readonly unknown[],
+    ): SpecChangeSeverity => {
+      if (from.length === 0) return narrowing;
+      if (to.length === 0) return widening;
+      if (composition === 'oneOf') return 'breaking';
+      const accepts = composition === 'allOf' ? to.length < from.length : to.length > from.length;
+      return accepts ? widening : narrowing;
+    };
+
     for (const composition of COMPOSITIONS) {
       const from = ownArray(left, composition) ?? [];
       const to = ownArray(right, composition) ?? [];
       if (from.length === 0 && to.length === 0) continue;
       spend(1);
       if (from.length !== to.length) {
-        // More alternatives accept more; more `allOf` members accept less.
-        const accepts = composition === 'allOf' ? to.length < from.length : to.length > from.length;
-        record(place, 'schema_composition_changed', accepts ? widening : narrowing, {
+        record(place, 'schema_composition_changed', compositionSeverity(composition, from, to), {
           schemaPath: path,
           from: `${composition} of ${from.length}`,
           to: `${composition} of ${to.length}`,
@@ -819,6 +846,22 @@ export function compareSpecRevisions(
     const toItems = own(right, 'items');
     if (fromItems !== undefined && toItems !== undefined) {
       compareSchema(fromItems, toItems, place, `${path}[]`, direction);
+    } else if (fromItems !== undefined || toItems !== undefined) {
+      // An omitted `items` lets the elements be anything, as `items: {}`
+      // does, so `{ type: array }` to `{ type: array, items: { type: string } }`
+      // is compared as that. Only where both sides may be an array: a schema
+      // that changes from a string to an array has said so already.
+      const allowsArray = (types: readonly string[]): boolean =>
+        types.length === 0 || types.includes('array');
+      if (allowsArray(fromTypes) && allowsArray(toTypes)) {
+        compareSchema(
+          fromItems ?? UNCONSTRAINED_SCHEMA,
+          toItems ?? UNCONSTRAINED_SCHEMA,
+          place,
+          `${path}[]`,
+          direction,
+        );
+      }
     }
 
     // Read whether or not there are properties: `required` may name members
@@ -971,6 +1014,46 @@ export function compareSpecRevisions(
     }
   };
 
+  /**
+   * The value of one parameter both revisions have. A parameter carries its
+   * schema either directly (`schema`) or as the one entry of `content`, which
+   * also says how the value is serialized (`?filter={"a":1}` for
+   * `application/json`). Content is compared as a request body's is, under
+   * the parameter's location (`query filter application/json`). Switching
+   * between the two changes the serialization a caller must use, so the
+   * media type that appears or disappears is `breaking`, and the schemas on
+   * either side are still compared.
+   */
+  const compareParameterValue = (
+    previous: Record<string, unknown>,
+    parameter: Record<string, unknown>,
+    place: Place,
+  ): void => {
+    const fromContent = ownRecord(previous, 'content');
+    const toContent = ownRecord(parameter, 'content');
+    if (fromContent === null && toContent === null) {
+      compareSchema(own(previous, 'schema'), own(parameter, 'schema'), place, '', 'parameter');
+      return;
+    }
+    if (fromContent !== null && toContent !== null) {
+      compareContent(previous, parameter, place, place.location, 'parameter');
+      return;
+    }
+    const content = entriesOf(fromContent ?? toContent);
+    spend(content.size);
+    for (const [media, value] of content) {
+      const mediaPlace: Place = { ...place, location: `${place.location} ${media}` };
+      const mediaSchema = isRecord(value) ? own(value, 'schema') : undefined;
+      if (fromContent !== null) {
+        record(mediaPlace, 'media_type_removed', 'breaking');
+        compareSchema(mediaSchema, own(parameter, 'schema'), place, '', 'parameter');
+      } else {
+        record(mediaPlace, 'media_type_added', 'breaking');
+        compareSchema(own(previous, 'schema'), mediaSchema, place, '', 'parameter');
+      }
+    }
+  };
+
   const compareParameters = (
     operation: SpecOperationRef,
     left: readonly KeyedOpenApiParameter[],
@@ -1013,7 +1096,7 @@ export function compareSpecRevisions(
       const isRequired = requiredOf(parameter);
       if (!wasRequired && isRequired) record(place, 'parameter_required', 'breaking');
       else if (wasRequired && !isRequired) record(place, 'parameter_optional', 'non_breaking');
-      compareSchema(own(previous, 'schema'), own(parameter, 'schema'), place, '', 'parameter');
+      compareParameterValue(previous, parameter, place);
     }
     for (const [key, parameter] of from) {
       if (!to.has(key)) record(placeOf(parameter), 'parameter_removed', 'breaking');

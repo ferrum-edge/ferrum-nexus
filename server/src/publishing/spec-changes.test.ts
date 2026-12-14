@@ -1043,3 +1043,204 @@ describe('consumer-facing revision comparison', () => {
     assert.ok(counters.units <= MAX_SPEC_CHANGE_UNITS);
   });
 });
+
+describe('consumer-facing revision comparison: keywords one revision omits', () => {
+  /** A `POST /orders` whose required JSON request body has `schema`. */
+  function sent(schema: unknown): Document {
+    return document({
+      '/orders': {
+        post: {
+          requestBody: { required: true, content: { 'application/json': { schema } } },
+          responses: { '200': {} },
+        },
+      },
+    });
+  }
+
+  /** A `GET /orders` whose 200 JSON response has `schema`. */
+  function read(schema: unknown): Document {
+    return document({ '/orders': { get: { responses: { '200': jsonResponse(schema) } } } });
+  }
+
+  const SENT = 'POST /orders | request | application/json';
+  const READ = 'GET /orders | response | 200 application/json';
+  const choices = [{ enum: ['open'] }, { enum: ['closed'] }];
+  const text = { type: 'string' };
+
+  it('reads a new `anyOf` or `oneOf` as restricting a sent schema (#849)', () => {
+    for (const composition of ['anyOf', 'oneOf']) {
+      // `"draft"` was a valid body and no longer is.
+      const report = compareSpecRevisions(sent(text), sent({ ...text, [composition]: choices }));
+      assert.deepEqual(lines(report), [`breaking | schema_composition_changed | ${SENT} | `]);
+      assert.equal(report.counts.breaking, 1);
+      assert.equal(report.changes[0]?.from, `${composition} of 0`);
+      assert.equal(report.changes[0]?.to, `${composition} of 2`);
+      // Dropped from a sent schema, it accepts more.
+      assert.deepEqual(
+        lines(compareSpecRevisions(sent({ ...text, [composition]: choices }), sent(text))),
+        [`non_breaking | schema_composition_changed | ${SENT} | `],
+      );
+      // Dropped from a read one, the caller may now read any string.
+      assert.deepEqual(
+        lines(compareSpecRevisions(read({ ...text, [composition]: choices }), read(text))),
+        [`breaking | schema_composition_changed | ${READ} | `],
+      );
+      // Added to a read one, it sends less.
+      assert.deepEqual(
+        lines(compareSpecRevisions(read(text), read({ ...text, [composition]: choices }))),
+        [`non_breaking | schema_composition_changed | ${READ} | `],
+      );
+    }
+  });
+
+  it('calls any change to the number of `oneOf` entries breaking (#849)', () => {
+    const before = [text, { type: 'integer' }];
+    // `"pending"` matched the string entry only; now it matches two, which
+    // `oneOf` refuses.
+    const after = [...before, { enum: ['pending'] }];
+    for (const [from, to] of [
+      [before, after],
+      [after, before],
+    ]) {
+      assert.deepEqual(lines(compareSpecRevisions(sent({ oneOf: from }), sent({ oneOf: to }))), [
+        `breaking | schema_composition_changed | ${SENT} | `,
+      ]);
+      assert.deepEqual(lines(compareSpecRevisions(read({ oneOf: from }), read({ oneOf: to }))), [
+        `breaking | schema_composition_changed | ${READ} | `,
+      ]);
+    }
+  });
+
+  it('keeps the count rule for `anyOf` alternatives and `allOf` members (#849)', () => {
+    const before = { anyOf: [text, { type: 'integer' }] };
+    const after = { anyOf: [text, { type: 'integer' }, { type: 'boolean' }] };
+    // Another alternative accepts more.
+    assert.deepEqual(lines(compareSpecRevisions(sent(before), sent(after))), [
+      `non_breaking | schema_composition_changed | ${SENT} | `,
+    ]);
+    assert.deepEqual(lines(compareSpecRevisions(sent(after), sent(before))), [
+      `breaking | schema_composition_changed | ${SENT} | `,
+    ]);
+    // A new `allOf` restricts, as it always did.
+    assert.deepEqual(
+      lines(compareSpecRevisions(sent(text), sent({ ...text, allOf: [{ minLength: 1 }] }))),
+      [`breaking | schema_composition_changed | ${SENT} | `],
+    );
+    assert.deepEqual(
+      lines(
+        compareSpecRevisions(sent({ allOf: [text] }), sent({ allOf: [text, { minLength: 1 }] })),
+      ),
+      [`breaking | schema_composition_changed | ${SENT} | `],
+    );
+  });
+
+  it('compares array items against an omitted `items` as against any value (#850)', () => {
+    const untyped = { type: 'array' };
+    const strings = { type: 'array', items: { type: 'string' } };
+    // `[12]` was a valid body and no longer is, with or without `items: {}`.
+    for (const before of [untyped, { ...untyped, items: {} }]) {
+      const report = compareSpecRevisions(sent(before), sent(strings));
+      assert.deepEqual(lines(report), [`breaking | schema_type_changed | ${SENT} | []`]);
+      assert.equal(report.changes[0]?.from, 'any');
+      assert.equal(report.changes[0]?.to, 'string');
+    }
+    // A response that drops `items` may now send integers.
+    assert.deepEqual(lines(compareSpecRevisions(read(strings), read(untyped))), [
+      `breaking | schema_type_changed | ${READ} | []`,
+    ]);
+    // A sent schema that drops `items` accepts more.
+    assert.deepEqual(lines(compareSpecRevisions(sent(strings), sent(untyped))), [
+      `non_breaking | schema_type_changed | ${SENT} | []`,
+    ]);
+    // Omitted and empty are the same thing.
+    assert.deepEqual(
+      lines(compareSpecRevisions(sent(untyped), sent({ ...untyped, items: {} }))),
+      [],
+    );
+    // A schema that stops being a string reports that, not its new items too.
+    assert.deepEqual(lines(compareSpecRevisions(sent(text), sent(strings))), [
+      `breaking | schema_type_changed | ${SENT} | `,
+    ]);
+  });
+
+  it('compares a parameter schema carried under `content` (#851)', () => {
+    const SCHEMAS = { Filter: { type: 'integer' } };
+    function filtered(parameter: Document, components: Document = {}): Document {
+      return document(
+        {
+          '/orders': {
+            post: {
+              parameters: [{ in: 'query', name: 'filter', required: true, ...parameter }],
+              responses: { '200': {} },
+            },
+          },
+        },
+        { schemas: components },
+      );
+    }
+    const json = (schema: unknown): Document => ({
+      content: { 'application/json': { schema } },
+    });
+    const at = 'POST /orders | parameter | query filter';
+
+    // Direct, as before.
+    assert.deepEqual(
+      lines(
+        compareSpecRevisions(filtered({ schema: text }), filtered({ schema: { type: 'integer' } })),
+      ),
+      [`breaking | schema_type_changed | ${at} | `],
+    );
+    // Under `content`: `?filter="abc"` was valid and no longer is.
+    const report = compareSpecRevisions(filtered(json(text)), filtered(json({ type: 'integer' })));
+    assert.deepEqual(lines(report), [`breaking | schema_type_changed | ${at} application/json | `]);
+    assert.equal(report.counts.operations_changed, 1);
+    // A widening under `content` is still non-breaking.
+    assert.deepEqual(
+      lines(
+        compareSpecRevisions(
+          filtered(json({ type: 'integer' })),
+          filtered(json({ type: 'number' })),
+        ),
+      ),
+      [`non_breaking | schema_type_changed | ${at} application/json | `],
+    );
+    // Under `content`, through a reference.
+    assert.deepEqual(
+      lines(
+        compareSpecRevisions(
+          filtered(json({ $ref: '#/components/schemas/Filter' }), { Filter: text }),
+          filtered(json({ $ref: '#/components/schemas/Filter' }), SCHEMAS),
+        ),
+      ),
+      ['breaking | schema_type_changed | (component) | parameter | #/components/schemas/Filter | '],
+    );
+    // A different media type: the old one is gone.
+    assert.deepEqual(
+      lines(
+        compareSpecRevisions(
+          filtered(json(text)),
+          filtered({ content: { 'text/plain': { schema: text } } }),
+        ),
+      ),
+      [
+        `breaking | media_type_removed | ${at} application/json | -`,
+        `non_breaking | media_type_added | ${at} text/plain | -`,
+      ],
+    );
+    // Switching between `schema` and `content` changes how the value is
+    // written in the request, both ways; the schemas are still compared.
+    assert.deepEqual(
+      lines(compareSpecRevisions(filtered({ schema: text }), filtered(json(text)))),
+      [`breaking | media_type_added | ${at} application/json | -`],
+    );
+    assert.deepEqual(
+      lines(compareSpecRevisions(filtered(json(text)), filtered({ schema: { type: 'integer' } }))),
+      [
+        `breaking | media_type_removed | ${at} application/json | -`,
+        `breaking | schema_type_changed | ${at} | `,
+      ],
+    );
+    // Unchanged content is no change.
+    assert.deepEqual(lines(compareSpecRevisions(filtered(json(text)), filtered(json(text)))), []);
+  });
+});

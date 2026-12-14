@@ -14,6 +14,14 @@ notes remain at their respective git tags.
   which that Edge labels `backend_error` (ferrum-edge/ferrum-edge#7645); it now accepts either
   token and still requires the `502`, the delivered private answer and an untouched canary
   ([#845](https://github.com/ferrum-edge/ferrum-nexus/issues/845)).
+- **The consumer revision summary no longer misses three kinds of breaking change.** A `oneOf` or
+  `anyOf` added to a request schema now counts as restricting it (it counted as zero alternatives
+  becoming two, a widening), and any change to the number of `oneOf` entries is `breaking`
+  ([#849](https://github.com/ferrum-edge/ferrum-nexus/issues/849)); an `items` schema one revision
+  omits is compared as `items: {}`, so adding `items: { type: string }` to an array is reported
+  ([#850](https://github.com/ferrum-edge/ferrum-nexus/issues/850)); and a parameter written with
+  `content` instead of `schema` has its schema compared, with a switch between the two reported as
+  `breaking` ([#851](https://github.com/ferrum-edge/ferrum-nexus/issues/851)).
 - The registration form's **Account type** hint now says administrator roles are granted by a
   super admin. It said "an existing admin", but only a super admin can grant or remove `admin`
   ([#844](https://github.com/ferrum-edge/ferrum-nexus/issues/844)).
