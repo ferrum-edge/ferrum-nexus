@@ -198,27 +198,34 @@ SELECT id, ferrum_proxy_id FROM apis WHERE ferrum_proxy_id IS NOT NULL;
 ```bash
 # The config can hold Redis credentials: keep the copy private and remove it.
 CONFIG_JSON=$(umask 077 && mktemp) CONFIG_OUT=$(umask 077 && mktemp)
-curl -sS -H "Authorization: Bearer $ADMIN_JWT" -H "X-Ferrum-Namespace: $FERRUM_NAMESPACE" \
-  "$FERRUM_ADMIN_URL/plugins/config/$CONFIG_ID" > "$CONFIG_JSON"
+# Keep the config's ETag: the write below is refused if anyone changed it since.
+ETAG=$(curl -sS -D - -o "$CONFIG_JSON" -H "Authorization: Bearer $ADMIN_JWT" \
+  -H "X-Ferrum-Namespace: $FERRUM_NAMESPACE" "$FERRUM_ADMIN_URL/plugins/config/$CONFIG_ID" |
+  awk 'tolower($1)=="etag:"{print $2}' | tr -d '\r')
+[ -n "$ETAG" ] || echo 'No ETag: check the GET and the token before writing.'
 # Edit "$CONFIG_JSON", then write it back. PROXY_ID: the API's ferrum_proxy_id
 # (for a tool budget, the prefix of the config id). The response echoes the
 # config, credentials included, so it goes to a private file as well.
 curl -sS -X PUT -H "Authorization: Bearer $ADMIN_JWT" -H "X-Ferrum-Namespace: $FERRUM_NAMESPACE" \
-  -H 'content-type: application/json' --data @"$CONFIG_JSON" -o "$CONFIG_OUT" \
+  -H "If-Match: $ETAG" -H 'content-type: application/json' --data @"$CONFIG_JSON" -o "$CONFIG_OUT" \
   -w '%{http_code}\n' "$FERRUM_ADMIN_URL/plugins/config/$CONFIG_ID?expected_proxy_ids=$PROXY_ID"
 # Not 200? The error is in "$CONFIG_OUT".
 rm -f "$CONFIG_JSON" "$CONFIG_OUT"
 ```
 
-The `PUT` replaces the whole config with your copy, so a provider's save between
-the read and the write is lost: do this while providers are not editing these
-APIs, and re-read if in doubt.
+The `PUT` replaces the whole config with your copy. The `If-Match` header makes
+Edge refuse it with `412` and write nothing if the config changed after your
+`GET` (for example, a provider saved the API), so a concurrent save is never
+overwritten: read the config again, reapply your edit and retry. The admin token
+must be a writing token, since Edge issues no `ETag` to a viewer token; an
+empty `$ETAG` means the `GET` failed or gave none, so stop rather than send the
+`PUT` without it.
 
 Edge requires `expected_proxy_ids` on every `PUT` or `DELETE` of a plugin
 config, and refuses the write without it (`400`, "expected_proxy_ids query
 parameter is required"). List every proxy that references the config,
-comma-separated: normally just the API's proxy. A `412` names a referencing
-proxy you did not list. Find out why that proxy uses the config before retrying
+comma-separated: normally just the API's proxy. A `412` whose error names a
+referencing proxy you did not list is this check, not the `If-Match` one. Find out why that proxy uses the config before retrying
 with it listed: listing a proxy accepts what the write does to that proxy's use
 of the config, and on a `DELETE` every listed proxy loses the plugin. The same
 applies whenever this guide asks you to fix or delete a plugin config on Edge by
