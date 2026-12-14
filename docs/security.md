@@ -469,17 +469,20 @@ or `ES256`, is refused.
    `link_existing_accounts` is on, and it needs proof from **both sides**:
    - The ID token carries `email_verified: true`. That means the JSON boolean:
      the string `"true"` or an absent claim counts as "not verified".
-   - The portal holds a **recorded proof** of the account's current address,
-     in `user_email_proofs`. A proof is written only by an event that proves
-     control of the address and the local account:
+   - The portal holds a **recorded trusted proof** of the account's current address,
+     in `user_email_proofs`. Only a proof written by an event that proves
+     control of the address and the local account is trusted:
      - completing a password reset, which replaces the local password and
        terminates every session;
      - an identity provider asserting the verified address when it provisioned
        the account or linked it automatically. An explicit link records none.
 
-   Redeeming an email-verification link marks the mailbox verified, but does
-   not prove who controls the account's password. That proof cannot authorize
-   automatic or explicit SSO linking.
+   Redeeming an email-verification link marks the mailbox verified and also
+   records a proof (`method: verification_link`) when the address has no
+   trusted one, but that proof is not trusted: it does not prove who controls
+   the account's password. It cannot authorize automatic or explicit SSO
+   linking, and the account's next password reset is treated as its first
+   trusted proof.
 
    Nothing else counts. The policy in force does not, and `users.email_verified`
    does not. With `require_email_verification` off, a registration is marked
@@ -906,7 +909,9 @@ Route guards check the **role**; services check **row-level ownership**.
 | Portal settings: branding, registration policy            | —      | —        | ✓     | ✓           |
 | Email templates, mass email, SMTP test to own address     | —      | —        | ✓     | ✓           |
 | Read the audit log                                        | —      | —        | ✓     | ✓           |
+| Read single sign-on settings (never client secrets)       | —      | —        | ✓     | ✓           |
 | Portal settings: **SMTP, CAPTCHA and gateway URL**        | —      | —        | **—** | ✓           |
+| Change **single sign-on** settings (providers, mappings)  | —      | —        | **—** | ✓           |
 | SMTP test message to **another** address                  | —      | —        | **—** | ✓           |
 | Grant or revoke `admin` / `super_admin`                   | —      | —        | **—** | ✓           |
 | Disable or re-enable an `admin` or `super_admin`          | —      | —        | **—** | ✓           |
@@ -923,13 +928,16 @@ consumer and grants, so receiving it is acting as that identity. An
 administrator revokes instead, which hands them nothing
 ([§5](#5-show-once-credentials)).
 
-`smtp`, `captcha` and `gateway` are `super_admin`-only because each is an
-escalation path. The SMTP host receives every verification and reset link (an
-account takeover of every user); CAPTCHA settings can switch off the
-registration brake; the gateway origin tells every client where to send its
-gateway credentials. `PUT /api/admin/settings` answers `403 FORBIDDEN` when an
-`admin` sends any of these sections. The check lives in the settings service, so
-it holds however `updateSettings` is reached.
+`smtp`, `captcha` and `gateway`, and single sign-on settings, are
+`super_admin`-only because each is an escalation path. The SMTP host receives
+every verification and reset link (an account takeover of every user); CAPTCHA
+settings can switch off the registration brake; the gateway origin tells every
+client where to send its gateway credentials; single sign-on role mappings and
+`sync_roles` decide who becomes an `admin`. `PUT /api/admin/settings` answers
+`403 FORBIDDEN` when an `admin` sends an `smtp`, `captcha` or `gateway` section.
+The check lives in the settings service, so it holds however `updateSettings` is
+reached. `PUT /api/admin/sso` answers an `admin` `403 FORBIDDEN` too;
+`GET /api/admin/sso` is readable by any admin and never includes client secrets.
 
 The SMTP test sends straight through the relay, outside the outbox, so an
 `admin` may aim it only at their own address; another `to_email` is
@@ -1125,9 +1133,9 @@ Ambiguous cases are refused with `409 CONFLICT` before any gateway write (see
 `auth_plugin` swap whose only outgoing-flavour config carries operator
 settings. When a swap goes through beside an outgoing-flavour config the portal
 does not own, that config keeps accepting the old credentials, so the
-`api.update` row and the `PATCH` response record
-`existing_credentials_invalidated: false` and list the config ids under
-`outgoing_auth_configs_remaining`.
+`api.update` audit row (`api.retire` when the same `PATCH` retires the API)
+records `existing_credentials_invalidated: false`, and both that row and the
+`PATCH` response list the config ids under `outgoing_auth_configs_remaining`.
 
 **Compensation is in memory.** A gateway write that fails, including one Edge
 applied but never acknowledged, is undone before the error is returned
@@ -1327,7 +1335,11 @@ in `credential_metadata`.
 
 Only `POST /api/credentials`, `POST /api/credentials/:id/rotate` and
 `POST /api/apis/:id/test-consumer` ever return a secret. `/api` responses are
-`Cache-Control: no-store`, which keeps them out of shared caches.
+`Cache-Control: no-store` (`private, no-store` when they set a cookie), which
+keeps them out of shared caches. The one exception is `GET /api/branding`, which
+is public, sets no cookie and carries no secret, and may be served
+`Cache-Control: public, max-age=…` with an `ETag`
+([Branding abuse resistance](#branding-abuse-resistance)).
 
 **A secret is only ever returned to the credential's owner.** Issuing acts on
 the caller's own account and applications, and a test consumer's credential
@@ -1759,8 +1771,10 @@ row, an audit row and a provider notification.
 2. **A rolling 24-hour budget** —
    `NEXUS_MAX_ACCESS_REQUESTS_PER_USER_PER_DAY` (default 20, `0` disables),
    checked before any row is written, under a per-requester lease. It counts
-   the requester's `access.request` audit rows, which are append-only, so
-   cancelling a request or deleting an application does not refund it.
+   the requester's `access.request` and `access.tools_request` audit rows (a
+   request for more tools on a grant is charged like a request for access),
+   which are append-only, so cancelling a request or deleting an application
+   does not refund it.
 3. A `429` writes nothing.
 
 ### Consumer quotas are per gateway process

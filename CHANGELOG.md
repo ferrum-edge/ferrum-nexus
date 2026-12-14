@@ -24,6 +24,16 @@ notes remain at their respective git tags.
   character cap is gone; the byte check answers `400 SPEC_INVALID` with
   `details: { bytes, limit }` for every document over 2 MiB of UTF-8
   ([#812](https://github.com/ferrum-edge/ferrum-nexus/issues/812)).
+- **Security model corrections.** `docs/security.md` now matches the product (behaviour
+  unchanged): the capability matrix lists single sign-on settings (readable by any admin,
+  changeable only by a super admin) ([#830](https://github.com/ferrum-edge/ferrum-nexus/issues/830));
+  `existing_credentials_invalidated: false` after an auth swap is in the `api.update` (or
+  `api.retire`) audit row, not the `PATCH` response ([#831](https://github.com/ferrum-edge/ferrum-nexus/issues/831));
+  `GET /api/branding` is the one `/api` response that may be publicly cacheable
+  ([#833](https://github.com/ferrum-edge/ferrum-nexus/issues/833)); the daily access-request
+  budget counts tool requests too ([#834](https://github.com/ferrum-edge/ferrum-nexus/issues/834));
+  and redeeming a verification link records an untrusted `verification_link` proof
+  ([#842](https://github.com/ferrum-edge/ferrum-nexus/issues/842)).
 - `GET /api/branding` no longer lets browsers and shared caches hold an open founder seat. While
   `bootstrap_required` is `true` the response is `Cache-Control: no-store` with no `ETag` (and
   `If-None-Match` never answers `304`), so the sign-in page stops offering the bootstrap
