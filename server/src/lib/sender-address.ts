@@ -108,8 +108,8 @@ export interface SenderAddress {
   name: string;
   /**
    * The canonical addr-spec for the `From:` header: a quoted local part
-   * unescaped and re-quoted, or unquoted when it needs no quotes; the domain as
-   * written.
+   * unescaped and re-quoted, or unquoted when it needs no quotes; a host name
+   * as written, an address literal in canonical spelling (as in {@link envelope}).
    */
   address: string;
   /** The SMTP reverse path to send: {@link address} with the domain IDNA-encoded. */
@@ -576,7 +576,14 @@ export function parseSenderAddress(raw: string): SenderAddress | null {
   // The name v1.0.0 rendered: Nodemailer's reading of the phrase, or of a
   // trailing comment when there is no phrase.
   const name = only.name ?? '';
-  const address = `${local}@${domain}`;
+  // An address literal goes into the header in the canonical spelling the
+  // envelope uses (ferrum-nexus#820): octets with leading zeros
+  // (`[192.000.002.001]`) are SMTP syntax that RFC 5322 readers refuse, so the
+  // `From:` mailbox and the `Message-ID` domain Nodemailer derives from it
+  // would otherwise not parse. Nodemailer already lowercases the literal, so a
+  // literal written canonically renders exactly as before. A host name keeps
+  // the spelling it was written in.
+  const address = `${local}@${domain.startsWith('[') ? ascii : domain}`;
   // Every physical `From:` line the transport writes must fit RFC 5322's
   // 998-octet limit, or every message would exceed it. Nodemailer encodes the
   // name, so only its rendering, folded as the transport folds it, says how
