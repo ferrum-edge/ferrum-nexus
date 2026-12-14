@@ -43,6 +43,36 @@ export function specFor(paths: string[], upstream = UPSTREAM_URL): string {
   return JSON.stringify(document);
 }
 
+/**
+ * {@link specFor} whose `GET` operations answer a recursive schema: a
+ * category tree, `Category.children.items` referring back to `Category`.
+ * Valid OpenAPI that Edge's importer refuses to expand (issue #856).
+ */
+export function recursiveSpecFor(paths: string[], upstream = UPSTREAM_URL): string {
+  const document = JSON.parse(specFor(paths, upstream)) as {
+    paths: Record<string, { get: { responses: Record<string, unknown> } }>;
+    components?: unknown;
+  };
+  for (const item of Object.values(document.paths)) {
+    item.get.responses['200'] = {
+      description: 'OK',
+      content: { 'application/json': { schema: { $ref: '#/components/schemas/Category' } } },
+    };
+  }
+  document.components = {
+    schemas: {
+      Category: {
+        type: 'object',
+        properties: {
+          name: { type: 'string' },
+          children: { type: 'array', items: { $ref: '#/components/schemas/Category' } },
+        },
+      },
+    },
+  };
+  return JSON.stringify(document);
+}
+
 /** Publish one API as `provider`. */
 export async function publishApi(
   provider: Session,
@@ -55,6 +85,8 @@ export async function publishApi(
     requestable?: boolean;
     cors?: { allowed_origins: string[]; allow_credentials?: boolean };
     upstream?: string;
+    /** The whole document, in place of {@link specFor} of `paths`. */
+    spec?: string;
   },
 ): Promise<PublishedApi> {
   const body = await portal<{ api: PublishedApi }>('POST', '/api/apis', {
@@ -62,7 +94,7 @@ export async function publishApi(
     body: {
       name: input.name,
       slug: input.slug,
-      spec: specFor(input.paths ?? ['/invoices'], input.upstream),
+      spec: input.spec ?? specFor(input.paths ?? ['/invoices'], input.upstream),
       auth_plugin: input.authPlugin,
       requestable: input.requestable ?? true,
       visibility: 'public',

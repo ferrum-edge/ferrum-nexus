@@ -93,7 +93,11 @@
  * docs/plugin_execution_order.md in the Ferrum Edge repository.
  */
 
-import { OPENAPI_OPERATION_METHODS, type SpecEnforcementLevel } from '@ferrum-nexus/shared';
+import {
+  OPENAPI_OPERATION_METHODS,
+  resolveOpenApiPointer,
+  type SpecEnforcementLevel,
+} from '@ferrum-nexus/shared';
 
 import type { EdgeApiSpecDocument, EdgePluginConfig, EdgeProxy } from '../ferrum-admin/types.js';
 import { specInvalid } from '../lib/errors.js';
@@ -331,6 +335,112 @@ export function assertRoutesSubmittable(
   }
 }
 
+/**
+ * Whether expanding the document's same-document `$ref`s can re-enter a node
+ * it is already expanding: a recursive schema (`Category.children.items` →
+ * `Category`), a chain of components that loops, or a reference to an
+ * ancestor of itself. Edge's importer dereferences every operation schema
+ * and refuses exactly that (`SchemaReferenceCycle`), whatever the
+ * enforcement level.
+ *
+ * The document is a graph whose edges are its members plus one edge from
+ * each `{ $ref: '#/…' }` to its target. Members alone never loop (a YAML
+ * alias cycle is refused on upload), so a loop is a reference re-entering an
+ * open node. One iterative depth-first walk, each node visited once, so the
+ * cost is linear in the document and no nesting depth reaches the stack.
+ *
+ * It looks at the whole document, not only what operations reach, so it may
+ * answer `true` for a loop no operation uses. That only means
+ * {@link routeSkeleton} is submitted where the whole document would also have
+ * been accepted, which enforces the same routes.
+ */
+export function hasLocalReferenceCycle(document: Record<string, unknown>): boolean {
+  const OPEN = 1;
+  const DONE = 2;
+  const state = new Map<object, typeof OPEN | typeof DONE>();
+  const successors = (node: object): unknown[] => {
+    if (Array.isArray(node)) return node;
+    const record = node as Record<string, unknown>;
+    const members = Object.values(record);
+    const ref = Object.prototype.hasOwnProperty.call(record, '$ref') ? record.$ref : undefined;
+    if (typeof ref !== 'string' || !ref.startsWith('#')) return members;
+    const target = resolveOpenApiPointer(document, ref);
+    return typeof target === 'object' && target !== null ? [...members, target] : members;
+  };
+  const stack: { node: object; next: unknown[]; index: number }[] = [
+    { node: document, next: successors(document), index: 0 },
+  ];
+  state.set(document, OPEN);
+  while (stack.length > 0) {
+    const frame = stack[stack.length - 1]!;
+    if (frame.index >= frame.next.length) {
+      state.set(frame.node, DONE);
+      stack.pop();
+      continue;
+    }
+    const child = frame.next[frame.index];
+    frame.index += 1;
+    if (typeof child !== 'object' || child === null) continue;
+    const seen = state.get(child);
+    if (seen === OPEN) return true;
+    if (seen === DONE) continue;
+    state.set(child, OPEN);
+    stack.push({ node: child, next: successors(child), index: 0 });
+  }
+  return false;
+}
+
+/**
+ * The provider's document reduced to what `routes` enforcement reads: which
+ * methods each path template has. Every operation becomes a stub with one
+ * `default` response; Path Item `parameters` go, and so does every
+ * `components` member but `pathItems` (stubbed the same way), so no schema is
+ * left for the gateway to expand. Path Item `$ref`s, the root keys and
+ * everything else on a Path Item stay, so the same templates, methods and
+ * Path Item references reach the importer.
+ *
+ * Used only for a document {@link hasLocalReferenceCycle} finds a loop in,
+ * and never for an agent deployment, whose tools are built from the
+ * operation schemas. The stored revision and the catalog document are not
+ * built from this copy.
+ */
+export function routeSkeleton(document: Record<string, unknown>): Record<string, unknown> {
+  const operations: ReadonlySet<string> = new Set(OPENAPI_OPERATION_KEYS);
+  // Built with `Object.fromEntries`, never by assignment, so a key such as
+  // `__proto__` stays a name.
+  const stubItem = (item: unknown): unknown =>
+    isRecord(item)
+      ? Object.fromEntries(
+          Object.entries(item)
+            .filter(([key]) => key !== 'parameters')
+            .map(([key, value]) => [
+              key,
+              operations.has(key) && isRecord(value)
+                ? { responses: { default: { description: 'Route only' } } }
+                : value,
+            ]),
+        )
+      : item;
+  const stubMap = (map: unknown): unknown =>
+    isRecord(map)
+      ? Object.fromEntries(
+          Object.entries(map).map(([key, item]) => [
+            key,
+            key.startsWith('x-') ? item : stubItem(item),
+          ]),
+        )
+      : map;
+  const components = document.components;
+  const pathItems = isRecord(components) ? components.pathItems : undefined;
+  return Object.fromEntries(
+    Object.entries(document).flatMap(([key, value]): [string, unknown][] => {
+      if (key === 'paths' || key === 'webhooks') return [[key, stubMap(value)]];
+      if (key !== 'components') return [[key, value]];
+      return pathItems === undefined ? [] : [[key, { pathItems: stubMap(pathItems) }]];
+    }),
+  );
+}
+
 /** Inputs beyond the provider's document. */
 export interface RoutesSpecDocumentOptions {
   /**
@@ -345,7 +455,7 @@ export interface RoutesSpecDocumentOptions {
 /**
  * The document Nexus submits to `POST` / `PUT /api-specs`.
  *
- * Three edits to the provider's own document, and nothing else:
+ * Three edits to the provider's own document, and one reduction:
  *
  * 1. every root `x-ferrum-*` key is **stripped**. A provider's document is
  *    input, not configuration: one that shipped its own `x-ferrum-proxy` would
@@ -356,7 +466,11 @@ export interface RoutesSpecDocumentOptions {
  *    exactly once to the operation matchers (see the module docblock),
  *    and every **nested** `servers` is stripped so nothing can override that
  *    replacement back to a path no client can reach;
- * 3. `x-ferrum-proxy` and `x-ferrum-validate` are stamped on.
+ * 3. `x-ferrum-proxy` and `x-ferrum-validate` are stamped on;
+ * 4. a document with a schema reference cycle ({@link hasLocalReferenceCycle}),
+ *    which Edge's importer refuses even though `routes` validates no schema,
+ *    is submitted as its {@link routeSkeleton} when no agent deployment needs
+ *    the schemas. Every other document is submitted whole, as before.
  *
  * ## What the `servers` strip reaches, and what it deliberately does not
  *
@@ -398,7 +512,15 @@ export function routesSpecDocument(
     if (key.startsWith('x-ferrum-')) continue;
     submitted[key] = value;
   }
-  const rewritten = rewriteSpecServers(submitted, '/');
+  // Edge expands every operation schema however little it enforces, and
+  // refuses a recursive one. `routes` reads only paths and methods, so a
+  // document with a reference cycle is submitted as its route skeleton
+  // (issue #856). Agents build their tools from the schemas and need it whole.
+  const routable =
+    !options.agentDeployment && hasLocalReferenceCycle(submitted)
+      ? routeSkeleton(submitted)
+      : submitted;
+  const rewritten = rewriteSpecServers(routable, '/');
   rewritten['x-ferrum-proxy'] = options.proxy;
   rewritten['x-ferrum-validate'] = { ...ROUTES_VALIDATE_EXTENSION };
   if (options.agentDeployment) {

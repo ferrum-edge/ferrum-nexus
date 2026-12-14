@@ -41,6 +41,7 @@ import {
 } from './mock-ferrum-edge.js';
 
 const TRAILING_BRACE = /}\s*$/;
+const CATEGORY_CHILDREN = /Category[\s\S]*children/;
 const SERVERS_0_URL_NESTING = /servers\[0\]\.url|nesting limit/;
 const UNKNOWN_FIELD_UPSTREAM_URL = /unknown field upstream_url/;
 const X_API_KEY = /X-API-Key/;
@@ -3493,6 +3494,98 @@ describe('publishing', () => {
         'openapi_validator',
       ]);
       assert.deepEqual(associatedIds(harness, proxyId), writtenIds(harness, proxyId));
+    });
+
+    it('publishes and converts a document with a recursive schema at routes (#856)', async () => {
+      // Valid OpenAPI: a category tree. Edge refuses to expand the cycle
+      // even though `routes` validates no schema, so only the routes go.
+      const tree = (version: string, extraPath = false): string =>
+        JSON.stringify({
+          openapi: '3.0.3',
+          info: { title: 'Catalog Tree', version },
+          servers: [{ url: 'https://billing.example.com:8443/v2' }],
+          paths: {
+            '/categories': {
+              get: {
+                responses: {
+                  '200': {
+                    description: 'The category tree',
+                    content: {
+                      'application/json': { schema: { $ref: '#/components/schemas/Category' } },
+                    },
+                  },
+                },
+              },
+            },
+            ...(extraPath
+              ? {
+                  '/categories/{id}': { delete: { responses: { '204': { description: 'Gone' } } } },
+                }
+              : {}),
+          },
+          components: {
+            schemas: {
+              Category: {
+                type: 'object',
+                properties: {
+                  name: { type: 'string' },
+                  children: { type: 'array', items: { $ref: '#/components/schemas/Category' } },
+                },
+              },
+            },
+          },
+        });
+
+      const published = await harness.authed(provider, {
+        method: 'POST',
+        url: '/api/apis',
+        payload: publishPayload({
+          slug: 'tree-routes',
+          spec: tree('1.0.0'),
+          spec_enforcement: 'routes',
+        }),
+      });
+      assert.equal(published.statusCode, 201, published.body);
+      const api = published.json<PublishApiResponse>().api;
+      const proxyId = String(api.ferrum_proxy_id);
+      const submitted = submittedDocument(proxyId);
+      assert.equal(submitted.components, undefined);
+      assert.deepEqual(operationLabels(proxyId), ['GET /nexus/tree-routes/categories']);
+
+      // The catalog still serves the whole document, recursion included.
+      const catalog = await harness.authed(provider, {
+        method: 'GET',
+        url: '/api/catalog/tree-routes/spec',
+      });
+      assert.equal(catalog.statusCode, 200, catalog.body);
+      assert.match(catalog.body, CATEGORY_CHILDREN);
+
+      // A spec update regenerates the routes from the new revision.
+      const updated = await harness.authed(provider, {
+        method: 'PUT',
+        url: `/api/apis/${api.id}/spec`,
+        payload: { spec: tree('1.1.0', true) },
+      });
+      assert.equal(updated.statusCode, 200, updated.body);
+      assert.deepEqual(operationLabels(proxyId), [
+        'DELETE /nexus/tree-routes/categories/{id}',
+        'GET /nexus/tree-routes/categories',
+      ]);
+
+      // Published at docs_only, the same document converts to routes.
+      const docsOnly = await harness.authed(provider, {
+        method: 'POST',
+        url: '/api/apis',
+        payload: publishPayload({ slug: 'tree-docs', spec: tree('1.0.0') }),
+      });
+      assert.equal(docsOnly.statusCode, 201, docsOnly.body);
+      const converted = await harness.authed(provider, {
+        method: 'PATCH',
+        url: `/api/apis/${docsOnly.json<PublishApiResponse>().api.id}`,
+        payload: { spec_enforcement: 'routes' },
+      });
+      assert.equal(converted.statusCode, 200, converted.body);
+      assert.equal(converted.json<UpdateApiResponse>().api.spec_enforcement, 'routes');
     });
 
     it('strips Ferrum extensions the provider wrote into their own document', async () => {

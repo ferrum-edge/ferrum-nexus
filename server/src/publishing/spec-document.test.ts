@@ -6,7 +6,9 @@ import { isNexusError } from '../lib/errors.js';
 import {
   assertRoutesSubmittable,
   handOwnedPlugins,
+  hasLocalReferenceCycle,
   rewriteSpecServers,
+  routeSkeleton,
   routesSpecDocument,
   submittableProxyBody,
   ROUTES_VALIDATE_EXTENSION,
@@ -497,5 +499,187 @@ describe('handOwnedPlugins', () => {
     const orphan = config({ id: 'v', plugin_name: 'openapi_validator', api_spec_id: null });
 
     assert.deepEqual(handOwnedPlugins([config(), orphan]), [config()]);
+  });
+});
+
+describe('recursive schemas under routes enforcement (#856)', () => {
+  const PROXY = { id: 'proxy-1', listen_path: '/nexus/tree' };
+
+  /** A valid document whose `Category` schema contains itself. */
+  function recursive(): Record<string, unknown> {
+    return {
+      openapi: '3.0.3',
+      info: { title: 'Catalog Tree', version: '1.0.0' },
+      servers: [{ url: 'https://upstream.example.com' }],
+      tags: [{ name: 'tree' }],
+      paths: {
+        '/categories': {
+          parameters: [{ name: 'depth', in: 'query', schema: { type: 'integer' } }],
+          get: {
+            operationId: 'listCategories',
+            responses: {
+              '200': {
+                description: 'The category tree',
+                content: {
+                  'application/json': { schema: { $ref: '#/components/schemas/Category' } },
+                },
+              },
+            },
+          },
+        },
+        '/categories/{id}': { $ref: '#/components/pathItems/Category' },
+        'x-internal': { note: 'kept' },
+      },
+      components: {
+        schemas: {
+          Category: {
+            type: 'object',
+            properties: {
+              name: { type: 'string' },
+              children: { type: 'array', items: { $ref: '#/components/schemas/Category' } },
+            },
+          },
+        },
+        pathItems: {
+          Category: {
+            servers: [{ url: 'https://elsewhere.example.com' }],
+            parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+            get: {
+              responses: {
+                '200': {
+                  description: 'One category',
+                  content: {
+                    'application/json': { schema: { $ref: '#/components/schemas/Category' } },
+                  },
+                },
+              },
+            },
+            delete: { responses: { '204': { description: 'Gone' } } },
+          },
+        },
+      },
+    };
+  }
+
+  it('finds a schema that references itself, directly or through a chain', () => {
+    assert.equal(hasLocalReferenceCycle(recursive()), true);
+    const chain = {
+      openapi: '3.1.0',
+      components: {
+        schemas: {
+          A: { allOf: [{ $ref: '#/components/schemas/B' }] },
+          B: { properties: { a: { $ref: '#/components/schemas/A' } } },
+        },
+      },
+    };
+    assert.equal(hasLocalReferenceCycle(chain), true);
+    // A reference to the document root re-enters everything.
+    assert.equal(hasLocalReferenceCycle({ paths: { '/x': { get: { $ref: '#' } } } }), true);
+  });
+
+  it('finds no cycle where references only share a target', () => {
+    const shared = { type: 'string' };
+    const document = {
+      openapi: '3.1.0',
+      paths: {
+        '/a': { get: { responses: { '200': { $ref: '#/components/responses/Ok' } } } },
+        '/b': { get: { responses: { '200': { $ref: '#/components/responses/Ok' } } } },
+      },
+      components: {
+        responses: {
+          Ok: {
+            description: 'OK',
+            content: { 'application/json': { schema: { $ref: '#/components/schemas/Name' } } },
+          },
+        },
+        // A YAML alias: the same node twice is not a cycle.
+        schemas: { Name: shared, Alias: { properties: { x: shared, y: shared } } },
+      },
+    };
+    assert.equal(hasLocalReferenceCycle(document), false);
+    // A sibling reference to a part of the schema it sits in, which it does
+    // not contain, is not one either.
+    assert.equal(
+      hasLocalReferenceCycle({
+        components: {
+          schemas: {
+            A: {
+              properties: {
+                b: { type: 'string' },
+                c: { $ref: '#/components/schemas/A/properties/b' },
+              },
+            },
+          },
+        },
+      }),
+      false,
+    );
+  });
+
+  it('walks a reference chain as long as the document allows without recursion', () => {
+    const schemas: Record<string, unknown> = {};
+    for (let index = 0; index < 20_000; index += 1) {
+      schemas[`S${index}`] = { items: { $ref: `#/components/schemas/S${index + 1}` } };
+    }
+    schemas.S20000 = { type: 'string' };
+    assert.equal(hasLocalReferenceCycle({ components: { schemas } }), false);
+    schemas.S20000 = { items: { $ref: '#/components/schemas/S0' } };
+    assert.equal(hasLocalReferenceCycle({ components: { schemas } }), true);
+  });
+
+  it('submits only the routes of a document with a recursive schema', () => {
+    const document = recursive();
+    const before = structuredClone(document);
+    const submitted = routesSpecDocument(document, { proxy: PROXY });
+    // Untouched: the stored revision and the catalog are built from it.
+    assert.deepEqual(document, before);
+    assert.deepEqual(submitted, {
+      openapi: '3.0.3',
+      info: { title: 'Catalog Tree', version: '1.0.0' },
+      servers: [{ url: '/' }],
+      tags: [{ name: 'tree' }],
+      paths: {
+        '/categories': {
+          get: { responses: { default: { description: 'Route only' } } },
+        },
+        '/categories/{id}': { $ref: '#/components/pathItems/Category' },
+        'x-internal': { note: 'kept' },
+      },
+      components: {
+        pathItems: {
+          Category: {
+            get: { responses: { default: { description: 'Route only' } } },
+            delete: { responses: { default: { description: 'Route only' } } },
+          },
+        },
+      },
+      'x-ferrum-proxy': PROXY,
+      'x-ferrum-validate': { ...ROUTES_VALIDATE_EXTENSION },
+    });
+    assert.equal(hasLocalReferenceCycle(submitted), false);
+  });
+
+  it('submits a document without a cycle exactly as before', () => {
+    const document = recursive();
+    const components = document.components as Record<string, Record<string, unknown>>;
+    components.schemas = { Category: { type: 'object' } };
+    const submitted = routesSpecDocument(document, { proxy: PROXY });
+    const submittedComponents = submitted.components as Record<string, unknown>;
+    assert.equal(submittedComponents.schemas, components.schemas);
+    assert.deepEqual(
+      (submitted.paths as Record<string, unknown>)['/categories'],
+      (document.paths as Record<string, unknown>)['/categories'],
+    );
+  });
+
+  it('keeps a hostile key a name when it reduces a document', () => {
+    const document = JSON.parse(
+      '{"openapi":"3.1.0","info":{"title":"t","version":"1"},"paths":{"__proto__":' +
+        '{"get":{"responses":{"200":{"$ref":"#/paths/__proto__"}}}}}}',
+    ) as Record<string, unknown>;
+    const skeleton = routeSkeleton(document);
+    const paths = skeleton.paths as Record<string, unknown>;
+    assert.equal(Object.getPrototypeOf(paths), Object.prototype);
+    assert.ok(Object.prototype.hasOwnProperty.call(paths, '__proto__'));
   });
 });

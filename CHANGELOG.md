@@ -14,6 +14,14 @@ notes remain at their respective git tags.
   which that Edge labels `backend_error` (ferrum-edge/ferrum-edge#7645); it now accepts either
   token and still requires the `502`, the delivered private answer and an untouched canary
   ([#845](https://github.com/ferrum-edge/ferrum-nexus/issues/845)).
+- **An OpenAPI document with a recursive schema can be enforced at `routes`.** The gateway's
+  importer refuses a schema reference cycle (`SchemaReferenceCycle`) even though `routes` checks
+  only paths and methods, so publishing such a document at `routes`, or switching it there, failed
+  with `400 EDGE_REJECTED_SPEC`. Nexus now gives the gateway only the paths and methods of a
+  document with a reference cycle; documents without one are submitted exactly as before, and the
+  stored revision and catalog keep the whole document. Agents still need the schemas, so a
+  recursive document cannot be offered to agents (documented in known limitations)
+  ([#856](https://github.com/ferrum-edge/ferrum-nexus/issues/856)).
 - The registration form's **Account type** hint now says administrator roles are granted by a
   super admin. It said "an existing admin", but only a super admin can grant or remove `admin`
   ([#844](https://github.com/ferrum-edge/ferrum-nexus/issues/844)).
