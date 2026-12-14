@@ -196,21 +196,29 @@ SELECT id, ferrum_proxy_id FROM apis WHERE ferrum_proxy_id IS NOT NULL;
 ```
 
 ```bash
+# The config can hold Redis credentials: keep the copy private and remove it.
+CONFIG_JSON=$(umask 077 && mktemp)
 curl -sS -H "Authorization: Bearer $ADMIN_JWT" -H "X-Ferrum-Namespace: $FERRUM_NAMESPACE" \
-  "$FERRUM_ADMIN_URL/plugins/config/$CONFIG_ID" > config.json
-# Edit config.json, then write it back. PROXY_ID: the API's ferrum_proxy_id
+  "$FERRUM_ADMIN_URL/plugins/config/$CONFIG_ID" > "$CONFIG_JSON"
+# Edit "$CONFIG_JSON", then write it back. PROXY_ID: the API's ferrum_proxy_id
 # (for a tool budget, the prefix of the config id).
 curl -sS -X PUT -H "Authorization: Bearer $ADMIN_JWT" -H "X-Ferrum-Namespace: $FERRUM_NAMESPACE" \
-  -H 'content-type: application/json' --data @config.json \
+  -H 'content-type: application/json' --data @"$CONFIG_JSON" \
   "$FERRUM_ADMIN_URL/plugins/config/$CONFIG_ID?expected_proxy_ids=$PROXY_ID"
+rm -f "$CONFIG_JSON"
 ```
+
+The `PUT` replaces the whole config with your copy, so a provider's save between
+the read and the write is lost: do this while providers are not editing these
+APIs, and re-read if in doubt.
 
 Edge requires `expected_proxy_ids` on every `PUT` or `DELETE` of a plugin
 config, and refuses the write without it (`400`, "expected_proxy_ids query
 parameter is required"). List every proxy that references the config,
 comma-separated: normally just the API's proxy. A `412` names a referencing
 proxy you did not list. Find out why that proxy uses the config before retrying
-with it listed: on a `DELETE`, every listed proxy loses the plugin too. The same
+with it listed: listing a proxy accepts what the write does to that proxy's use
+of the config, and on a `DELETE` every listed proxy loses the plugin. The same
 applies whenever this guide asks you to fix or delete a plugin config on Edge by
 hand.
 
