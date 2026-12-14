@@ -14,6 +14,11 @@ notes remain at their respective git tags.
   which that Edge labels `backend_error` (ferrum-edge/ferrum-edge#7645); it now accepts either
   token and still requires the `502`, the delivered private answer and an untouched canary
   ([#845](https://github.com/ferrum-edge/ferrum-nexus/issues/845)).
+- A provider's **Settings** tab shows an API's rate-limit window when it is not one of the
+  presets. An API may set any window from 1 to 86,400 seconds, but the **Window** select offered
+  only per second, minute and hour, so a window such as 90 seconds or a day showed blank and could
+  not be picked again. The saved window is now listed, labelled ("per 90 seconds", "per day"), and
+  kept by unrelated saves ([#855](https://github.com/ferrum-edge/ferrum-nexus/issues/855)).
 - **Turning an API's AI agents off restores its `routes` gate on the MCP endpoint.** With agents
   on, the gateway's route validator exempts `/<namespace>/<slug>/mcp` so the MCP gateway can claim
   it. Turning agents off rebuilt the validator from the live one and kept that exemption, so with
