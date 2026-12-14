@@ -11,6 +11,7 @@ import {
   routeSkeleton,
   routesSpecDocument,
   submittableProxyBody,
+  REFERENCE_CYCLE_STEP_BUDGET,
   ROUTES_VALIDATE_EXTENSION,
 } from './spec-document.js';
 
@@ -1005,6 +1006,231 @@ describe('recursive schemas under routes enforcement (#856)', () => {
     assert.equal(hasOperationReferenceCycle(chain), false);
     schemas.S20000 = { items: { $ref: '#/components/schemas/S0' } };
     assert.equal(hasOperationReferenceCycle(chain), true);
+  });
+
+  /**
+   * The issue's chained-parameter shape: `links` parameter components chained
+   * by `$ref`, each carrying `width` extension keys, the last one a query
+   * parameter with `schema`, referenced from `references` operations.
+   */
+  function chainedParameters(
+    links: number,
+    width: number,
+    references: number,
+    schema: unknown = { type: 'string' },
+  ): Record<string, unknown> {
+    const parameters: Record<string, unknown> = {};
+    for (let link = 0; link < links; link += 1) {
+      const parameter: Record<string, unknown> = {};
+      for (let key = 0; key < width; key += 1) parameter[`x-k${link}-${key}`] = key;
+      if (link < links - 1) parameter.$ref = `#/components/parameters/P${link + 1}`;
+      else Object.assign(parameter, { name: 'q', in: 'query', schema });
+      parameters[`P${link}`] = parameter;
+    }
+    const paths: Record<string, unknown> = {};
+    for (let index = 0; index < references; index += 1) {
+      paths[`/p${index}`] = {
+        get: {
+          parameters: [{ $ref: '#/components/parameters/P0' }],
+          responses: { '200': { description: 'OK' } },
+        },
+      };
+    }
+    return {
+      openapi: '3.1.0',
+      info: { title: 't', version: '1' },
+      paths,
+      components: {
+        parameters,
+        schemas: { Node: { properties: { next: { $ref: '#/components/schemas/Node' } } } },
+      },
+    };
+  }
+
+  /** One parameter with `width` extension keys, referenced `references` times. */
+  function wideParameter(width: number, references: number): Record<string, unknown> {
+    const parameter: Record<string, unknown> = {
+      name: 'q',
+      in: 'query',
+      schema: { type: 'string' },
+    };
+    for (let key = 0; key < width; key += 1) parameter[`x-${key}`] = key;
+    return {
+      openapi: '3.1.0',
+      info: { title: 't', version: '1' },
+      paths: {
+        '/w': {
+          get: {
+            parameters: Array.from({ length: references }, () => ({
+              $ref: '#/components/parameters/W',
+            })),
+            responses: {},
+          },
+        },
+      },
+      components: { parameters: { W: parameter } },
+    };
+  }
+
+  /** The steps one call takes. */
+  function steps(document: Record<string, unknown>): number {
+    const meter = { steps: 0 };
+    hasOperationReferenceCycle(document, meter);
+    return meter.steps;
+  }
+
+  it('resolves a shared reference chain once, however often it is referenced', () => {
+    // Laying each link's 200 keys over the next and copying the result again,
+    // once per reference, took about 200 × (1 + 2 + … + 30) = 93,000 key
+    // copies per reference: 28 million for 300 references, seconds of event
+    // loop. Each further reference must now cost the same few steps
+    // (reading its own path entry), not a walk of the chain.
+    const small = steps(chainedParameters(30, 200, 300));
+    const large = steps(chainedParameters(30, 200, 600));
+    // The meter sees the walk: at least the 6,000 extension keys the index reads.
+    assert.ok(small > 6_000, `${small} steps`);
+    assert.ok(small < 80_000, `${small} steps for 300 references`);
+    assert.ok((large - small) / 300 < 200, `${(large - small) / 300} steps per reference`);
+    // And the answer is still read through the chain.
+    const recursiveTail = chainedParameters(30, 200, 300, { $ref: '#/components/schemas/Node' });
+    assert.equal(hasOperationReferenceCycle(recursiveTail), true);
+  });
+
+  it('reads a wide referenced parameter once, however often it is referenced', () => {
+    // Spreading a 5,000-key parameter for each of 2,000 references was ten
+    // million key copies.
+    const once = steps(wideParameter(5_000, 2_000));
+    const twice = steps(wideParameter(5_000, 4_000));
+    assert.ok(once < 80_000, `${once} steps for 2,000 references`);
+    assert.ok((twice - once) / 2_000 < 40, `${(twice - once) / 2_000} steps per reference`);
+  });
+
+  it('counts the hop limit from each reference, not from where a chain was first walked', () => {
+    // P0 → P1 → … → P40, the last a parameter with a recursive schema. An
+    // operation's reference to P9 is 32 hops from it, the most a chain may
+    // take, and one to P8 is 33.
+    const parameters: Record<string, unknown> = {};
+    for (let index = 0; index < 40; index += 1) {
+      parameters[`P${index}`] = { $ref: `#/components/parameters/P${index + 1}` };
+    }
+    parameters.P40 = { name: 'n', in: 'query', schema: { $ref: '#/components/schemas/Node' } };
+    const referencing = (...names: string[]): Record<string, unknown> => ({
+      openapi: '3.1.0',
+      paths: Object.fromEntries(
+        names.map((name) => [
+          `/${name}`,
+          { get: { parameters: [{ $ref: `#/components/parameters/${name}` }], responses: {} } },
+        ]),
+      ),
+      components: {
+        parameters,
+        schemas: { Node: { items: { $ref: '#/components/schemas/Node' } } },
+      },
+    });
+    assert.equal(hasOperationReferenceCycle(referencing('P9')), true);
+    assert.equal(hasOperationReferenceCycle(referencing('P8')), false);
+    // Either order, so a chain walked first from one start answers for another.
+    assert.equal(hasOperationReferenceCycle(referencing('P8', 'P9')), true);
+    assert.equal(hasOperationReferenceCycle(referencing('P9', 'P8')), true);
+    assert.equal(hasOperationReferenceCycle(referencing('P0', 'P8')), false);
+    // The outermost member wins along the chain: an override at P39 hides
+    // the recursive schema behind it.
+    parameters.P39 = { $ref: '#/components/parameters/P40', schema: { type: 'string' } };
+    assert.equal(hasOperationReferenceCycle(referencing('P9')), false);
+  });
+
+  it('answers false, and the document goes whole, when a call runs out of steps', () => {
+    // Whole is what was submitted before this check: the gateway decides,
+    // and the answer for one document never changes.
+    assert.equal(hasOperationReferenceCycle(recursive(), { steps: 0, budget: 10 }), false);
+    assert.equal(hasOperationReferenceCycle(recursive()), true);
+    // A Path Item's parameters merged into thousands of operations multiply
+    // work even when each part is read once.
+    const parameters = Array.from({ length: 2_000 }, (_, index) => ({
+      name: `p${index}`,
+      in: 'query',
+      schema: { $ref: '#/components/schemas/Node' },
+    }));
+    const paths: Record<string, unknown> = {};
+    for (let index = 0; index < 2_500; index += 1) {
+      paths[`/p${index}`] = { $ref: '#/components/pathItems/X', get: { responses: {} } };
+    }
+    const multiplied = {
+      openapi: '3.1.0',
+      paths,
+      components: {
+        pathItems: { X: { parameters } },
+        schemas: { Node: { items: { $ref: '#/components/schemas/Node' } } },
+      },
+    };
+    const meter = { steps: 0 };
+    assert.equal(hasOperationReferenceCycle(multiplied, meter), false);
+    assert.equal(meter.steps, REFERENCE_CYCLE_STEP_BUDGET + 1);
+    const submitted = routesSpecDocument(multiplied, { proxy: PROXY });
+    assert.equal(submitted.paths, multiplied.paths);
+    assert.equal(submitted.components, multiplied.components);
+  });
+
+  it('reads identifiers and references as the gateway does for the document version', () => {
+    const node = {
+      schemas: { Node: { $anchor: 'Node', properties: { next: { $ref: '#Node' } } } },
+    };
+    // `$anchor` names nothing in OpenAPI 3.0, so the reference resolves to nothing.
+    const anchored = answering({ $ref: '#Node' }, node);
+    assert.equal(hasOperationReferenceCycle(anchored), true);
+    assert.equal(hasOperationReferenceCycle({ ...anchored, openapi: '3.0.3' }), false);
+    // OpenAPI 3.0 (draft 4 to 7) also reads `id` as a schema's base URI, so
+    // `#` inside it is the schema; in 3.1 `id` is only a property name.
+    const tree = {
+      id: 'https://example.org/tree',
+      properties: { child: { $ref: '#' } },
+    };
+    assert.equal(hasOperationReferenceCycle({ ...answering(tree), openapi: '3.0.3' }), true);
+    assert.equal(hasOperationReferenceCycle(answering(tree)), false);
+    // `$id` wins over `id`, as in the gateway.
+    const both = { ...tree, $id: 'https://example.org/other' };
+    assert.equal(hasOperationReferenceCycle({ ...answering(both), openapi: '3.0.3' }), true);
+    // The fragment is the reference as written: a tab, a newline or a
+    // trailing space is part of the name, not dropped by URL parsing.
+    const loop = { schemas: { Node: { items: { $ref: '#/components/schemas/Node' } } } };
+    for (const name of ['No\tde', 'No\nde', 'Node ']) {
+      assert.equal(
+        hasOperationReferenceCycle(answering({ $ref: `#/components/schemas/${name}` }, loop)),
+        false,
+        JSON.stringify(name),
+      );
+    }
+    const tabbed = { schemas: { 'No\tde': { items: { $ref: '#/components/schemas/No\tde' } } } };
+    assert.equal(
+      hasOperationReferenceCycle(answering({ $ref: '#/components/schemas/No\tde' }, tabbed)),
+      true,
+    );
+  });
+
+  it('walks a paths entry named like an extension, as the gateway does', () => {
+    const document = answering(
+      { type: 'string' },
+      {
+        schemas: { Node: { items: { $ref: '#/components/schemas/Node' } } },
+      },
+    );
+    const response = {
+      '200': {
+        description: 'OK',
+        content: { 'application/json': { schema: { $ref: '#/components/schemas/Node' } } },
+      },
+    };
+    (document.paths as Record<string, unknown>)['x-hidden'] = {
+      get: { responses: response },
+      note: 'kept',
+    };
+    assert.equal(hasOperationReferenceCycle(document), true);
+    const skeleton = routeSkeleton(document);
+    assert.deepEqual((skeleton.paths as Record<string, unknown>)['x-hidden'], {
+      get: STUB,
+      note: 'kept',
+    });
+    assert.equal(hasOperationReferenceCycle(skeleton), false);
   });
 
   it('submits only the routes of a document with a recursive schema', () => {
