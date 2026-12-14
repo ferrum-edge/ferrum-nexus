@@ -173,6 +173,44 @@ describe('database probe deadline', () => {
       },
     );
   }
+
+  it(
+    'never reads a database slower than the deadline as healthy',
+    { timeout: 10_000 },
+    async (t) => {
+      const harness = await buildTestApp({
+        env: { NEXUS_HEALTH_PROBE_TIMEOUT_MS: '200', NEXUS_HEALTH_CACHE_MS: '0' },
+      });
+      t.after(() => harness.close());
+      const original = harness.store.healthCheck.bind(harness.store);
+      t.after(() => {
+        harness.store.healthCheck = original;
+      });
+      let calls = 0;
+      // Every query answers, but only after 500 ms: well past the deadline.
+      harness.store.healthCheck = async () => {
+        calls += 1;
+        await delay(500);
+        return { ok: true, latencyMs: 500, error: null };
+      };
+      const probe = async (): Promise<[number, number]> => {
+        const started = Date.now();
+        const response = await harness.app.inject({ method: 'GET', url: '/api/health' });
+        return [response.statusCode, Date.now() - started];
+      };
+
+      assert.equal((await probe())[0], 503);
+      // A probe that joins the overdue query fails at once rather than giving
+      // it a fresh deadline it might meet.
+      const [joined, joinedMs] = await probe();
+      assert.equal(joined, 503);
+      assert.ok(joinedMs < 150, `${joinedMs} ms`);
+      assert.equal(calls, 1);
+      // Its late answer is not taken as healthy either, nor is the next query's.
+      await delay(400);
+      for (let index = 0; index < 2; index += 1) assert.equal((await probe())[0], 503);
+    },
+  );
 });
 
 describe('health endpoints', () => {

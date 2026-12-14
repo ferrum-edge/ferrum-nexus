@@ -326,20 +326,25 @@ export const healthRoutes: FastifyPluginAsync<HealthRoutesOptions> = async (app,
       };
       current.check.then(settle, settle);
     }
-    const { check } = inFlight;
+    // The deadline runs from when the shared query was sent, not from when
+    // this caller arrived: a probe that joins an overdue query fails at once,
+    // and a query that answers after its deadline is a failed probe for every
+    // caller, so a database that is consistently slower than the deadline
+    // never reads `ok`.
+    const { check, since } = inFlight;
     let timer: NodeJS.Timeout | undefined;
     const expired = new Promise<null>((resolve) => {
-      timer = setTimeout(() => resolve(null), deadlineMs);
+      timer = setTimeout(() => resolve(null), Math.max(0, since + deadlineMs - Date.now()));
     });
     try {
       const result = await Promise.race([check, expired]);
-      if (result !== null) return result;
+      if (result !== null && Date.now() - since <= deadlineMs) return result;
     } finally {
       clearTimeout(timer);
     }
     return {
       ok: false,
-      latencyMs: Date.now() - started,
+      latencyMs: Date.now() - since,
       error: `The database did not answer the health check within ${deadlineMs} ms`,
     };
   }
