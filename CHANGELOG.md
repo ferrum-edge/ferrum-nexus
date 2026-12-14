@@ -29,6 +29,13 @@ notes remain at their respective git tags.
   its address at registration, because a registration verification link is not a trusted proof.
   The behaviour is unchanged; the guide now says so, and a test pins it
   ([#810](https://github.com/ferrum-edge/ferrum-nexus/issues/810)).
+- **A private API's provider routes no longer confirm that it exists.** Another
+  provider calling `GET`, `PATCH` or `DELETE /api/apis/:id`, or a route under
+  it (`/spec`, `/usage`, `/viewers`, `/revisions`, `/plugins` and the rest),
+  for someone else's `private` API got `403 FORBIDDEN`, while an unknown id got
+  `404 NOT_FOUND`. It now gets the same `404` as an unknown id, as the catalog
+  already answers; `public` and `internal` APIs keep the `403`
+  ([#811](https://github.com/ferrum-edge/ferrum-nexus/issues/811)).
 
 ## [1.1.0] - 2026-12-07
 

@@ -1107,9 +1107,20 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
     getGatewayPublicUrls: () => settings.listGatewayPublicUrls(),
   };
 
+  /**
+   * Refuse a caller who neither owns `api` nor administers the portal.
+   *
+   * A `private` API answers such a caller exactly as an unknown id does
+   * (`404`, the same body `loadApi` gives), so `/api/apis/:id` and every route
+   * under it cannot confirm that a private API exists (ferrum-nexus#811). Only
+   * the owner and administrators reach these routes, so the refusal does not
+   * depend on the caller's grants or viewer authorizations. `public` and
+   * `internal` APIs keep the explanatory `403`: their existence is no secret.
+   */
   function assertCanAdminister(actor: UserRecord, api: ApiRecord): void {
     if (api.owner_user_id === actor.id) return;
     if (roleAtLeast(actor.role, 'admin')) return;
+    if (api.visibility === 'private') throw notFound('API', api.id);
     throw forbidden('Only the API owner or an administrator can change this API');
   }
 
