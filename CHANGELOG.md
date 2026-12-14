@@ -9,6 +9,13 @@ notes remain at their respective git tags.
 
 ### Fixed
 
+- The Plugins tab and the provider guide no longer say a saved plugin is "live
+  immediately". On a gateway with separate control and data planes each data
+  plane applies the change at its next configuration sync, so the tab, the save
+  confirmation and the guide now say so, and the **Idempotency keys** card and
+  guide explain how to confirm on every data plane that a retry is replayed
+  before clients rely on it (#807).
+
 - The provider's revision review and rollback comparison now read a path that is
   a Path Item `$ref` through its reference chain, as the gateway and the upload
   checks do. Removing a referenced Path Item is listed as a removed operation
