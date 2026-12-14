@@ -67,7 +67,10 @@ What to expect:
   the portal's **first trusted proof** of your address is treated as account
   recovery: it cancels your pending access requests, revokes every credential
   held by you and your applications (gateway calls with those keys start
-  failing with `401`), and refuses new issuance until that revocation lands.
+  failing with `401`), and refuses new issuance while that revocation is
+  pending. If the gateway keeps refusing the revocation, issuance reopens
+  after 8 failed attempts while the portal keeps retrying, so a key issued
+  then does not mean your earlier keys have stopped working.
   For an account that signs in with a password, that is the first reset, and
   the first reset after your address changes. This applies even if you
   verified your address when you registered: a registration verification
