@@ -882,12 +882,15 @@ changes for Nexus when moving from `v0.6.0` (Edge `v0.9.20`):
 - **Conditional credential changes** (ferrum-edge#7393). Edge evaluates
   `If-Match` on `POST`/`DELETE /consumers/{id}/credentials/{type}` and
   `DELETE .../{type}/{index}` against the consumer's own `ETag`, and refuses a
-  consumer that changed since the read with `412`, writing nothing. Nexus sends
-  the tag of the read it decided from on every revoke and rotation delete, and
-  turns the `412` into `409 CONFLICT`. A rotation's append is unconditional:
-  Nexus re-reads the consumer after it, finds the previous entry by identity
-  and conditions its delete on that read. Upgrade Edge
-  before (or together with) Nexus.
+  consumer that changed since the read with `412`, writing nothing. Nexus
+  conditions every credential delete, revokes and rotations alike, and turns
+  the `412` into `409 CONFLICT`; a rotation's append is never conditioned.
+  Below the credential cap a rotation appends first, re-reads the consumer,
+  finds the previous entry in that read (by its material; for `basicauth`, by
+  its position, only when the read shows nothing but the append changed) and
+  conditions the delete on it. At the cap it deletes first, conditioned on the
+  read it decided from, then appends. Upgrade Edge before (or together with)
+  Nexus.
 - **Palette keys Edge removed.** Edge `v0.9.21` and `v1.0.1` refuse
   `ip_restriction` `mode` and `response_caching` `cache_key_include_query` /
   `cache_key_include_consumer` as unknown keys. Nexus `v0.6.0` and later never
@@ -2997,8 +3000,9 @@ Repairs:
   it exists, nothing in the portal owns it; delete it. Nexus never reuses a
   stranded id, but the stranded proxy keeps the name `nexus-<slug>`, and Edge
   refuses a second proxy of the same name: until you delete it, the provider's
-  retry of the same slug fails with `502 EDGE_ERROR` ("Proxy name … already
-  exists"). Delete it before the provider retries.
+  retry of the same slug fails, with `502 EDGE_ERROR` ("Proxy name … already
+  exists") for a `docs_only` API and `400 EDGE_REJECTED_SPEC` naming the
+  proxy for a `routes` one. Delete it before the provider retries.
 - **`api.gateway_repair_required`, `phase: "conversion"` or `"rollback"`:** restore
   the API through `POST /api/apis/:id/restore-gateway` after fresh policy permits.
   Keep its encrypted recovery setting and original proxy reference until completion.
@@ -3943,9 +3947,12 @@ spec history, gateway URL and grants, and approved clients keep their
 credentials (the ACL group derives from the API id). Audit rows:
 `api.gateway_restore_start` before the first gateway call, `api.gateway_restore`
 on success, and `api.gateway_restore_failed` on failure, in which case what was
-built is withdrawn and the API stays flagged for a retry. An unreachable gateway
-answers `502 EDGE_UNAVAILABLE` and changes nothing; a gateway that refuses a
-write answers `502 EDGE_ERROR`.
+built is withdrawn and the API stays flagged for a retry. A gateway that cannot
+be reached answers `502 EDGE_UNAVAILABLE`, and one that refuses a write
+`502 EDGE_ERROR`. Unreachable when the restore reads the recorded proxy, it is
+never taken for a deleted proxy and nothing changes; once the proxy is confirmed
+missing, the API is flagged and its reference cleared before anything is built,
+so a failure after that, of either kind, leaves it flagged for a retry.
 
 The repair response lists every target with a per-target `error`:
 

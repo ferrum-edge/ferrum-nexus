@@ -171,25 +171,38 @@ describe('credential deletes conditioned on the consumer tag', () => {
     assert.equal(await statusOf(first.credential.id), 'active');
   });
 
-  it('sends a rotation append unconditionally and conditions only its delete (#819)', async () => {
-    // docs/operations.md, "Conditional credential changes": the append carries
-    // no tag; Nexus re-reads after it and conditions the delete on that read.
-    const user = await client();
-    const only = await issue(user, 'keyauth');
-    const consumerId = only.credential.ferrum_consumer_id;
-    const before = harness.edge.requests.length;
-    const rotated = await rotate(user, only.credential.id);
-    assert.equal(rotated.statusCode, 200, rotated.body);
-    const writes = harness.edge.requests
-      .slice(before)
-      .filter((request) => request.path.includes(`/consumers/${consumerId}/credentials/keyauth`));
-    const append = writes.filter((request) => request.method === 'POST');
-    const deletes = writes.filter((request) => request.method === 'DELETE');
-    assert.equal(append.length, 1, JSON.stringify(writes.map((r) => [r.method, r.path])));
-    assert.equal(append[0]?.ifMatch, undefined, 'the append carries no If-Match');
-    assert.equal(deletes.length, 1);
-    assert.ok(deletes[0]?.ifMatch, 'the delete of the previous entry is conditioned');
-  });
+  // docs/operations.md, "Conditional credential changes" (#819): the append is
+  // never conditioned; below the cap it comes first, at the cap the delete does.
+  for (const [type, atCap] of [
+    ['keyauth', false],
+    ['basicauth', false],
+    ['keyauth', true],
+  ] as const) {
+    it(`conditions only the delete of a ${type} rotation ${atCap ? 'at' : 'below'} the cap (#819)`, async () => {
+      const user = await client();
+      const only = await issue(user, type);
+      if (atCap) await issue(user, type);
+      const consumerId = only.credential.ferrum_consumer_id;
+      const before = harness.edge.requests.length;
+      const rotated = await rotate(user, only.credential.id);
+      assert.equal(rotated.statusCode, 200, rotated.body);
+      const writes = harness.edge.requests
+        .slice(before)
+        .filter(
+          (request) =>
+            request.method !== 'GET' &&
+            request.path.includes(`/consumers/${consumerId}/credentials/${type}`),
+        );
+      assert.deepEqual(
+        writes.map((request) => request.method),
+        atCap ? ['DELETE', 'POST'] : ['POST', 'DELETE'],
+      );
+      for (const write of writes) {
+        if (write.method === 'POST') assert.equal(write.ifMatch, undefined, 'append');
+        else assert.ok(write.ifMatch, 'the delete is conditioned');
+      }
+    });
+  }
 
   it('an unchanged consumer is revoked and rotated as before', async () => {
     const user = await client();

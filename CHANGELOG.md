@@ -28,7 +28,8 @@ notes remain at their respective git tags.
   false", which named only two of the eight accepted spellings
   ([#846](https://github.com/ferrum-edge/ferrum-nexus/issues/846)).
 - **Operations guide and API reference corrections.** Behaviour is unchanged;
-  the docs now match it, and tests pin each corrected claim:
+  the docs now match it, and new tests pin the claims the test suite can
+  exercise:
   - a stored email template the link policy refuses is replaced by the built-in
     template, not dropped (`docs/api.md`,
     [#815](https://github.com/ferrum-edge/ferrum-nexus/issues/815));
