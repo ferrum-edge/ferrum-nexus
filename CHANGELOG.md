@@ -42,6 +42,13 @@ notes remain at their respective git tags.
   character cap is gone; the byte check answers `400 SPEC_INVALID` with
   `details: { bytes, limit }` for every document over 2 MiB of UTF-8
   ([#812](https://github.com/ferrum-edge/ferrum-nexus/issues/812)).
+- **Messaging a provider about an API with a long name sends.** The dialog suggests the subject
+  "Question about <API name>", which for a name of 186 characters or more exceeded the
+  200-character subject limit and was refused with `400 VALIDATION_FAILED`, also when the field
+  was cleared. The suggestion is now cut to fit without splitting a character, and a typed subject
+  over the limit is flagged before sending
+  ([#854](https://github.com/ferrum-edge/ferrum-nexus/issues/854)).
+
 - **Security model corrections.** `docs/security.md` now matches the product (behaviour
   unchanged): the capability matrix lists single sign-on settings (readable by any admin,
   changeable only by a super admin) ([#830](https://github.com/ferrum-edge/ferrum-nexus/issues/830));

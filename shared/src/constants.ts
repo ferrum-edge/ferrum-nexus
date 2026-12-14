@@ -662,3 +662,9 @@ export const RELEASED_EMAIL_DOMAIN = 'released.nexus.invalid';
 export function isReleasedEmail(email: string): boolean {
   return email.trim().toLowerCase().endsWith(`@${RELEASED_EMAIL_DOMAIN}`);
 }
+
+/**
+ * Longest subject of a new conversation (`POST /api/threads`), in UTF-16 code
+ * units after trimming, as the server's validation counts them.
+ */
+export const MAX_THREAD_SUBJECT_LENGTH = 200;
