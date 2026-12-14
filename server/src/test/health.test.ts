@@ -107,6 +107,132 @@ describe('health probe deadline', () => {
   }
 });
 
+describe('database probe deadline', () => {
+  // ferrum-nexus#816: a database that stops answering without closing its
+  // connections used to hold `/api/health` open until the caller gave up.
+  for (const cacheMs of ['0', '5000']) {
+    it(
+      `answers 503 at the probe deadline while the database hangs (cache ${cacheMs} ms)`,
+      { timeout: 10_000 },
+      async (t) => {
+        const harness = await buildTestApp({
+          env: { NEXUS_HEALTH_PROBE_TIMEOUT_MS: '200', NEXUS_HEALTH_CACHE_MS: cacheMs },
+        });
+        t.after(() => harness.close());
+        const original = harness.store.healthCheck.bind(harness.store);
+        let calls = 0;
+        let answer: (() => void) | undefined;
+        harness.store.healthCheck = () => {
+          calls += 1;
+          return new Promise((resolve) => {
+            answer = () => resolve({ ok: true, latencyMs: 1, error: null });
+          });
+        };
+        t.after(() => {
+          harness.store.healthCheck = original;
+          answer?.();
+        });
+
+        const started = Date.now();
+        const response = await harness.app.inject({ method: 'GET', url: '/api/health' });
+        const elapsed = Date.now() - started;
+        assert.equal(response.statusCode, 503, response.body);
+        const body = response.json<AppHealth>();
+        assert.equal(body.status, 'down');
+        assert.equal(body.database.status, 'down');
+        assert.equal(body.database.error, OPAQUE_ERROR, 'the timeout text stays in the log');
+        assert.ok(elapsed >= 150, `${elapsed} ms`);
+        assert.ok(elapsed < 2_000, `${elapsed} ms`);
+
+        if (cacheMs === '0') {
+          // Later and concurrent probes wait on the same unanswered query
+          // instead of taking another pool connection each.
+          const again = await Promise.all(
+            [1, 2, 3].map(() => harness.app.inject({ method: 'GET', url: '/api/health' })),
+          );
+          for (const response of again) assert.equal(response.statusCode, 503, response.body);
+          assert.equal(calls, 1, 'the hung query is not re-issued');
+
+          // A query unanswered for a minute is given up on: one connection that
+          // stalled for good cannot pin the verdict at `down`.
+          const now = performance.now();
+          t.mock.method(performance, 'now', () => now + 61_000);
+          const later = await harness.app.inject({ method: 'GET', url: '/api/health' });
+          assert.equal(later.statusCode, 503, later.body);
+          assert.equal(calls, 2, 'a fresh query replaces the abandoned one');
+          t.mock.restoreAll();
+
+          // Once it answers, the next probe asks afresh and sees a healthy database.
+          harness.store.healthCheck = original;
+          answer?.();
+          await delay(0);
+          const recovered = await harness.app.inject({ method: 'GET', url: '/api/health' });
+          assert.notEqual(recovered.statusCode, 503, recovered.body);
+          assert.equal(recovered.json<AppHealth>().database.status, 'ok');
+        }
+      },
+    );
+  }
+
+  it('keeps the deadline when the wall clock steps back', { timeout: 10_000 }, async (t) => {
+    const harness = await buildTestApp({
+      env: { NEXUS_HEALTH_PROBE_TIMEOUT_MS: '200', NEXUS_HEALTH_CACHE_MS: '0' },
+    });
+    t.after(() => harness.close());
+    const original = harness.store.healthCheck.bind(harness.store);
+    t.after(() => {
+      harness.store.healthCheck = original;
+    });
+    harness.store.healthCheck = () => new Promise<never>(() => {});
+    assert.equal((await harness.app.inject({ method: 'GET', url: '/api/health' })).statusCode, 503);
+    // An NTP correction moves the wall clock 30 s back while the query hangs.
+    const now = Date.now();
+    t.mock.method(Date, 'now', () => now - 30_000);
+    const started = performance.now();
+    const response = await harness.app.inject({ method: 'GET', url: '/api/health' });
+    assert.equal(response.statusCode, 503, response.body);
+    assert.ok(performance.now() - started < 150, 'the overdue query is not given more time');
+  });
+
+  it(
+    'never reads a database slower than the deadline as healthy',
+    { timeout: 10_000 },
+    async (t) => {
+      const harness = await buildTestApp({
+        env: { NEXUS_HEALTH_PROBE_TIMEOUT_MS: '200', NEXUS_HEALTH_CACHE_MS: '0' },
+      });
+      t.after(() => harness.close());
+      const original = harness.store.healthCheck.bind(harness.store);
+      t.after(() => {
+        harness.store.healthCheck = original;
+      });
+      let calls = 0;
+      // Every query answers, but only after 500 ms: well past the deadline.
+      harness.store.healthCheck = async () => {
+        calls += 1;
+        await delay(500);
+        return { ok: true, latencyMs: 500, error: null };
+      };
+      const probe = async (): Promise<[number, number]> => {
+        const started = Date.now();
+        const response = await harness.app.inject({ method: 'GET', url: '/api/health' });
+        return [response.statusCode, Date.now() - started];
+      };
+
+      assert.equal((await probe())[0], 503);
+      // A probe that joins the overdue query fails at once rather than giving
+      // it a fresh deadline it might meet.
+      const [joined, joinedMs] = await probe();
+      assert.equal(joined, 503);
+      assert.ok(joinedMs < 150, `${joinedMs} ms`);
+      assert.equal(calls, 1);
+      // Its late answer is not taken as healthy either, nor is the next query's.
+      await delay(400);
+      for (let index = 0; index < 2; index += 1) assert.equal((await probe())[0], 503);
+    },
+  );
+});
+
 describe('health endpoints', () => {
   let harness: TestApp;
   /** The first account registered on an empty portal is the super_admin. */

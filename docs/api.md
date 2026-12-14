@@ -252,7 +252,9 @@ request arrived. See [`operations.md`](operations.md#9-health-checks).
 _public_ — aggregate liveness/readiness.
 
 **Status codes:** `200` for `ok` and `degraded`, `503` for `down`. Only a broken
-database makes the portal `down`. Any gateway problem — `edge.status` of
+database makes the portal `down`: one whose probe fails, or does not answer
+within `NEXUS_HEALTH_PROBE_TIMEOUT_MS` (a hung server or a network partition).
+Any gateway problem — `edge.status` of
 `"down"` (unreachable), `"not_ready"` (answering but unready) or `"degraded"`
 (not routing the portal's namespace) — leaves the portal `degraded` on a `200`, so a load
 balancer keeps it in rotation. Orphaned gateway references also degrade it (see

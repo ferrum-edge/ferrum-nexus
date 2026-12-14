@@ -77,7 +77,7 @@ import {
 
 import type { GatewayReconciliationService } from '../admin/gateway-reconciliation.js';
 import type { NexusConfig } from '../config/index.js';
-import type { NexusStore } from '../db/store.js';
+import type { NexusStore, StoreHealth } from '../db/store.js';
 import {
   NAMESPACE_UNSERVED_REASON,
   type EdgeProbe,
@@ -291,15 +291,71 @@ function presentReconciliation(
   };
 }
 
+/**
+ * How long a database health query may stay unanswered before later probes
+ * stop waiting on it and send a fresh one (ferrum-nexus#816). Long enough that
+ * a hung database costs one pool connection a minute at most; short enough
+ * that one dead connection cannot pin the verdict at `down`.
+ */
+const ABANDON_UNANSWERED_MS = 60_000;
+
 /** `/api/health` route plugin. */
 export const healthRoutes: FastifyPluginAsync<HealthRoutesOptions> = async (app, options) => {
   const { config, store, edge, reconciliation } = options;
+
+  // A database that stops answering without closing its connections (a hung
+  // or paused server, a partition that drops packets) used to hold the probe,
+  // and so every `/api/health` request, until the caller gave up: no `503`, no
+  // log line (ferrum-nexus#816). The probe now gets the same deadline as the
+  // gateway's, and a probe still unanswered at the deadline is a failed one.
+  //
+  // A query still in flight is shared rather than re-issued, by concurrent
+  // probes and by later ones alike, so a hung database ties up one pool
+  // connection for health checks however many probes arrive. A query that
+  // stays unanswered for {@link ABANDON_UNANSWERED_MS} is given up on, so one
+  // connection that stalled for good (a black-holed socket after a failover)
+  // cannot keep the portal `down` once the database answers on others.
+  let inFlight: { check: Promise<StoreHealth>; since: number } | null = null;
+  async function checkDatabaseWithin(deadlineMs: number): Promise<StoreHealth> {
+    // A monotonic clock: a wall-clock step (an NTP correction) must neither
+    // extend nor cut short a deadline or the abandonment window.
+    const started = performance.now();
+    if (inFlight === null || started - inFlight.since > ABANDON_UNANSWERED_MS) {
+      const current = { check: store.healthCheck(), since: started };
+      inFlight = current;
+      const settle = (): void => {
+        if (inFlight === current) inFlight = null;
+      };
+      current.check.then(settle, settle);
+    }
+    // The deadline runs from when the shared query was sent, not from when
+    // this caller arrived: a probe that joins an overdue query fails at once,
+    // and a query that answers after its deadline is a failed probe for every
+    // caller, so a database that is consistently slower than the deadline
+    // never reads `ok`.
+    const { check, since } = inFlight;
+    let timer: NodeJS.Timeout | undefined;
+    const expired = new Promise<null>((resolve) => {
+      timer = setTimeout(() => resolve(null), Math.max(0, since + deadlineMs - performance.now()));
+    });
+    try {
+      const result = await Promise.race([check, expired]);
+      if (result !== null && performance.now() - since <= deadlineMs) return result;
+    } finally {
+      clearTimeout(timer);
+    }
+    return {
+      ok: false,
+      latencyMs: Math.round(performance.now() - since),
+      error: `The database did not answer the health check within ${deadlineMs} ms`,
+    };
+  }
 
   // Logging lives inside the memo rather than in the handler: a cached `down`
   // is served for the whole window, and re-logging it on every hit would
   // reproduce exactly the amplification the cache exists to stop.
   const probeDatabase = memoizeProbe(config.healthCacheMs, async () => {
-    const result = await store.healthCheck();
+    const result = await checkDatabaseWithin(config.healthProbeTimeoutMs);
     if (!result.ok) {
       // The operator gets the driver's text; the caller gets a constant.
       app.log.error(
