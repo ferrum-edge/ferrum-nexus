@@ -14,12 +14,12 @@ notes remain at their respective git tags.
   which that Edge labels `backend_error` (ferrum-edge/ferrum-edge#7645); it now accepts either
   token and still requires the `502`, the delivered private answer and an untouched canary
   ([#845](https://github.com/ferrum-edge/ferrum-nexus/issues/845)).
-- **Messaging a provider about an API with a long name sends.** The dialog suggests the subject
-  "Question about <API name>", which for a name of 186 characters or more exceeded the
-  200-character subject limit and was refused with `400 VALIDATION_FAILED`, also when the field
-  was cleared. The suggestion is now cut to fit without splitting a character, and a typed subject
-  over the limit is flagged before sending
-  ([#854](https://github.com/ferrum-edge/ferrum-nexus/issues/854)).
+- **The API catalog moves back to its last page when the page asked for no longer exists.** If the
+  catalog shrank between pages (an API retired or unlisted), **Next page** could land past the
+  end and show "No APIs found" with the count still above zero and no way back but a reload. It
+  now asks for the last page that still exists, showing the loading state meanwhile; an empty
+  catalog still says nothing is published
+  ([#852](https://github.com/ferrum-edge/ferrum-nexus/issues/852)).
 - **Turning an API's AI agents off restores its `routes` gate on the MCP endpoint.** With agents
   on, the gateway's route validator exempts `/<namespace>/<slug>/mcp` so the MCP gateway can claim
   it. Turning agents off rebuilt the validator from the live one and kept that exemption, so with
@@ -38,6 +38,13 @@ notes remain at their respective git tags.
   character cap is gone; the byte check answers `400 SPEC_INVALID` with
   `details: { bytes, limit }` for every document over 2 MiB of UTF-8
   ([#812](https://github.com/ferrum-edge/ferrum-nexus/issues/812)).
+- **Messaging a provider about an API with a long name sends.** The dialog suggests the subject
+  "Question about <API name>", which for a name of 186 characters or more exceeded the
+  200-character subject limit and was refused with `400 VALIDATION_FAILED`, also when the field
+  was cleared. The suggestion is now cut to fit without splitting a character, and a typed subject
+  over the limit is flagged before sending
+  ([#854](https://github.com/ferrum-edge/ferrum-nexus/issues/854)).
+
 - **Security model corrections.** `docs/security.md` now matches the product (behaviour
   unchanged): the capability matrix lists single sign-on settings (readable by any admin,
   changeable only by a super admin) ([#830](https://github.com/ferrum-edge/ferrum-nexus/issues/830));
