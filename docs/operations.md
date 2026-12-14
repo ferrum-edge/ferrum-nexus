@@ -135,7 +135,7 @@ See the README for a two-stack example.
 | `FERRUM_ADMIN_TIMEOUT_MS`            | `5000`                  | Per-request deadline for Admin API calls, 250–60000.                                                                                                                                                                                                                      |
 | `FERRUM_MAX_CREDENTIALS_PER_TYPE`    | `2`                     | 1–10. Set it to the gateway's own value. Above 1, rotation appends the new credential before deleting the old one in the same operation: the consumer is never without one, but the old value stops working at once.                                                      |
 | `FERRUM_RATE_LIMIT_SYNC_MODE`        | `local`                 | `local` \| `redis`. Where Edge keeps consumer-quota counters (see below).                                                                                                                                                                                                 |
-| `FERRUM_RATE_LIMIT_REDIS_URL`        | _(unset)_               | Required when the mode is `redis`; must be `redis://` or `rediss://`. Ignored in `local` mode.                                                                                                                                                                            |
+| `FERRUM_RATE_LIMIT_REDIS_URL`        | _(unset)_               | Required when the mode is `redis`. Whenever it is set, even in `local` mode where it is not used, it must be a `redis://` or `rediss://` URL, or startup is refused.                                                                                                      |
 | `FERRUM_RATE_LIMIT_REDIS_TLS`        | `false`                 | Use TLS for a `redis://` endpoint (`rediss://` already implies it). Edge verifies it with its own `FERRUM_TLS_CA_BUNDLE_PATH`.                                                                                                                                            |
 
 > **Consumer quotas are enforced per gateway process by default.** Edge's
@@ -404,8 +404,11 @@ so recognized consistent weaker metadata is accepted too, including CP, `both`,
 `private` and overlays.
 
 Under the opt-out, missing, malformed or unsupported-schema metadata is still
-refused, the pairing is never reported as public-only, startup logs a
-`BACKEND EGRESS NOT GUARANTEED` warning naming the variable, and every publish,
+refused. Nexus reports the public-only guarantee only when the gateway itself
+provides it (the first two rows of the table below); the opt-out never
+creates it, and does not hide it either. Startup logs a
+`BACKEND EGRESS NOT GUARANTEED` warning naming the variable, because Nexus's own
+upstream screening is off whatever the gateway reports, and every publish,
 update and restore records the admitting `egress_profile` (`public-guaranteed` or
 `private-upstreams-opt-in`) and the policy's
 `enforcement_scope` in its audit row. Private plugin dependencies may require allow
@@ -880,8 +883,10 @@ changes for Nexus when moving from `v0.6.0` (Edge `v0.9.20`):
   `If-Match` on `POST`/`DELETE /consumers/{id}/credentials/{type}` and
   `DELETE .../{type}/{index}` against the consumer's own `ETag`, and refuses a
   consumer that changed since the read with `412`, writing nothing. Nexus sends
-  the tag of the read it decided from on every revoke and rotation delete and
-  on rotation appends, and turns the `412` into `409 CONFLICT`. Upgrade Edge
+  the tag of the read it decided from on every revoke and rotation delete, and
+  turns the `412` into `409 CONFLICT`. A rotation's append is unconditional:
+  Nexus re-reads the consumer after it, finds the previous entry by identity
+  and conditions its delete on that read. Upgrade Edge
   before (or together with) Nexus.
 - **Palette keys Edge removed.** Edge `v0.9.21` and `v1.0.1` refuse
   `ip_restriction` `mode` and `response_caching` `cache_key_include_query` /
@@ -1796,7 +1801,18 @@ NEXUS_DB_URL=postgres://nexus:secret@db.internal:5432/nexus
 
 - Pool: `max: 10`, `idleTimeoutMillis: 30000`. A transaction holds one client
   throughout.
-- TLS and other options go in the URL (`?sslmode=require`).
+- TLS and other options go in the URL. node-postgres, the driver Nexus uses,
+  verifies the server certificate for `sslmode=require`, `prefer` and
+  `verify-ca` exactly as for `verify-full` (unlike libpq), and logs a
+  `SECURITY WARNING` saying so; write `?sslmode=verify-full` to make that
+  explicit. The host in the URL must be a name the certificate lists. Trust a
+  private CA with `NODE_EXTRA_CA_CERTS=/path/to/ca.pem` in the environment the
+  server and the migrate command start with (Node reads it only at launch, so
+  setting it in the Nexus `.env` file has no effect), or with
+  `&sslrootcert=/path/to/ca.pem`. A server with a certificate the process does
+  not trust stops the portal at startup (`self-signed certificate`).
+  `?uselibpqcompat=true&sslmode=require` restores libpq's encrypt-only meaning,
+  which does not authenticate the server.
 
 ### MySQL
 
@@ -2864,12 +2880,11 @@ anything in the first two rows:
 Then:
 
 1. Store the new key where the server reads it, restart every instance and sign
-   in as that super admin. If the first start of this release has not happened
-   yet on this database, the server refuses to start with "legacy encrypted
-   setting(s) do not open with NEXUS_SECRET_KEY" and names them. They cannot be
-   recovered: with every instance stopped and a fresh backup taken, delete
-   those `app_settings` rows (for a `gateway_recovery:` or
-   `gateway_restore_cleanup:` row, only that manifest row) and start again.
+   in as that super admin. The server starts: a stored secret the new key
+   cannot open reads as unset until you re-enter it (step 2), and the table
+   above says what each one stops doing until then. For the SMTP password the
+   server also logs a warning:
+   `The stored SMTP password cannot be decrypted with the current NEXUS_SECRET_KEY`.
 2. Re-enter the SMTP password and CAPTCHA secret, and check **Send test email**.
 3. If an environment entry now shadows a stored provider, settle it **before
    saving any provider**: a single sign-on save sends only the providers the
@@ -2980,7 +2995,10 @@ Repairs:
   gateway, or ask the provider to re-save the plugin.
 - **`api.publish_rollback`, `withdrawn: false`:** check `GET /proxies/{id}`. If
   it exists, nothing in the portal owns it; delete it. Nexus never reuses a
-  stranded id, so this cannot affect the provider's retry.
+  stranded id, but the stranded proxy keeps the name `nexus-<slug>`, and Edge
+  refuses a second proxy of the same name: until you delete it, the provider's
+  retry of the same slug fails with `502 EDGE_ERROR` ("Proxy name … already
+  exists"). Delete it before the provider retries.
 - **`api.gateway_repair_required`, `phase: "conversion"` or `"rollback"`:** restore
   the API through `POST /api/apis/:id/restore-gateway` after fresh policy permits.
   Keep its encrypted recovery setting and original proxy reference until completion.
@@ -3926,7 +3944,8 @@ credentials (the ACL group derives from the API id). Audit rows:
 `api.gateway_restore_start` before the first gateway call, `api.gateway_restore`
 on success, and `api.gateway_restore_failed` on failure, in which case what was
 built is withdrawn and the API stays flagged for a retry. An unreachable gateway
-answers `502 EDGE_ERROR` and changes nothing.
+answers `502 EDGE_UNAVAILABLE` and changes nothing; a gateway that refuses a
+write answers `502 EDGE_ERROR`.
 
 The repair response lists every target with a per-target `error`:
 
@@ -4234,6 +4253,12 @@ environment provider's links are kept.
 | `default_role`                      | `client`                       | Role when no mapping matches; `null` refuses the sign-in instead.                                                                                                                        |
 | `role_mappings`                     | `[]`                           | `{ claim, value, role }`, `role` one of `client`, `provider`, `admin`. The highest matching role wins.                                                                                   |
 | `org_mappings`                      | `[]`                           | `{ claim, value, org_id }`; the first match wins, no match means no organization. Empty: organizations are not managed from claims.                                                      |
+
+The **Default** column applies to `NEXUS_OIDC_PROVIDERS` only: it fills the
+fields an environment entry omits. A provider saved in **Admin → Settings →
+Single sign-on** or with `PUT /api/admin/sso` carries every field except
+`client_secret` (see [api.md](api.md)); a body that omits one is refused with
+`400 VALIDATION_FAILED` naming it.
 
 A `claim` is a claim name (`groups`, or a namespaced `https://example.com/groups`)
 or a dot path into the ID token (`realm_access.roles`). It matches when the

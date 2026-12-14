@@ -1519,7 +1519,11 @@ Each rule below is a `400 VALIDATION_FAILED` and nothing is saved:
 
 A policy error's `details` carries `field`, `construct` and `setting`, never URL
 paths, query strings or tokens. Stored templates are revalidated before each
-send; a refused one logs a warning and queues nothing. See the
+send: one the link policy refuses is not used. The server logs `Stored email
+template refused by the link policy; sending the built-in template` at warn
+level and sends the built-in template instead, so verification and reset mail
+keep flowing. A rendered message that breaks the policy is logged and not
+queued. See the
 [template authoring rules](guides/admin-guide.md#placeholders).
 
 ### `DELETE /api/admin/email-templates/:key`
@@ -2749,13 +2753,14 @@ settings, owned plugins, associations, route matchers and specification ownershi
 match. Recovery checks a rebuilt staging deployment before moving it onto the public path. Mere
 existence, or an incomplete original-id staging proxy, never counts as restored.
 
-| Status           | Meaning                                                                                                                                                                                        |
-| ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `200`            | rebuilt — or the stored proxy was live after all and the flag was simply cleared (`rebuilt: false` in the audit row)                                                                           |
-| `403 FORBIDDEN`  | not the owner or an admin                                                                                                                                                                      |
-| `404 NOT_FOUND`  | no such API                                                                                                                                                                                    |
-| `409 CONFLICT`   | a live proxy already exists; no stored spec revision; another restore is in flight; or the API's settings or current spec changed during the build (retry). Also `409 EDGE_NAMESPACE_UNSERVED` |
-| `502 EDGE_ERROR` | the gateway refused or was unreachable. An unreachable gateway is never read as a deleted proxy; the row is unchanged                                                                          |
+| Status                 | Meaning                                                                                                                                                                                        |
+| ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `200`                  | rebuilt — or the stored proxy was live after all and the flag was simply cleared (`rebuilt: false` in the audit row)                                                                           |
+| `403 FORBIDDEN`        | not the owner or an admin                                                                                                                                                                      |
+| `404 NOT_FOUND`        | no such API                                                                                                                                                                                    |
+| `409 CONFLICT`         | a live proxy already exists; no stored spec revision; another restore is in flight; or the API's settings or current spec changed during the build (retry). Also `409 EDGE_NAMESPACE_UNSERVED` |
+| `502 EDGE_ERROR`       | the gateway refused                                                                                                                                                                            |
+| `502 EDGE_UNAVAILABLE` | the gateway was unreachable. An unreachable gateway is never read as a deleted proxy; the row is unchanged                                                                                     |
 
 Audit rows: `api.gateway_restore_start` (before the first gateway call; if it
 fails, nothing is built), `api.gateway_restore` with the new proxy id, and on

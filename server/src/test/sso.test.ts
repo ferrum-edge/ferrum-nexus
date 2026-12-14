@@ -1247,6 +1247,26 @@ describe('single sign-on', () => {
     assert.equal(response.body.includes(CORP_SECRET), false);
   });
 
+  it('takes every provider field from the settings API, with no defaults (#817)', async () => {
+    // docs/operations.md: the Default column fills NEXUS_OIDC_PROVIDERS only.
+    const response = await h.authed(founder, {
+      method: 'PUT',
+      url: '/api/admin/sso',
+      payload: {
+        providers: [
+          { id: 'minimal', issuer: 'https://minimal.example.com', client_id: 'nexus-minimal' },
+        ],
+      },
+    });
+    assert.equal(response.statusCode, 400, response.body);
+    const error = response.json<{ error: { code: string; details: { path: string }[] } }>().error;
+    assert.equal(error.code, 'VALIDATION_FAILED');
+    const missing = error.details.map((detail) => detail.path);
+    for (const field of ['display_name', 'scopes', 'enabled', 'default_role']) {
+      assert.ok(missing.includes(`providers.0.${field}`), `${field}: ${missing.join(', ')}`);
+    }
+  });
+
   it('lets only a super admin change the settings, and stores secrets encrypted', async () => {
     const admin = await h.registerUser({ email: 'sso-admin@corp.example.test' });
     await h.store.users.update(admin.user.id, { role: 'admin' });

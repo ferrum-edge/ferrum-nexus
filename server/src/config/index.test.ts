@@ -644,6 +644,17 @@ describe('loadConfig', () => {
     );
   });
 
+  it('checks FERRUM_RATE_LIMIT_REDIS_URL whenever it is set, in local mode too (#821)', () => {
+    // docs/operations.md: unused in `local` mode, but still validated.
+    expectConfigError(
+      baseEnv({
+        FERRUM_RATE_LIMIT_SYNC_MODE: 'local',
+        FERRUM_RATE_LIMIT_REDIS_URL: 'http://redis.example:6379',
+      }),
+      'FERRUM_RATE_LIMIT_REDIS_URL must be a redis:// or rediss:// URL',
+    );
+  });
+
   describe('NEXUS_CAPTCHA_ENFORCEMENT', () => {
     it('is enforced unless the operator spells out the break-glass value', () => {
       for (const value of [undefined, '', '  ', 'enforced', 'ENFORCED']) {
