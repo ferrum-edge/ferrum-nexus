@@ -104,6 +104,8 @@ export function runNulCharacterContract(
         },
         { method: 'GET', url: '/api/catalog?q=a%00b', field: 'q' },
         { method: 'GET', url: '/api/applications?q=%00', field: 'q' },
+        // A query key the schema would strip, parsed by Fastify's query parser.
+        { method: 'GET', url: '/api/applications?q%00=x', field: 'q\\u0000' },
         { method: 'GET', url: '/api/threads?q=%00', field: 'q' },
         { method: 'GET', url: '/api/catalog/a%00b', field: 'slug' },
         {

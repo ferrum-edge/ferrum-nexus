@@ -22,6 +22,18 @@ describe('the NUL character at the request boundary', () => {
     // A key is named with the character written out, so the path stores anywhere.
     assert.equal(findNulPath({ outer: { [`k${NUL}`]: 1 } }), 'outer.k\\u0000');
     assert.equal(findNulPath({ secret: NUL, ok: 'x' }, new Set(['secret'])), null);
+    // An exempt key holding anything but a string is walked like any other.
+    assert.equal(
+      findNulPath({ secret: { [`org_id${NUL}`]: '1' } }, new Set(['secret'])),
+      'secret.org_id\\u0000',
+    );
+    // Objects of another prototype (Fastify's parsed query string) are walked.
+    class Query {
+      [key: string]: unknown;
+    }
+    const query = Object.assign(new Query(), { [`org_id${NUL}`]: '123' });
+    assert.equal(findNulPath(query), 'org_id\\u0000');
+    assert.equal(findNulPath({ raw: Buffer.from([0, 1]) }), null);
     assert.equal(findNulPath({ when: new Date(0), count: 3, flag: true, none: null }), null);
   });
 
@@ -69,6 +81,14 @@ describe('the NUL character at the request boundary', () => {
     const change = z.object({ current_password: z.string(), new_password: z.string() });
     const passwords = { current_password: `a${NUL}`, new_password: `b${NUL}` };
     assert.deepEqual(parseOrThrow(change, passwords), passwords);
+    // Not a subtree hidden under a password-named key.
+    const audience = z.object({ scope: z.string(), org_id: z.string().optional() });
+    assert.throws(
+      () => parseOrThrow(audience, { scope: 'filtered', password: { [`org_id${NUL}`]: '1' } }),
+      (error: unknown) =>
+        isNexusError(error) &&
+        (error.details as { path: string }[])[0]?.path === 'password.org_id\\u0000',
+    );
     // Any other field next to them is still checked.
     assert.throws(() => parseOrThrow(login, { ...credentials, email: `a${NUL}@example.test` }));
   });
