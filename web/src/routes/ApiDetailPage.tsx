@@ -112,17 +112,20 @@ function windowLabel(seconds: number): string {
 }
 
 /**
- * The window choices: the presets, and the API's own window when it is not
- * one of them (an API may set any 1 to 86,400 seconds), so the select shows
- * the window in force and an unrelated save keeps it.
+ * The window choices: the presets, plus each of `windows` that is not one of
+ * them (an API may set any 1 to 86,400 seconds). Given both the saved window
+ * and the one selected, the select always shows the window in force or
+ * chosen, also after rate limiting was turned off, saved and turned on again,
+ * and an unrelated save keeps it.
  */
-function windowOptions(saved: number | undefined): { value: string; label: string }[] {
-  if (saved === undefined || WINDOW_OPTIONS.some((option) => option.value === String(saved))) {
-    return WINDOW_OPTIONS;
+function windowOptions(windows: readonly number[]): { value: string; label: string }[] {
+  const options = [...WINDOW_OPTIONS];
+  for (const seconds of windows) {
+    if (!Number.isInteger(seconds) || seconds < 1) continue;
+    if (options.some((option) => option.value === String(seconds))) continue;
+    options.push({ value: String(seconds), label: windowLabel(seconds) });
   }
-  return [...WINDOW_OPTIONS, { value: String(saved), label: windowLabel(saved) }].sort(
-    (a, b) => Number(a.value) - Number(b.value),
-  );
+  return options.sort((a, b) => Number(a.value) - Number(b.value));
 }
 
 /**
@@ -626,7 +629,10 @@ function SettingsTab({ api }: { api: Api }): ReactElement {
                       label="Window"
                       value={rateLimitWindow}
                       onValueChange={setRateLimitWindow}
-                      options={windowOptions(api.rate_limit?.window_seconds)}
+                      options={windowOptions([
+                        api.rate_limit?.window_seconds ?? 0,
+                        Number.parseInt(rateLimitWindow, 10),
+                      ])}
                     />
                   </>
                 ) : null}

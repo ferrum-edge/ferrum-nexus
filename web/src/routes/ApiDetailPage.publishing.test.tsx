@@ -241,6 +241,25 @@ describe('provider API workspace', () => {
     expect(body.rate_limit).toEqual({ limit: 7, window_seconds: seconds });
   });
 
+  it('keeps a custom window shown when rate limiting is turned off, saved and on again (#855)', async () => {
+    api = { ...API, rate_limit: { limit: 7, window_seconds: 90 } };
+    await openTab('Settings');
+    expect(await screen.findByLabelText('Window')).toHaveDisplayValue('per 90 seconds');
+    fireEvent.click(screen.getByLabelText('Enforce a rate limit'));
+    save();
+    await screen.findByText('API settings saved');
+    expect(vi.mocked(apisApi.update).mock.calls.at(-1)![1].rate_limit).toBeNull();
+    fireEvent.click(screen.getByLabelText('Enforce a rate limit'));
+    // What a save now sends is what the select shows.
+    expect(screen.getByLabelText('Window')).toHaveDisplayValue('per 90 seconds');
+    save();
+    await waitFor(() => expect(apisApi.update).toHaveBeenCalledTimes(2));
+    expect(vi.mocked(apisApi.update).mock.calls.at(-1)![1].rate_limit).toEqual({
+      limit: 7,
+      window_seconds: 90,
+    });
+  });
+
   it('saves changed controls and omits them from subsequent unrelated saves', async () => {
     await openTab('Settings');
     await screen.findByRole('button', { name: 'Use the methods declared in the spec' });
