@@ -9,6 +9,9 @@ notes remain at their respective git tags.
 
 ### Fixed
 
+- The registration form's **Account type** hint now says administrator roles are granted by a
+  super admin. It said "an existing admin", but only a super admin can grant or remove `admin`
+  ([#844](https://github.com/ferrum-edge/ferrum-nexus/issues/844)).
 - **An OpenAPI document over 2 MiB is refused with `SPEC_INVALID`, as documented.**
   The request schema also capped the document at 2,097,152 _characters_, so an
   ordinary ASCII document one byte over the limit got `400 VALIDATION_FAILED`
