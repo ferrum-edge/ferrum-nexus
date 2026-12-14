@@ -4339,9 +4339,13 @@ Also in **Admin → Settings → Single sign-on** (`PUT /api/admin/sso`):
   from the provider.
 
 Every save takes the deployment-wide SSO settings lock as well as locks for
-the affected providers. Two saves at the same moment do not overwrite each
-other: a save whose settings another save changed after it read them is refused
-with `409 CONFLICT`. Reload the page and save again. When disabling `sync_roles`
+the affected providers. A save does not overwrite another administrator's: the
+**Sign-in policy** and **Identity providers** cards each send the revision they
+were loaded from, and a save made after another save changed that card's
+settings (in another tab or by a colleague) is refused with `409 CONFLICT`, as
+is one that overlaps another save in progress. Reload the page and save again.
+An API client gets the same protection by sending `expected_revision` (see
+[api.md](api.md)); without it a save is unconditional. When disabling `sync_roles`
 on a provider trusted to grant `admin`, its linked identities keep opening any
 existing admin accounts with their current role. The save records the provider
 id in `providers_trust_lowered`. To find affected accounts, inspect each admin's

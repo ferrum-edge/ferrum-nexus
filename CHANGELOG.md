@@ -47,6 +47,15 @@ notes remain at their respective git tags.
   guide explain how to confirm on every data plane that a retry is replayed
   before clients rely on it (#807).
 
+- **A stale single sign-on page no longer undoes another save.**
+  `PUT /api/admin/sso` replaces the whole provider list, and the only conflict
+  check caught two saves overlapping inside the server, so a page loaded before
+  a colleague (or another tab) added a provider removed it on save, with its
+  links. `GET /api/admin/sso` now returns a `revision` per part (`policy`,
+  `providers`); the web console sends the part each card edits back as
+  `expected_revision`, and a part another save changed since is refused with
+  `409 CONFLICT`. API clients that omit it keep today's unconditional save
+  ([#818](https://github.com/ferrum-edge/ferrum-nexus/issues/818)).
 - **`/api/health` answers `503` while the database hangs.** A database that
   stopped answering without closing its connections (a hung or paused server,
   a network partition that drops packets) held every `/api/health` request

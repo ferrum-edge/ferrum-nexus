@@ -31,7 +31,12 @@ import { REGISTRATION_SETTINGS_KEY } from '../auth/service.js';
 import type { LeaseRepo, NexusStore, UserRecord } from '../db/store.js';
 import { isoInSeconds } from '../lib/ids.js';
 import { ssoProviderLockKey, userLifecycleLockKey } from '../lib/keyed-serializer.js';
-import { readStoredSsoSettings, SSO_SETTINGS_KEY, ssoClientSecretKey } from '../sso/settings.js';
+import {
+  readSsoSettingsRevision,
+  readStoredSsoSettings,
+  SSO_SETTINGS_KEY,
+  ssoClientSecretKey,
+} from '../sso/settings.js';
 import {
   buildTestApp,
   cookieValue,
@@ -1341,6 +1346,122 @@ describe('single sign-on', () => {
     });
     assert.equal(removed.statusCode, 200, removed.body);
     assert.equal(await h.store.settings.get(ssoClientSecretKey('extra')), null);
+  });
+
+  it('refuses a save made from a page loaded before another save (#818)', async () => {
+    const provider = (id: string) => ({
+      id,
+      display_name: id,
+      issuer: `https://${id}.example.com`,
+      client_id: `nexus-${id}`,
+      scopes: ['openid', 'email'],
+      enabled: false,
+      jit_provisioning: true,
+      link_existing_accounts: false,
+      require_verified_email: true,
+      allowed_email_domains: [],
+      disable_local_password_for_linked: false,
+      sync_roles: false,
+      default_role: 'client',
+      role_mappings: [],
+      org_mappings: [],
+    });
+    const put = (payload: Record<string, unknown>) =>
+      h.authed(founder, { method: 'PUT', url: '/api/admin/sso', payload });
+    const stored = async (): Promise<string[]> =>
+      (await readStoredSsoSettings(h.store)).providers.map((entry) => entry.id);
+    const base = await put({ providers: [provider('first')] });
+    assert.equal(base.statusCode, 200, base.body);
+
+    // Two pages load the same settings.
+    const page = base.json<SsoAdminSettingsResponse>().revision;
+    const other = await put({
+      providers: [provider('first'), provider('second')],
+      expected_revision: { providers: page.providers },
+    });
+    assert.equal(other.statusCode, 200, other.body);
+    const after = other.json<SsoAdminSettingsResponse>().revision;
+    assert.notEqual(after.providers, page.providers);
+    assert.equal(after.policy, page.policy, 'the policy part did not change');
+
+    // The first page, unaware of `second`, saves its list: refused, and
+    // `second` survives.
+    const stale = await put({
+      providers: [provider('first'), provider('third')],
+      expected_revision: { providers: page.providers },
+    });
+    assert.equal(stale.statusCode, 409, stale.body);
+    assert.equal(stale.json<{ error: { code: string } }>().error.code, 'CONFLICT');
+    assert.deepEqual(await stored(), ['first', 'second']);
+
+    // A client-secret change alone moves the providers revision too, so a page
+    // loaded before it cannot overwrite (or clear) the new secret.
+    const rotated = await put({
+      providers: [provider('first'), { ...provider('second'), client_secret: 'rotated-secret-1' }],
+      expected_revision: { providers: after.providers },
+    });
+    assert.equal(rotated.statusCode, 200, rotated.body);
+    assert.notEqual(rotated.json<SsoAdminSettingsResponse>().revision.providers, after.providers);
+    const staleSecret = await put({
+      providers: [provider('first'), { ...provider('second'), client_secret: null }],
+      expected_revision: { providers: after.providers },
+    });
+    assert.equal(staleSecret.statusCode, 409, staleSecret.body);
+    assert.notEqual(await h.store.settings.get(ssoClientSecretKey('second')), null);
+
+    // The same when the other secret save lands while this save is in progress,
+    // after its first check: the check is repeated in its transaction.
+    const current = rotated.json<SsoAdminSettingsResponse>().revision;
+    const transaction = h.store.transaction.bind(h.store);
+    const racedSecret = h.app.nexus.crypto.encryptJson(ssoClientSecretKey('first'), 'raced-1');
+    h.store.transaction = (async (...args: Parameters<NexusStore['transaction']>) => {
+      h.store.transaction = transaction;
+      await h.store.settings.set(ssoClientSecretKey('first'), racedSecret, true);
+      return transaction(...args);
+    }) as NexusStore['transaction'];
+    try {
+      const raced = await put({
+        providers: [{ ...provider('first'), client_secret: null }, provider('second')],
+        expected_revision: { providers: current.providers },
+      });
+      assert.equal(raced.statusCode, 409, raced.body);
+    } finally {
+      h.store.transaction = transaction;
+    }
+    assert.equal((await h.store.settings.get(ssoClientSecretKey('first')))?.value, racedSecret);
+
+    // A policy save from the same page checks only the policy part, which no
+    // one changed.
+    const policy = await put({
+      deprovision_on_access_loss: true,
+      expected_revision: { policy: page.policy },
+    });
+    assert.equal(policy.statusCode, 200, policy.body);
+    const stalePolicy = await put({
+      deprovision_on_access_loss: false,
+      expected_revision: { policy: page.policy },
+    });
+    assert.equal(stalePolicy.statusCode, 409, stalePolicy.body);
+    assert.equal((await readStoredSsoSettings(h.store)).deprovision_on_access_loss, true);
+
+    // The environment provider ids are part of the providers revision: an
+    // override that disappears (a restart with other NEXUS_OIDC_PROVIDERS)
+    // exposes a stored provider the page never showed.
+    const settingsNow = await readStoredSsoSettings(h.store);
+    const withEnvironment = await readSsoSettingsRevision(h.config, h.store, settingsNow);
+    const withoutEnvironment = await readSsoSettingsRevision(
+      { ...h.config, sso: { ...h.config.sso, providers: [] } },
+      h.store,
+      settingsNow,
+    );
+    assert.ok(h.config.sso.providers.length > 0);
+    assert.notEqual(withoutEnvironment.providers, withEnvironment.providers);
+    assert.equal(withoutEnvironment.policy, withEnvironment.policy);
+
+    // Without a revision a save is unconditional, as before.
+    const reset = await put({ providers: [], deprovision_on_access_loss: false });
+    assert.equal(reset.statusCode, 200, reset.body);
+    assert.deepEqual(await stored(), []);
   });
 
   it('restricts sign-in to the allowed email domains', async () => {

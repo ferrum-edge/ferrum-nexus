@@ -356,6 +356,13 @@ const updateSsoBody: z.ZodType<UpdateSsoSettingsRequest> = z
       )
       .max(MAX_SSO_PROVIDERS)
       .optional(),
+    expected_revision: z
+      .object({
+        policy: z.string().min(1).max(64).optional(),
+        providers: z.string().min(1).max(64).optional(),
+      })
+      .strict()
+      .optional(),
   })
   .strict();
 
