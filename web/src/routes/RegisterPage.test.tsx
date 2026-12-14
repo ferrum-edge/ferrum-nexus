@@ -23,6 +23,8 @@ const DISPLAY_NAME = /^Display name/;
 const EMAIL = /^Email/;
 const PASSWORD = /^Password/;
 const CREATED = /created as/;
+// Only a super admin may grant or remove `admin`/`super_admin` (#844).
+const ADMIN_ROLES_HINT = /^Administrator roles are granted by a super admin\.$/;
 const NOT_ACCEPTING_SELF_SERVICE = /not accepting self-service accounts/;
 const REGISTRATION_CLOSED = /not accepting self-service accounts\. If it offers single sign-on/;
 
@@ -196,6 +198,7 @@ describe('RegisterPage registration policy', () => {
   it('keeps the choice while the policy allows both roles', async () => {
     await renderRegisterPage(false);
     expect(await screen.findByLabelText('Account type')).toBeInTheDocument();
+    expect(screen.getByText(ADMIN_ROLES_HINT)).toBeInTheDocument();
   });
 
   it('refuses to submit when the policy allows no self-service role', async () => {

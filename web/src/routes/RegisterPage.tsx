@@ -230,10 +230,7 @@ export function RegisterPage(): ReactElement {
             {ROLE_DESCRIPTIONS[soleRole]}
           </p>
         ) : (
-          <FieldGroup
-            label="Account type"
-            hint="Administrator roles are granted by an existing admin."
-          >
+          <FieldGroup label="Account type" hint="Administrator roles are granted by a super admin.">
             <div
               role="radiogroup"
               aria-label="Account type"
