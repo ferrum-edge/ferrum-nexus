@@ -1235,6 +1235,52 @@ describe('consumer-facing revision comparison: keywords one revision omits', () 
     ]);
   });
 
+  it('follows a media type that is a reference', () => {
+    const at = 'POST /orders | parameter | query filter application/json';
+    const filtered = (media: unknown, type: string): Document =>
+      document(
+        {
+          '/orders': {
+            post: {
+              parameters: [{ in: 'query', name: 'filter', content: { 'application/json': media } }],
+              responses: { '200': {} },
+            },
+          },
+        },
+        { mediaTypes: { Filter: { schema: { type } } } },
+      );
+    const referenced = { $ref: '#/components/mediaTypes/Filter' };
+    assert.deepEqual(
+      lines(compareSpecRevisions(filtered(referenced, 'string'), filtered(referenced, 'integer'))),
+      [`breaking | schema_type_changed | ${at} | `],
+    );
+    assert.deepEqual(
+      lines(
+        compareSpecRevisions(
+          filtered({ schema: text }, 'integer'),
+          filtered(referenced, 'integer'),
+        ),
+      ),
+      [`breaking | schema_type_changed | ${at} | `],
+    );
+    // And when a parameter switches from `schema` to a referenced media type.
+    const direct = document(
+      {
+        '/orders': {
+          post: {
+            parameters: [{ in: 'query', name: 'filter', schema: text }],
+            responses: { '200': {} },
+          },
+        },
+      },
+      { mediaTypes: { Filter: { schema: { type: 'integer' } } } },
+    );
+    assert.deepEqual(lines(compareSpecRevisions(direct, filtered(referenced, 'integer'))), [
+      `breaking | media_type_added | ${at} | -`,
+      'breaking | schema_type_changed | POST /orders | parameter | query filter | ',
+    ]);
+  });
+
   it('pays for shared `content` parameters once, as for shared `schema` ones', () => {
     const paths = 1_000;
     const shared = 25;

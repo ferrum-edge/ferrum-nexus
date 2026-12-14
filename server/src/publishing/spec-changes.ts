@@ -1031,9 +1031,11 @@ export function compareSpecRevisions(
         record(mediaPlace, 'media_type_added', 'non_breaking');
         continue;
       }
-      const previous = from.get(media);
-      if (isRecord(previous) && isRecord(value)) {
-        const [fromSchema, toSchema] = withOmitted(own(previous, 'schema'), own(value, 'schema'));
+      // A Media Type Object may itself be a reference (OpenAPI 3.2).
+      const previous = resolveSchema(beforeRefs, from.get(media));
+      const current = resolveSchema(afterRefs, value);
+      if (previous !== null && current !== null) {
+        const [fromSchema, toSchema] = withOmitted(own(previous, 'schema'), own(current, 'schema'));
         compareSchema(fromSchema, toSchema, mediaPlace, '', direction);
       }
     }
@@ -1083,16 +1085,18 @@ export function compareSpecRevisions(
     spend(content.size);
     for (const [media, value] of content) {
       const mediaPlace: Place = { ...place, location: `${place.location} ${media}` };
-      const mediaSchema = isRecord(value) ? own(value, 'schema') : undefined;
-      const [fromSchema, toSchema] =
-        fromContent !== null
-          ? withOmitted(mediaSchema, own(parameter, 'schema'))
-          : withOmitted(own(previous, 'schema'), mediaSchema);
       record(
         mediaPlace,
         fromContent !== null ? 'media_type_removed' : 'media_type_added',
         'breaking',
       );
+      const resolved = resolveSchema(fromContent !== null ? beforeRefs : afterRefs, value);
+      if (resolved === null) continue;
+      const mediaSchema = own(resolved, 'schema');
+      const [fromSchema, toSchema] =
+        fromContent !== null
+          ? withOmitted(mediaSchema, own(parameter, 'schema'))
+          : withOmitted(own(previous, 'schema'), mediaSchema);
       compareSchema(fromSchema, toSchema, place, '', 'parameter');
     }
   };
