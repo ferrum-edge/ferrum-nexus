@@ -1411,6 +1411,86 @@ describe('consumer-facing revision comparison: keywords one revision omits', () 
     );
   });
 
+  it('tells unreadable media types apart by their whole reference, and reads a chain once', () => {
+    const body = (media: unknown, mediaTypes: Document = {}): Document =>
+      document(
+        {
+          '/orders': {
+            post: {
+              requestBody: { content: { 'application/json': media } },
+              responses: { '200': {} },
+            },
+          },
+        },
+        { mediaTypes },
+        { openapi: '3.2.0' },
+      );
+    // Two dangling references whose descriptions are cut to the same text.
+    const prefix = `#/components/mediaTypes/${'x'.repeat(300)}`;
+    const report = compareSpecRevisions(body({ $ref: `${prefix}A` }), body({ $ref: `${prefix}B` }));
+    assert.deepEqual(lines(report), [`breaking | schema_type_changed | ${SENT} | `]);
+    // Thousands of references into one 32-hop chain read it once per side.
+    const mediaTypes: Document = {};
+    for (let index = 0; index < 31; index += 1) {
+      mediaTypes[`M${index}`] = { $ref: `#/components/mediaTypes/M${index + 1}` };
+    }
+    mediaTypes.M31 = { schema: text };
+    const operations = 2_000;
+    const build = (lastType: string): Document => {
+      const paths: Document = {};
+      for (let index = 0; index < operations; index += 1) {
+        const request =
+          index === operations - 1
+            ? { schema: { type: lastType } }
+            : { $ref: '#/components/mediaTypes/M0' };
+        paths[`/o${index}`] = {
+          post: {
+            requestBody: { content: { 'application/json': request } },
+            responses: {
+              '200': {
+                description: 'OK',
+                content: { 'application/json': { $ref: '#/components/mediaTypes/M0' } },
+              },
+            },
+          },
+        };
+      }
+      return document(paths, { mediaTypes }, { openapi: '3.2.0' });
+    };
+    const chained = compareSpecRevisions(build('string'), build('integer'));
+    assert.equal(chained.complete, true);
+    assert.deepEqual(lines(chained), [
+      `breaking | schema_type_changed | POST /o${operations - 1} | request | application/json | `,
+    ]);
+  });
+
+  it('does not report a parameter switch between two unreadable values written alike', () => {
+    const at = 'POST /orders | parameter | query filter';
+    const filtered = (parameter: Document): Document =>
+      document(
+        {
+          '/orders': {
+            post: {
+              parameters: [{ in: 'query', name: 'filter', ...parameter }],
+              responses: { '200': {} },
+            },
+          },
+        },
+        {},
+        { openapi: '3.2.0' },
+      );
+    const missing = { $ref: '#/components/schemas/Missing' };
+    assert.deepEqual(
+      lines(
+        compareSpecRevisions(
+          filtered({ schema: missing }),
+          filtered({ content: { 'application/json': missing } }),
+        ),
+      ),
+      [`breaking | media_type_added | ${at} application/json | -`],
+    );
+  });
+
   it('reports a parameter that switches to a `content` it cannot read', () => {
     const at = 'POST /orders | parameter | query filter';
     const filtered = (parameter: Document): Document =>

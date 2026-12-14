@@ -1015,10 +1015,14 @@ export function compareSpecRevisions(
 
   /* ── Operations ────────────────────────────────────────────────────── */
 
-  // What each side's Media Type Objects carry, read once per object.
-  const mediaReads = {
-    before: new WeakMap<object, { schema: unknown } | null>(),
-    after: new WeakMap<object, { schema: unknown } | null>(),
+  // What each Media Type Object along a side's reference chains carries:
+  // the schema read and the lookups taken to reach it, or `null` for a chain
+  // that breaks or loops. Each object is read once, however many references
+  // reach it.
+  type MediaChain = { read: { schema: unknown }; hops: number } | null;
+  const mediaChains = {
+    before: new WeakMap<object, MediaChain>(),
+    after: new WeakMap<object, MediaChain>(),
   };
 
   /**
@@ -1028,48 +1032,77 @@ export function compareSpecRevisions(
    * the first object along its `$ref` chain that has one. `{ schema:
    * undefined }` when the schema is omitted; `null` when the media type is not
    * an object or its chain cannot be followed (dangling, a loop, or longer
-   * than {@link MAX_OPENAPI_REF_HOPS} hops).
+   * than {@link MAX_OPENAPI_REF_HOPS} lookups from it).
    */
   const mediaSchemaOf = (side: 'before' | 'after', media: unknown): { schema: unknown } | null => {
     if (!isRecord(media)) return null;
-    const reads = mediaReads[side];
-    const known = reads.get(media);
-    if (known !== undefined) return known;
+    const chains = mediaChains[side];
     const document = side === 'before' ? before : after;
-    let read: { schema: unknown } | null = null;
-    const seen = new Set<object>();
+    const path: Record<string, unknown>[] = [];
+    const onPath = new Set<object>();
     let node: unknown = media;
-    for (let hop = 0; hop <= MAX_OPENAPI_REF_HOPS; hop += 1) {
-      if (!isRecord(node) || seen.has(node)) break;
-      seen.add(node);
+    let tail: MediaChain;
+    for (;;) {
+      if (!isRecord(node) || onPath.has(node)) {
+        tail = null;
+        break;
+      }
+      const known = chains.get(node);
+      if (known !== undefined) {
+        tail = known;
+        break;
+      }
       const schema = own(node, 'schema');
       const ref = refOf(node);
       if (schema !== undefined || ref === null) {
-        read = { schema };
+        tail = { read: { schema }, hops: 0 };
+        chains.set(node, tail);
         break;
       }
+      onPath.add(node);
+      path.push(node);
       // Only a reference followed costs more than the media type already did.
       spend(1);
       node = resolveOpenApiPointer(document, ref);
     }
-    reads.set(media, read);
-    return read;
+    for (let index = path.length - 1; index >= 0; index -= 1) {
+      tail = tail === null ? null : { read: tail.read, hops: tail.hops + 1 };
+      chains.set(path[index]!, tail);
+    }
+    const chain = chains.get(media) ?? null;
+    return chain !== null && chain.hops <= MAX_OPENAPI_REF_HOPS ? chain.read : null;
   };
+
+  /**
+   * Whether two values that cannot be read are written the same: the same
+   * reference, compared whole (a description of it is cut), or the same
+   * description of what they are.
+   */
+  const sameUnreadable = (left: unknown, right: unknown): boolean => {
+    const leftRef = refOf(left);
+    const rightRef = refOf(right);
+    if (leftRef !== null || rightRef !== null) return leftRef === rightRef;
+    return describeValue(left) === describeValue(right);
+  };
+
+  /** Whether a parameter's own `schema` can be read. */
+  const schemaReadable = (refs: OpenApiRefResolver, schema: unknown): boolean =>
+    typeof schema === 'boolean' || (isRecord(schema) && resolveSchema(refs, schema) !== null);
 
   /**
    * Record a change where one side's schema cannot be read, or neither can:
    * `breaking`, with what each side is, as {@link compareSchema} reports a
    * reference it cannot follow. A readable side against an unreadable one is
    * always recorded, even when the two read alike; two unreadable ones only
-   * when they differ.
+   * when they are not written the same (`same`).
    */
   const recordUnreadable = (
     place: Place,
     fromText: string,
     toText: string,
-    oneSided: boolean,
+    same: boolean,
   ): void => {
-    if (!oneSided && fromText === toText) return;
+    if (same) return;
     record(place, 'schema_type_changed', 'breaking', {
       schemaPath: '',
       from: fromText,
@@ -1116,7 +1149,7 @@ export function compareSpecRevisions(
           mediaPlace,
           describeMedia(beforeRefs, earlier, previous),
           describeMedia(afterRefs, value, current),
-          (previous === null) !== (current === null),
+          previous === null && current === null && sameUnreadable(earlier, value),
         );
       }
     }
@@ -1165,14 +1198,21 @@ export function compareSpecRevisions(
     const content = entriesOf(fromContent ?? toContent);
     const removed = fromContent !== null;
     const written = removed ? own(parameter, 'schema') : own(previous, 'schema');
-    const schemaText = describeSchema(removed ? afterRefs : beforeRefs, written);
+    const writtenRefs = removed ? afterRefs : beforeRefs;
+    const schemaText = describeSchema(writtenRefs, written);
+    const writtenReadable = schemaReadable(writtenRefs, written);
     spend(content.size + 1);
     if (content.size === 0) {
       // `content` with no media type says nothing about the value: an invalid
       // document, reported as the schema it replaces or is replaced by.
       const contentText = describeValue(undefined);
       const [fromText, toText] = removed ? [contentText, schemaText] : [schemaText, contentText];
-      recordUnreadable(place, fromText, toText, written !== undefined);
+      recordUnreadable(
+        place,
+        fromText,
+        toText,
+        !writtenReadable && sameUnreadable(undefined, written),
+      );
       return;
     }
     for (const [media, value] of content) {
@@ -1182,7 +1222,12 @@ export function compareSpecRevisions(
       if (read === null) {
         const mediaText = describeValue(value);
         const [fromText, toText] = removed ? [mediaText, schemaText] : [schemaText, mediaText];
-        recordUnreadable(place, fromText, toText, true);
+        recordUnreadable(
+          place,
+          fromText,
+          toText,
+          !writtenReadable && sameUnreadable(value, written),
+        );
         continue;
       }
       const [fromSchema, toSchema] = removed
