@@ -77,6 +77,13 @@ notes remain at their respective git tags.
   Path Item with an equivalent reference is no longer listed as a removal. A
   path whose reference cannot be followed makes the comparison incomplete
   (#806).
+- **Provider guide corrections.** The Usage card's backend states now list all
+  five (Healthy and Unavailable were each missing from one place), and only a
+  target removed by health checking shows a start time
+  ([#813](https://github.com/ferrum-edge/ferrum-nexus/issues/813)). A renamed,
+  redefined or removed agent tool is pruned from every active grant's subset;
+  only an older request or a revoked grant still counts it as expired
+  ([#814](https://github.com/ferrum-edge/ferrum-nexus/issues/814)).
 - **An approval blocked by another instance's consumer lease fails after one
   wait and records nothing it did not write.** When another Nexus instance held
   the grantee's consumer lease, an approval (or a tool-subset approval) waited

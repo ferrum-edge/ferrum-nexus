@@ -227,7 +227,9 @@ cannot hash on its own (an external or unresolvable reference, or a very large d
 it is hashed with the whole document, so any change outside `info` rotates it. A bump of the document's `openapi` version rotates every
 tool. Grantees are told which tools changed, after a spec update or an edit in Settings,
 including the new name of a tool you renamed.
-Older requests and grants show tool IDs that no longer exist as expired.
+The same change removes the old IDs from every active grant's subset, so an active grant lists
+only tools that still exist (one left with none keeps its REST access). An older request, or a grant
+revoked before the change, still holds them; its tool summary counts them as expired exposures.
 
 APIs published before tool subsets must be republished once before accepting subsets.
 
@@ -573,7 +575,7 @@ caches it for 10.
 
 | Row               | What it is                                                              |
 | ----------------- | ----------------------------------------------------------------------- |
-| **Backend**       | Healthy, Failing, Recovering or Unknown, with the reason                |
+| **Backend**       | Healthy, Failing, Recovering, Unknown or Unavailable, with the reason   |
 | **Requests**      | Every call the gateway counted for this API                             |
 | **By status**     | The same total split into 2xx / 3xx / 4xx / 5xx                         |
 | **Turned away**   | `429` (rate limit), `401` (bad or missing credential), `403` (no grant) |
@@ -590,6 +592,9 @@ gateway.
 
 **Backend states:**
 
+- **Healthy**: the gateway's circuit breaker for the API is closed and no
+  health check has taken a target out of rotation; traffic is flowing to the
+  backend.
 - **Unknown**: there is nothing to report. Either the portal has no gateway
   proxy recorded for the API (for example after an administrator cleared a
   missing deployment's reference and the API awaits restoration), and the card
@@ -599,7 +604,8 @@ gateway.
   breaker once a request has reached it, which can be a while after you turn it
   on even if the API already had traffic. It never means the backend is down.
 - **Failing**: the circuit breaker has opened, or health checks removed a
-  target. The card says since when.
+  target. For a removed target the card also says since when; the gateway
+  reports no start time for an open breaker.
 - **Recovering**: the breaker is letting probe requests through.
 - **Unavailable**: the portal could not read the gateway's backend state at
   all. The card says why. It says nothing about your backend.
@@ -958,7 +964,8 @@ or their credential belongs to a different identity than the grant. Check
 most often after an authentication change.
 
 **"A client gets 502/503."** That is your backend. Check **Backend** on the
-Overview tab: **Failing** confirms it and says since when. **Unknown** does not
+Overview tab: **Failing** confirms it (and, for a target health checks removed,
+says since when). **Unknown** does not
 clear your backend; it means the gateway has no breaker or health-check state
 to report for the API right now, or that the portal has no gateway proxy
 recorded for the API to measure. Check the backend is healthy and reachable
