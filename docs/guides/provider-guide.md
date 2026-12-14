@@ -696,7 +696,8 @@ operations, changed operations, and changes to `info` or `servers`. Removed
 operations are the ones that break callers.
 
 Treat it as a prompt, not a verdict. It compares paths, methods and the shape of
-each operation, but does not read schemas or follow `$ref`s. A response that
+each operation, reading a path that is a Path Item `$ref` as the gateway does,
+but does not read schemas or follow other `$ref`s. A response that
 quietly drops a required field shows up at most as "changed", never as
 breaking.
 
