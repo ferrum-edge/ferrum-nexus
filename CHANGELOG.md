@@ -38,8 +38,8 @@ notes remain at their respective git tags.
   five (Healthy and Unavailable were each missing from one place), and only a
   target removed by health checking shows a start time
   ([#813](https://github.com/ferrum-edge/ferrum-nexus/issues/813)). A renamed,
-  redefined or removed agent tool is pruned from every grant's subset; only an
-  older request still shows its ID as expired
+  redefined or removed agent tool is pruned from every active grant's subset;
+  only an older request or a revoked grant still counts it as expired
   ([#814](https://github.com/ferrum-edge/ferrum-nexus/issues/814)).
 - **An approval blocked by another instance's consumer lease fails after one
   wait and records nothing it did not write.** When another Nexus instance held

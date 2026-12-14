@@ -227,9 +227,9 @@ cannot hash on its own (an external or unresolvable reference, or a very large d
 it is hashed with the whole document, so any change outside `info` rotates it. A bump of the document's `openapi` version rotates every
 tool. Grantees are told which tools changed, after a spec update or an edit in Settings,
 including the new name of a tool you renamed.
-The same change removes the old IDs from every grant's subset, so a grant lists only tools that
-still exist (a grant left with none keeps its REST access). An older request still shows them, marked
-expired.
+The same change removes the old IDs from every active grant's subset, so an active grant lists
+only tools that still exist (one left with none keeps its REST access). An older request, or a grant
+revoked before the change, still holds them; its tool summary counts them as expired exposures.
 
 APIs published before tool subsets must be republished once before accepting subsets.
 
@@ -964,7 +964,8 @@ or their credential belongs to a different identity than the grant. Check
 most often after an authentication change.
 
 **"A client gets 502/503."** That is your backend. Check **Backend** on the
-Overview tab: **Failing** confirms it and says since when. **Unknown** does not
+Overview tab: **Failing** confirms it (and, for a target health checks removed,
+says since when). **Unknown** does not
 clear your backend; it means the gateway has no breaker or health-check state
 to report for the API right now, or that the portal has no gateway proxy
 recorded for the API to measure. Check the backend is healthy and reachable
