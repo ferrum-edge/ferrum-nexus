@@ -67,7 +67,8 @@ export function SpecDiffView({ diff }: { diff: SpecDiff }): ReactElement {
   if (!diff.changed && !incomplete) {
     return (
       <p className="text-sm text-fg-muted">
-        This document declares the same paths, methods and operations as the current revision.
+        This document declares the same paths, methods and operations as the current revision. The
+        comparison does not read schemas, so a changed request or response shape is not shown here.
       </p>
     );
   }
@@ -82,8 +83,10 @@ export function SpecDiffView({ diff }: { diff: SpecDiff }): ReactElement {
           <div className="min-w-0">
             <p className="text-sm font-semibold text-fg">This comparison is incomplete</p>
             <p className="mt-1 text-sm leading-relaxed text-fg-muted">
-              The documents were too large to compare operation by operation, so changed operations
-              are not listed. Review the document itself before publishing.
+              The documents could not be compared operation by operation (they are too large, or a
+              path&rsquo;s Path Item reference could not be followed), so changed operations are not
+              listed, and operations under such a path are not listed as added or removed. Review
+              the document itself before publishing.
             </p>
           </div>
         </div>
@@ -151,9 +154,10 @@ export function SpecDiffView({ diff }: { diff: SpecDiff }): ReactElement {
       </Section>
 
       <p className="border-t border-border pt-3 text-xs leading-relaxed text-fg-muted">
-        This is a structural comparison of paths, methods and operation members. It does not read
-        schemas or resolve <code>$ref</code>s, so it cannot tell you a change is backward compatible
-        &mdash; an empty list above means this comparison found nothing, not that callers are safe.
+        This is a structural comparison of paths, methods and operation members. It follows Path
+        Item references but does not read schemas or resolve other <code>$ref</code>s, so it cannot
+        tell you a change is backward compatible &mdash; an empty list above means this comparison
+        found nothing, not that callers are safe.
       </p>
     </div>
   );
