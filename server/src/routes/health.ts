@@ -317,7 +317,9 @@ export const healthRoutes: FastifyPluginAsync<HealthRoutesOptions> = async (app,
   // cannot keep the portal `down` once the database answers on others.
   let inFlight: { check: Promise<StoreHealth>; since: number } | null = null;
   async function checkDatabaseWithin(deadlineMs: number): Promise<StoreHealth> {
-    const started = Date.now();
+    // A monotonic clock: a wall-clock step (an NTP correction) must neither
+    // extend nor cut short a deadline or the abandonment window.
+    const started = performance.now();
     if (inFlight === null || started - inFlight.since > ABANDON_UNANSWERED_MS) {
       const current = { check: store.healthCheck(), since: started };
       inFlight = current;
@@ -334,17 +336,17 @@ export const healthRoutes: FastifyPluginAsync<HealthRoutesOptions> = async (app,
     const { check, since } = inFlight;
     let timer: NodeJS.Timeout | undefined;
     const expired = new Promise<null>((resolve) => {
-      timer = setTimeout(() => resolve(null), Math.max(0, since + deadlineMs - Date.now()));
+      timer = setTimeout(() => resolve(null), Math.max(0, since + deadlineMs - performance.now()));
     });
     try {
       const result = await Promise.race([check, expired]);
-      if (result !== null && Date.now() - since <= deadlineMs) return result;
+      if (result !== null && performance.now() - since <= deadlineMs) return result;
     } finally {
       clearTimeout(timer);
     }
     return {
       ok: false,
-      latencyMs: Date.now() - since,
+      latencyMs: Math.round(performance.now() - since),
       error: `The database did not answer the health check within ${deadlineMs} ms`,
     };
   }

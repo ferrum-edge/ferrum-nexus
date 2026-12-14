@@ -155,8 +155,8 @@ describe('database probe deadline', () => {
 
           // A query unanswered for a minute is given up on: one connection that
           // stalled for good cannot pin the verdict at `down`.
-          const now = Date.now();
-          t.mock.method(Date, 'now', () => now + 61_000);
+          const now = performance.now();
+          t.mock.method(performance, 'now', () => now + 61_000);
           const later = await harness.app.inject({ method: 'GET', url: '/api/health' });
           assert.equal(later.statusCode, 503, later.body);
           assert.equal(calls, 2, 'a fresh query replaces the abandoned one');
@@ -173,6 +173,26 @@ describe('database probe deadline', () => {
       },
     );
   }
+
+  it('keeps the deadline when the wall clock steps back', { timeout: 10_000 }, async (t) => {
+    const harness = await buildTestApp({
+      env: { NEXUS_HEALTH_PROBE_TIMEOUT_MS: '200', NEXUS_HEALTH_CACHE_MS: '0' },
+    });
+    t.after(() => harness.close());
+    const original = harness.store.healthCheck.bind(harness.store);
+    t.after(() => {
+      harness.store.healthCheck = original;
+    });
+    harness.store.healthCheck = () => new Promise<never>(() => {});
+    assert.equal((await harness.app.inject({ method: 'GET', url: '/api/health' })).statusCode, 503);
+    // An NTP correction moves the wall clock 30 s back while the query hangs.
+    const now = Date.now();
+    t.mock.method(Date, 'now', () => now - 30_000);
+    const started = performance.now();
+    const response = await harness.app.inject({ method: 'GET', url: '/api/health' });
+    assert.equal(response.statusCode, 503, response.body);
+    assert.ok(performance.now() - started < 150, 'the overdue query is not given more time');
+  });
 
   it(
     'never reads a database slower than the deadline as healthy',
