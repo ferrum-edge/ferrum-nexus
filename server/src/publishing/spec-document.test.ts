@@ -1207,7 +1207,7 @@ describe('recursive schemas under routes enforcement (#856)', () => {
     );
   });
 
-  it('walks a paths entry named like an extension, as the gateway does, and keeps it', () => {
+  it('walks and stubs a paths entry named like an extension, as the gateway reads it', () => {
     const document = answering(
       { type: 'string' },
       {
@@ -1225,12 +1225,46 @@ describe('recursive schemas under routes enforcement (#856)', () => {
       note: 'kept',
     };
     assert.equal(hasOperationReferenceCycle(document), true);
-    // The skeleton keeps it as written: another path may `$ref` into it.
     const skeleton = routeSkeleton(document);
-    assert.equal(
-      (skeleton.paths as Record<string, unknown>)['x-hidden'],
-      (document.paths as Record<string, unknown>)['x-hidden'],
-    );
+    assert.deepEqual((skeleton.paths as Record<string, unknown>)['x-hidden'], {
+      get: STUB,
+      note: 'kept',
+    });
+    assert.equal(hasOperationReferenceCycle(skeleton), false);
+    // A path referencing an `x-` member whose schema loops within it: the
+    // skeleton stubs it, so the loop is gone.
+    const tree = '#/paths/x-tree/get/responses/200/content/application~1json/schema';
+    const within = {
+      openapi: '3.1.0',
+      paths: {
+        '/x': { $ref: '#/paths/x-tree' },
+        'x-tree': {
+          get: {
+            responses: {
+              '200': {
+                content: {
+                  'application/json': { schema: { items: { $ref: tree } } },
+                },
+              },
+            },
+          },
+        },
+      },
+    };
+    assert.equal(hasOperationReferenceCycle(within), true);
+    assert.equal(hasOperationReferenceCycle(routeSkeleton(within)), false);
+    // Something under `parameters` that is no parameter list may be what a
+    // path points into, so it stays.
+    const library = { get: { responses: { '200': { description: 'OK' } } } };
+    const nested = {
+      openapi: '3.1.0',
+      paths: {
+        '/copy': { $ref: '#/paths/x-library/parameters' },
+        'x-library': { parameters: library },
+      },
+    };
+    const reduced = routeSkeleton(nested).paths as Record<string, Record<string, unknown>>;
+    assert.equal(reduced['x-library']!.parameters, library);
   });
 
   it('keys parameters without copying a long name once per reference', (t) => {
@@ -1344,18 +1378,20 @@ describe('recursive schemas under routes enforcement (#856)', () => {
       hasOperationReferenceCycle({ ...answering({ ...tree, $id: 'https://example.org/t' }) }),
       true,
     );
-    const anchor = 'A'.repeat(5_000);
-    assert.equal(
-      hasOperationReferenceCycle(
-        answering(
-          { $ref: '#Node' },
-          {
-            schemas: { Node: { $anchor: anchor, items: { $ref: `#${anchor}` } } },
-          },
-        ),
-      ),
-      false,
-    );
+    const anchored = (anchor: string): Record<string, unknown> =>
+      answering(
+        { $ref: `#${anchor}` },
+        { schemas: { Node: { $anchor: anchor, items: { $ref: `#${anchor}` } } } },
+      );
+    assert.equal(hasOperationReferenceCycle(anchored('A'.repeat(4_000))), true);
+    assert.equal(hasOperationReferenceCycle(anchored('A'.repeat(5_000))), false);
+    const named = (name: string): Record<string, unknown> =>
+      answering(
+        { $ref: `#/components/schemas/${name}` },
+        { schemas: { [name]: { items: { $ref: `#/components/schemas/${name}` } } } },
+      );
+    assert.equal(hasOperationReferenceCycle(named('N'.repeat(4_000))), true);
+    assert.equal(hasOperationReferenceCycle(named('N'.repeat(5_000))), false);
   });
 
   it('reads a schema shared by a YAML alias against each base it sits under', () => {

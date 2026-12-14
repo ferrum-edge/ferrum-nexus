@@ -988,7 +988,8 @@ function findOperationReferenceCycle(
  * methods each path template has. Every operation becomes a stub with one
  * `default` response, keeping only its `callbacks` (stubbed the same way,
  * since a path may be a `$ref` to a callback's Path Item); Path Item
- * `parameters` go, and so does every `components` member but `pathItems` and
+ * parameter lists go (every `paths` entry, an `x-` one included, is read as a
+ * Path Item), and so does every `components` member but `pathItems` and
  * `callbacks` (stubbed). No schema is left for the gateway to expand, and
  * every Path Item a `$ref` may name is still there. The root keys and
  * everything else on a Path Item stay, so the same templates, methods and
@@ -1024,19 +1025,19 @@ export function routeSkeleton(document: Record<string, unknown>): Record<string,
   const stubItem = (item: unknown): unknown =>
     isRecord(item)
       ? Object.fromEntries(
+          // A parameter list goes; anything else under `parameters` is no
+          // parameter list (Edge refuses one beside an operation) and may be
+          // what another path's `$ref` points into, so it stays.
           Object.entries(item)
-            .filter(([key]) => key !== 'parameters')
+            .filter(([key, value]) => key !== 'parameters' || !Array.isArray(value))
             .map(([key, value]) => [
               key,
               operations.has(key) && isRecord(value) ? stubOperation(value) : value,
             ]),
         )
       : item;
-  // An `x-` member of the Paths Object is kept as written: another path may
-  // `$ref` into it, so nothing in it may be taken away. A webhook or a
-  // component may be named `x-anything` and is stubbed.
-  const stubPaths = (paths: unknown): unknown =>
-    mapValues(paths, (key, item) => (key.startsWith('x-') ? item : stubItem(item)));
+  // Edge's importer reads every `paths` entry as a Path Item, an `x-` one
+  // included, so each is stubbed (one with no operations comes out equal).
   const stubItems = (items: unknown): unknown => mapValues(items, (_name, item) => stubItem(item));
   const components = ownMember(document, 'components');
   const kept: [string, unknown][] = [];
@@ -1050,7 +1051,7 @@ export function routeSkeleton(document: Record<string, unknown>): Record<string,
   }
   return Object.fromEntries(
     Object.entries(document).flatMap(([key, value]): [string, unknown][] => {
-      if (key === 'paths') return [[key, stubPaths(value)]];
+      if (key === 'paths') return [[key, stubItems(value)]];
       if (key === 'webhooks') return [[key, stubItems(value)]];
       if (key !== 'components') return [[key, value]];
       return kept.length === 0 ? [] : [[key, Object.fromEntries(kept)]];
