@@ -112,6 +112,7 @@ import {
 export { slugify } from '@ferrum-nexus/shared';
 
 import { isNexusError, specInvalid, type NexusError } from '../lib/errors.js';
+import { findNulPath } from '../lib/nul-character.js';
 
 const IPV6_BRACKETS = /^\[|\]$/g;
 const TRAILING_SLASHES = /\/+$/;
@@ -2091,6 +2092,14 @@ function lineCount(text: string): number {
  */
 export function parseUploadedOpenApiSpec(text: string): ParsedSpec {
   const parsed = parseOpenApiSpec(text);
+  // Strings from the document reach text columns (its `info`, operation paths
+  // in change notices, …), and PostgreSQL cannot store U+0000. The upload text
+  // carries only its escape (`\\u0000`), which no request schema sees, so a
+  // document with one anywhere is refused here, on every store alike.
+  const nul = findNulPath(parsed.document);
+  if (nul !== null) {
+    throw specInvalid(`'${nul}' must not contain the NUL character (U+0000)`, { field: nul });
+  }
   const rendered = renderCatalogSpec(parsed.document, parsed.contentType);
   if (byteLength(rendered) > MAX_SPEC_EXPANDED_BYTES) {
     throw specInvalid(

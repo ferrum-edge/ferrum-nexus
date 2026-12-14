@@ -28,6 +28,10 @@ notes remain at their respective git tags.
   An agents-off rebuild now drops the exemption, and the path answers `400` like any other
   undeclared route. An API already in that state is corrected by its next gateway rebuild, for
   example turning agents on and off again.
+- The admin audit log's **Action** filter suggests `access.approve`, an action the portal records.
+  It suggested `access_request.approve`, which matches nothing, so the suggested filter found no
+  approvals ([#853](https://github.com/ferrum-edge/ferrum-nexus/issues/853)).
+
 - The registration form's **Account type** hint now says administrator roles are granted by a
   super admin. It said "an existing admin", but only a super admin can grant or remove `admin`
   ([#844](https://github.com/ferrum-edge/ferrum-nexus/issues/844)).
@@ -38,6 +42,13 @@ notes remain at their respective git tags.
   character cap is gone; the byte check answers `400 SPEC_INVALID` with
   `details: { bytes, limit }` for every document over 2 MiB of UTF-8
   ([#812](https://github.com/ferrum-edge/ferrum-nexus/issues/812)).
+- **Messaging a provider about an API with a long name sends.** The dialog suggests the subject
+  "Question about <API name>", which for a name of 186 characters or more exceeded the
+  200-character subject limit and was refused with `400 VALIDATION_FAILED`, also when the field
+  was cleared. The suggestion is now cut to fit without splitting a character, and a typed subject
+  over the limit is flagged before sending
+  ([#854](https://github.com/ferrum-edge/ferrum-nexus/issues/854)).
+
 - **Security model corrections.** `docs/security.md` now matches the product (behaviour
   unchanged): the capability matrix lists single sign-on settings (readable by any admin,
   changeable only by a super admin) ([#830](https://github.com/ferrum-edge/ferrum-nexus/issues/830));
@@ -54,6 +65,12 @@ notes remain at their respective git tags.
   registration as soon as any instance seats the founder, as the API reference says. A
   bootstrapped portal's branding is still served `public, max-age=…` with an `ETag`
   ([#838](https://github.com/ferrum-edge/ferrum-nexus/issues/838)).
+- A provider's **Settings** tab shows an API's rate-limit window when it is not one of the
+  presets. An API may set any window from 1 to 86,400 seconds, but the **Window** select offered
+  only per second, minute and hour, so a window such as 90 seconds or a day showed blank and could
+  not be picked again. The saved window is now listed, labelled ("per 90 seconds", "per day"), and
+  kept by unrelated saves ([#855](https://github.com/ferrum-edge/ferrum-nexus/issues/855)).
+
 - The Plugins tab and the provider guide no longer say a saved plugin is "live
   immediately". On a gateway with separate control and data planes each data
   plane applies the change at its next configuration sync, so the tab, the save
@@ -70,6 +87,16 @@ notes remain at their respective git tags.
   `expected_revision`, and a part another save changed since is refused with
   `409 CONFLICT`. API clients that omit it keep today's unconditional save
   ([#818](https://github.com/ferrum-edge/ferrum-nexus/issues/818)).
+- **A NUL character (U+0000) in a request is a `400`, the same on every database.** No request
+  schema refused it, so on PostgreSQL (which cannot store it in text) nearly every endpoint that
+  passed a caller's string to the database answered `500 INTERNAL`, unauthenticated registration
+  included; on MongoDB every `q=` search did; and MySQL stored it. Every validated request body,
+  query and path now refuses it with `400 VALIDATION_FAILED` naming the field (the passwords
+  sign-in, registration, reset and profile changes only hash excepted), and an uploaded OpenAPI document containing it anywhere with
+  `400 SPEC_INVALID`. A driver refusal of an unstorable character that gets past those checks is
+  also answered `400`, not `500`
+  ([#857](https://github.com/ferrum-edge/ferrum-nexus/issues/857)).
+
 - **`/api/health` answers `503` while the database hangs.** A database that
   stopped answering without closing its connections (a hung or paused server,
   a network partition that drops packets) held every `/api/health` request

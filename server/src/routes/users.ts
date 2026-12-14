@@ -46,6 +46,12 @@ export interface UsersRoutesOptions {
   sso: SsoService;
 }
 
+/**
+ * The fields this route only hashes or compares with a hash, never stores as
+ * text, so U+0000 in them is accepted (`parseOrThrow`'s `hashed`).
+ */
+const PASSWORDS: ReadonlySet<string> = new Set(['current_password', 'new_password']);
+
 const updateMeBody = z.object({
   display_name: z.string().trim().min(1).max(200).optional(),
   company: z.string().trim().max(200).nullish(),
@@ -136,7 +142,7 @@ export const usersRoutes: FastifyPluginAsync<UsersRoutesOptions> = async (app, o
     { config: { rateLimit: { ...UPDATE_ME_RATE_LIMIT } } },
     async (request, reply): Promise<UpdateMeResponse> => {
       const { user } = requireAuth(request);
-      const input = parseOrThrow(updateMeBody, request.body);
+      const input = parseOrThrow(updateMeBody, request.body, undefined, PASSWORDS);
       const result = await users.updateMe(user, input, requestContext(request));
       // A password change killed every session, including this request's own;
       // the replacement has to reach the browser or the caller is signed out.

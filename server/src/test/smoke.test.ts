@@ -91,6 +91,7 @@ import { runGatewayRecoveryAtomicityContract } from './gateway-recovery-atomicit
 import { testCaptchaTransport } from './helpers.js';
 import { runMcpMembershipContract } from './mcp-membership-contract.js';
 import { runMessageBudgetContract } from './message-budget-contract.js';
+import { runNulCharacterContract } from './nul-character-contract.js';
 import { MYSQL_TEST_URL } from './mysql-test-url.js';
 import { runMailLifecycleContract } from './mail-lifecycle-contract.js';
 import { runOutboxFencingContract } from './outbox-fencing-contract.js';
@@ -392,6 +393,7 @@ function runSmokeSuite(label: string, makeStore: () => Promise<SmokeTarget>): vo
   runGatewayRecoveryAtomicityContract(label, makeStore);
   runMcpMembershipContract(label, makeStore);
   runMessageBudgetContract(label, makeStore);
+  runNulCharacterContract(label, makeStore);
   runMailLifecycleContract(label, makeStore);
   runOutboxFencingContract(label, makeStore);
   runOutboxPriorityContract(label, makeStore);
