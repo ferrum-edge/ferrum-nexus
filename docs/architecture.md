@@ -742,14 +742,21 @@ is the final gateway call. `stagingListenPath()` mints
 `/<namespace>/.staging/<32 hex>` from 16 random bytes. A slug cannot start with
 `.`, so it never collides with a real path, and 128 bits make it unguessable.
 
-| #   | `docs_only`                                         | `routes`                                    |
-| --- | --------------------------------------------------- | ------------------------------------------- |
-| 1   | `POST /proxies` at the **staging** path             | `POST /api-specs` at the **staging** path   |
-| 2   | `POST /plugins/config` × N                          | `POST /plugins/config` × N                  |
-| 3   | `PUT /proxies/{id}` — the association write         | `PUT /proxies/{id}` — the association write |
-| 4   | `PUT /proxies/{id}` — **cutover** to `/<ns>/<slug>` | `PUT /api-specs/{id}` — **cutover**         |
+| #   | `docs_only`                                         | `routes`                                  |
+| --- | --------------------------------------------------- | ----------------------------------------- |
+| 1   | `POST /proxies` at the **staging** path             | `POST /api-specs` at the **staging** path |
+| 2   | `POST /plugins/config` × N                          | `POST /plugins/config` × N                |
+| 3   | `PUT /proxies/{id}` — **cutover** to `/<ns>/<slug>` | `PUT /api-specs/{id}` — **cutover**       |
 
-Step 4 is `cutOverToListenPath`. For a spec-owned proxy, the spec `PUT` moves
+Each config is attached to the proxy before the cutover. Edge v1.1.0, the
+pinned release, lists a proxy-scoped config in the proxy's `plugins[]` when it
+creates it, so Nexus's association step finds nothing to add and writes
+nothing: against it a publish makes exactly the writes above, and a `routes`
+publish never writes `PUT /proxies/{id}`. A gateway that does not associate on
+create gets one more write, `PUT /proxies/{id}` carrying the association list,
+between steps 2 and 3, still on the staging path.
+
+Step 3 is `cutOverToListenPath`. For a spec-owned proxy, the spec `PUT` moves
 `x-ferrum-proxy.listen_path` and regenerates the operation table under the new
 prefix (`servers[0].url` stays `/`). Moving only the proxy would leave the
 validator matching the staging path. Edge updates the proxy in place (same id,

@@ -4696,6 +4696,52 @@ describe('publishing', () => {
       harness.edge.reset();
     });
 
+    // docs/architecture.md, "Staged cutover": the publish write sequence. Edge
+    // v1.1.0 lists a proxy-scoped config in the proxy's `plugins[]` when it is
+    // created, so the association write finds nothing to add and is skipped; a
+    // gateway that does not still gets it, before the cutover (#828).
+    for (const associateOnCreate of [true, false]) {
+      it(`makes exactly the documented writes when the gateway ${associateOnCreate ? 'associates on create' : 'does not associate on create'} (#828)`, async () => {
+        harness.edge.setAssociateOnCreate(associateOnCreate);
+        const association = associateOnCreate ? [] : ['PUT /proxies/{id}'];
+        const plugins = ['POST /plugins/config', 'POST /plugins/config', 'POST /plugins/config'];
+        const expected = {
+          docs_only: ['POST /proxies', ...plugins, ...association, 'PUT /proxies/{id}'],
+          routes: ['POST /api-specs', ...plugins, ...association, 'PUT /api-specs/{id}'],
+        };
+        for (const level of ['docs_only', 'routes'] as const) {
+          const from = harness.edge.requests.length;
+          const response = await harness.authed(provider, {
+            method: 'POST',
+            url: '/api/apis',
+            payload: publishPayload({
+              slug: `stage-table-${associateOnCreate ? 'a' : 'b'}-${level.replace('_', '-')}`,
+              spec_enforcement: level,
+              rate_limit: { limit: 60, window_seconds: 60 },
+            }),
+          });
+          assert.equal(response.statusCode, 201, response.body);
+          const proxyId = String(response.json<PublishApiResponse>().api.ferrum_proxy_id);
+          const writes = harness.edge.requests
+            .slice(from)
+            .filter((request) => request.method !== 'GET')
+            .map((request) =>
+              `${request.method} ${request.path}`
+                .replace(proxyId, '{id}')
+                .replace(/^PUT \/api-specs\/[^/]+$/, 'PUT /api-specs/{id}'),
+            );
+          assert.deepEqual(writes, expected[level], level);
+          assert.equal(
+            harness.edge
+              .effectivePluginsForProxy(proxyId)
+              .some((plugin) => plugin.plugin_name === 'rate_limiting'),
+            true,
+            `${level}: the rate limit runs`,
+          );
+        }
+      });
+    }
+
     it('publishes a docs_only API on a staging path and moves it last', async () => {
       const response = await harness.authed(provider, {
         method: 'POST',
