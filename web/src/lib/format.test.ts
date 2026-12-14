@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { humanize, initials, truncate } from './format';
+import { characterLength, humanize, initials, truncate } from './format';
 
 describe('humanize', () => {
   it('turns snake_case and dotted identifiers into sentence case', () => {
@@ -51,12 +51,20 @@ describe('truncate', () => {
     expect(truncate('abcd', 3)).toHaveLength(3);
   });
 
-  it('never splits a surrogate pair in two', () => {
-    // '😀' is two UTF-16 code units; cutting after the first would leave half.
-    const cut = truncate('a😀bc', 3);
-    expect(cut).toBe('a…');
-    expect(cut.length).toBeLessThanOrEqual(3);
-    expect(truncate('ab😀c', 4)).toBe('ab…');
-    expect(truncate('a😀bc', 4)).toBe('a😀…');
+  it('counts code points, so it never splits a surrogate pair', () => {
+    // '😀' is one code point in two UTF-16 code units.
+    expect(truncate('ab😀c', 4)).toBe('ab😀c');
+    expect(truncate('a😀bc', 3)).toBe('a😀…');
+    expect(truncate('ab😀cd', 3)).toBe('ab…');
+    expect(truncate('😀'.repeat(5), 3)).toBe('😀😀…');
+    expect(characterLength(truncate('😀'.repeat(300), 200))).toBe(200);
+  });
+});
+
+describe('characterLength', () => {
+  it('counts code points as the server does', () => {
+    expect(characterLength('')).toBe(0);
+    expect(characterLength('abc')).toBe(3);
+    expect(characterLength(`${'a'.repeat(199)}😀`)).toBe(200);
   });
 });

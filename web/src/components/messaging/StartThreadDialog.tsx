@@ -2,7 +2,7 @@ import { useNavigate } from '@tanstack/react-router';
 import { useState, type ReactElement } from 'react';
 import { MAX_THREAD_SUBJECT_LENGTH } from '@ferrum-nexus/shared';
 import { useCreateThread } from '../../hooks/useThreads';
-import { truncate } from '../../lib/format';
+import { characterLength, truncate } from '../../lib/format';
 import { useToast } from '../../stores/toast';
 import { Button } from '../ui/Button';
 import { Dialog } from '../ui/Dialog';
@@ -57,7 +57,9 @@ export function StartThreadDialog({
     );
   };
 
-  const subjectTooLong = subject.trim().length > MAX_THREAD_SUBJECT_LENGTH;
+  // Counted in code points, as the server counts it.
+  const subjectLength = characterLength(subject.trim());
+  const subjectTooLong = subjectLength > MAX_THREAD_SUBJECT_LENGTH;
 
   return (
     <Dialog
@@ -90,7 +92,7 @@ export function StartThreadDialog({
           placeholder={fallbackSubject}
           error={
             subjectTooLong
-              ? `At most ${MAX_THREAD_SUBJECT_LENGTH} characters (${subject.trim().length} now).`
+              ? `At most ${MAX_THREAD_SUBJECT_LENGTH} characters (${subjectLength} now).`
               : null
           }
           value={subject}

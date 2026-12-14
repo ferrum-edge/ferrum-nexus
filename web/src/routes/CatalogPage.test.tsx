@@ -665,6 +665,7 @@ describe('catalog access', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Message provider' }));
       const dialog = await screen.findByRole('dialog');
       const suggested = `Question about ${name}`;
+      // ASCII names, so code units and code points agree here.
       const expected =
         suggested.length <= MAX_THREAD_SUBJECT_LENGTH
           ? suggested
@@ -681,6 +682,17 @@ describe('catalog access', () => {
     },
   );
 
+  it('keeps a suggestion that fits in code points, as the server counts (#854)', async () => {
+    // 15 + 185 = 200 code points, though 385 UTF-16 code units.
+    const name = '😀'.repeat(185);
+    detail = { ...detail, api: { ...detail.api, name } };
+    await openDetail('Overview', name);
+    fireEvent.click(screen.getByRole('button', { name: 'Message provider' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByLabelText(SUBJECT)).toHaveValue(`Question about ${name}`);
+    expect(within(dialog).queryByText(SUBJECT_TOO_LONG)).toBeNull();
+  });
+
   it('refuses a typed subject over the limit before sending (#854)', async () => {
     await openDetail();
     fireEvent.click(screen.getByRole('button', { name: 'Message provider' }));
@@ -690,6 +702,10 @@ describe('catalog access', () => {
     expect(within(dialog).getByText(SUBJECT_TOO_LONG)).toBeInTheDocument();
     expect(within(dialog).getByRole('button', { name: 'Send' })).toBeDisabled();
     changeField(SUBJECT, 'x'.repeat(MAX_THREAD_SUBJECT_LENGTH));
+    expect(within(dialog).getByRole('button', { name: 'Send' })).toBeEnabled();
+    // Counted in code points, as the server counts it: an emoji is one.
+    changeField(SUBJECT, `${'x'.repeat(MAX_THREAD_SUBJECT_LENGTH - 1)}😀`);
+    expect(within(dialog).queryByText(SUBJECT_TOO_LONG)).toBeNull();
     expect(within(dialog).getByRole('button', { name: 'Send' })).toBeEnabled();
   });
 
