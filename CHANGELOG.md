@@ -16,6 +16,12 @@ notes remain at their respective git tags.
   character cap is gone; the byte check answers `400 SPEC_INVALID` with
   `details: { bytes, limit }` for every document over 2 MiB of UTF-8
   ([#812](https://github.com/ferrum-edge/ferrum-nexus/issues/812)).
+- `GET /api/branding` no longer lets browsers and shared caches hold an open founder seat. While
+  `bootstrap_required` is `true` the response is `Cache-Control: no-store` with no `ETag` (and
+  `If-None-Match` never answers `304`), so the sign-in page stops offering the bootstrap
+  registration as soon as any instance seats the founder, as the API reference says. A
+  bootstrapped portal's branding is still served `public, max-age=…` with an `ETag`
+  ([#838](https://github.com/ferrum-edge/ferrum-nexus/issues/838)).
 - The Plugins tab and the provider guide no longer say a saved plugin is "live
   immediately". On a gateway with separate control and data planes each data
   plane applies the change at its next configuration sync, so the tab, the save

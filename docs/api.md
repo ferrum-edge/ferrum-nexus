@@ -683,7 +683,8 @@ and, when the cache is on, served with `Cache-Control: public, max-age=…` and 
 `ETag`; send `If-None-Match` to get `304 Not Modified`. It never sets cookies:
 a request carrying a session does not slide it here. A settings write clears
 the cache on the instance that handled it; other instances catch up within the
-TTL. `bootstrap_required: true` is never cached, so a founder seated on any
+TTL. `bootstrap_required: true` is never cached, by the server or downstream: that
+response is `Cache-Control: no-store` with no `ETag`, so a founder seated on any
 instance is reflected at once.
 
 ```json

@@ -133,10 +133,12 @@ describe('branding cache invalidation', () => {
     const next = await harness.app.inject({ method: 'GET', url: '/api/branding' });
     assert.equal(next.statusCode, 200, next.body);
     assert.equal(next.json().bootstrap_required, false);
-    assert.notEqual(next.headers.etag, first.headers.etag);
-    // The tag is memoised per cached payload and seat state (issue #682); it
-    // must still be the hash of the body actually served.
-    assert.equal(first.headers.etag, brandingEtag(first.json()));
+    // The open seat was never cacheable (#838); the taken one is, under a tag
+    // memoised per cached payload and seat state (issue #682) that must still
+    // be the hash of the body actually served.
+    assert.equal(first.headers['cache-control'], 'no-store');
+    assert.equal(first.headers.etag, undefined);
+    assert.match(next.headers['cache-control'] ?? '', PUBLIC_MAX_AGE);
     assert.equal(next.headers.etag, brandingEtag(next.json()));
   });
 
@@ -328,7 +330,35 @@ describe('branding response cache', () => {
     }
   });
 
+  it('never lets a browser or shared cache hold an open founder seat', async () => {
+    const open = await buildTestApp({
+      env: { NEXUS_BRANDING_CACHE_MS: '5000', NEXUS_LOG_LEVEL: 'silent' },
+      deps: { startOutboxWorker: false },
+    });
+    try {
+      const response = await open.app.inject({ method: 'GET', url: '/api/branding' });
+      assert.equal(response.statusCode, 200, response.body);
+      assert.equal(response.json<BrandingResponse>().bootstrap_required, true);
+      assert.equal(response.headers['cache-control'], 'no-store');
+      assert.equal(response.headers.etag, undefined);
+
+      // Not even a tag a client computed or kept from elsewhere revalidates it.
+      const conditional = await open.app.inject({
+        method: 'GET',
+        url: '/api/branding',
+        headers: { 'if-none-match': brandingEtag(response.json()) },
+      });
+      assert.equal(conditional.statusCode, 200, conditional.body);
+      assert.equal(conditional.json<BrandingResponse>().bootstrap_required, true);
+      assert.equal(conditional.headers['cache-control'], 'no-store');
+    } finally {
+      await open.close();
+    }
+  });
+
   it('serves public cache headers and honours If-None-Match', async () => {
+    // Public caching is for a bootstrapped portal; an open seat is no-store.
+    await harness.registerUser();
     const first = await harness.app.inject({ method: 'GET', url: '/api/branding' });
     assert.equal(first.statusCode, 200, first.body);
     assert.match(first.headers['cache-control'] ?? '', PUBLIC_MAX_AGE);
