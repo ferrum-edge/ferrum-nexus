@@ -374,6 +374,14 @@ For a document declaring `GET /invoices` and `GET /invoices/{id}`, published at
   make every operation answer `400`). Your stored document is unchanged, and
   `servers[0]` still names the upstream. Servers inside operation callbacks are
   left alone.
+- **Recursive schemas are fine.** The gateway refuses to expand a schema that
+  refers back to itself (a category tree, a threaded comment), even though
+  `routes` never validates a schema. So when your document has such a
+  reference cycle, the copy the gateway receives keeps only its paths and
+  methods; your stored document and the catalog keep everything. An API that
+  [offers AI agents](../agent-marketplace.md) needs the operation schemas, so a
+  document with a reference cycle cannot be offered to agents: the gateway
+  refuses it with `EDGE_REJECTED_SPEC` (`SchemaReferenceCycle`).
 - **Path `$ref`s must stay inside the document's path items.** At either
   level, a path whose `$ref` points anywhere other than `#/paths/`,
   `#/components/pathItems/` or `#/webhooks/` (including another file) is refused

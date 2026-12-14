@@ -2718,6 +2718,69 @@ export function createMockFerrumEdge(options: MockFerrumEdgeOptions): MockFerrum
   }
 
   /**
+   * Edge's importer dereferences every operation's parameter, request body
+   * and response schemas and refuses re-entering a reference it is already
+   * expanding (`SchemaReferenceCycle`, `422`; Edge `docs/api_specs.md`,
+   * "Cycles fail on re-entry"), whatever `x-ferrum-validate` says. Returns
+   * the cycle as Edge words it, or `null`.
+   */
+  function schemaReferenceCycle(document: Record<string, unknown>): string | null {
+    const pointer = (ref: string): unknown => {
+      let node: unknown = document;
+      for (const raw of ref.slice(2).split('/')) {
+        if (!isRecord(node) && !Array.isArray(node)) return undefined;
+        const segment = decodeURIComponent(raw).replace(/~1/g, '/').replace(/~0/g, '~');
+        node = (node as Record<string, unknown>)[segment];
+      }
+      return node;
+    };
+    const expanding: string[] = [];
+    const expand = (node: unknown): string | null => {
+      if (Array.isArray(node)) {
+        for (const child of node) {
+          const found = expand(child);
+          if (found) return found;
+        }
+        return null;
+      }
+      if (!isRecord(node)) return null;
+      const ref = node.$ref;
+      if (typeof ref === 'string' && ref.startsWith('#/')) {
+        if (expanding.includes(ref))
+          return [...expanding.slice(expanding.indexOf(ref)), ref].join(' -> ');
+        expanding.push(ref);
+        const found = expand(pointer(ref));
+        expanding.pop();
+        if (found) return found;
+      }
+      for (const [key, child] of Object.entries(node)) {
+        if (key === '$ref') continue;
+        const found = expand(child);
+        if (found) return found;
+      }
+      return null;
+    };
+    const paths = isRecord(document.paths) ? document.paths : {};
+    for (const entry of Object.values(paths)) {
+      if (!isRecord(entry)) continue;
+      const target = typeof entry.$ref === 'string' ? pointer(entry.$ref) : undefined;
+      const item = isRecord(target) ? { ...target, ...entry } : entry;
+      for (const [key, operation] of Object.entries(item)) {
+        if (!(OPENAPI_METHOD_KEYS as readonly string[]).includes(key) || !isRecord(operation)) {
+          continue;
+        }
+        const found =
+          expand(item.parameters) ??
+          expand(operation.parameters) ??
+          expand(operation.requestBody) ??
+          expand(operation.responses);
+        if (found) return found;
+      }
+    }
+    return null;
+  }
+
+  /**
    * The structural checks `POST` and `PUT /api-specs` share, returning the
    * `x-ferrum-proxy` body once the document passes.
    */
@@ -2883,6 +2946,10 @@ export function createMockFerrumEdge(options: MockFerrumEdgeOptions): MockFerrum
     }
     const settingsProblem = validateProxySettings(proxy);
     if (settingsProblem) return parseError('MalformedExtension', settingsProblem);
+    const cycle = schemaReferenceCycle(body);
+    if (cycle) {
+      return parseError('SchemaReferenceCycle', `schema reference cycle detected: ${cycle}`, 422);
+    }
     return { proxy, plugins: embedded as Record<string, unknown>[] };
   }
 

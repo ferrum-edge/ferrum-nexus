@@ -49,6 +49,7 @@ import {
   headersFromCatalogSecurity,
   issueCredential,
   publishApi,
+  recursiveSpecFor,
   UPSTREAM_URL,
   type IssuedCredential,
   type PublishedApi,
@@ -591,6 +592,38 @@ describe('packaged Nexus against a real Ferrum Edge', { concurrency: false }, ()
     const websocket = await callGatewayUpgrade(`${api.listen_path}/invoices`, headers);
     assert.equal(websocket.statusCode, 403);
     assert.equal(websocket.body, '{"error":"Request protocol not permitted on this route"}');
+  });
+
+  it('serves only the declared operations of a `routes` API with a recursive schema', async () => {
+    // Issue #856: the gateway refused the whole document with
+    // `SchemaReferenceCycle` though `routes` validates no schema.
+    const client = await newClient();
+    const api = await publishApi(provider, {
+      name: `E2E routes tree ${RUN}`,
+      slug: `e2e-routes-tree-${RUN}`,
+      authPlugin: 'key_auth',
+      enforcement: 'routes',
+      spec: recursiveSpecFor(['/invoices']),
+    });
+    await grantAccess(client, provider, api.id);
+    const credential = await issueCredential(client, 'keyauth');
+    const headers = authHeadersFor(credential, 'keyauth');
+
+    await waitFor(`${api.listen_path} to be served`, async () => {
+      const response = await callGateway(`${api.listen_path}/invoices`, { headers });
+      return response.status === 200;
+    });
+    const undeclared = await callGateway(`${api.listen_path}/not-in-the-document`, { headers });
+    assert.ok(undeclared.status >= 400, `expected a refusal, got ${undeclared.status}`);
+    assert.equal(reachedUpstream(undeclared), false, 'an undeclared path never reaches upstream');
+
+    // The catalog keeps the whole document, recursion included.
+    const catalog = await portal<{ raw_spec: string }>(
+      'GET',
+      `/api/catalog/e2e-routes-tree-${RUN}/spec`,
+      { session: client },
+    );
+    assert.ok(catalog.raw_spec.includes('children'), 'the catalog document keeps its schemas');
   });
 
   it('forwards an undeclared path on a `docs_only` API', async () => {

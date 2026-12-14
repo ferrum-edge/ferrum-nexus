@@ -142,6 +142,14 @@ notes remain at their respective git tags.
     trust a private CA ([#826](https://github.com/ferrum-edge/ferrum-nexus/issues/826));
   - the key-replacement runbook no longer describes a startup refusal v1 does
     not have ([#827](https://github.com/ferrum-edge/ferrum-nexus/issues/827)).
+- **An OpenAPI document with a recursive schema can be enforced at `routes`.** The gateway's
+  importer refuses a schema reference cycle (`SchemaReferenceCycle`) even though `routes` checks
+  only paths and methods, so publishing such a document at `routes`, or switching it there, failed
+  with `400 EDGE_REJECTED_SPEC`. Nexus now gives the gateway only the paths and methods of a
+  document with a reference cycle; documents without one are submitted exactly as before, and the
+  stored revision and catalog keep the whole document. Agents still need the schemas, so a
+  recursive document cannot be offered to agents (documented in known limitations)
+  ([#856](https://github.com/ferrum-edge/ferrum-nexus/issues/856)).
 - The provider's revision review and rollback comparison now read a path that is
   a Path Item `$ref` through its reference chain, as the gateway and the upload
   checks do. Removing a referenced Path Item is listed as a removed operation
