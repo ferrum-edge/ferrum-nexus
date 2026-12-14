@@ -638,8 +638,6 @@ describe('recursive schemas under routes enforcement (#856)', () => {
       },
     );
     assert.equal(hasOperationReferenceCycle(chain), true);
-    // A reference to the document root re-enters everything.
-    assert.equal(hasOperationReferenceCycle(answering({ $ref: '#' })), true);
     // Through a request body, a parameter, and a Path Item reference.
     const node = {
       schemas: { Node: { properties: { next: { $ref: '#/components/schemas/Node' } } } },
@@ -722,6 +720,143 @@ describe('recursive schemas under routes enforcement (#856)', () => {
     categories.get = { responses: { '200': { description: 'OK' } } };
     delete categories.post!.requestBody;
     assert.equal(hasOperationReferenceCycle(document), false);
+  });
+
+  it('follows only what the importer expands', () => {
+    const node = {
+      schemas: { Node: { properties: { next: { $ref: '#/components/schemas/Node' } } } },
+    };
+    const recursiveRef = { $ref: '#/components/schemas/Node' };
+    // A `$ref` inside an example, an enum or a default is data, not a schema.
+    for (const keyword of ['example', 'default', 'enum', 'const']) {
+      assert.equal(
+        hasOperationReferenceCycle(answering({ type: 'object', [keyword]: recursiveRef }, node)),
+        false,
+        keyword,
+      );
+    }
+    // Nor are response headers, links or a response example.
+    const response = answering({ type: 'string' }, node);
+    const ok = (
+      (response.paths as Record<string, Record<string, Record<string, unknown>>>)['/x']!.get!
+        .responses as Record<string, Record<string, unknown>>
+    )['200']!;
+    ok.headers = { 'X-Node': { schema: recursiveRef } };
+    ok.links = { next: { operationRef: '#/paths/~1x/get', parameters: { n: recursiveRef } } };
+    assert.equal(hasOperationReferenceCycle(response), false);
+
+    /** `GET /x` with a Path Item parameter and an operation `parameters` list. */
+    const withParameters = (shared: unknown, own: unknown[]): Record<string, unknown> => {
+      const document = answering({ type: 'string' }, node);
+      const item = (document.paths as Record<string, Record<string, unknown>>)['/x']!;
+      item.parameters = [shared];
+      (item.get as Record<string, unknown>).parameters = own;
+      return document;
+    };
+    const recursiveQuery = { name: 'q', in: 'query', schema: recursiveRef };
+    assert.equal(hasOperationReferenceCycle(withParameters(recursiveQuery, [])), true);
+    // Overridden by the operation's parameter of the same name and `in`.
+    assert.equal(
+      hasOperationReferenceCycle(
+        withParameters(recursiveQuery, [{ name: 'q', in: 'query', schema: { type: 'string' } }]),
+      ),
+      false,
+    );
+    // Same name elsewhere: both are expanded.
+    assert.equal(
+      hasOperationReferenceCycle(
+        withParameters(recursiveQuery, [{ name: 'q', in: 'header', schema: { type: 'string' } }]),
+      ),
+      true,
+    );
+    // Headers the importer drops, and `content` parameters, are never expanded.
+    assert.equal(
+      hasOperationReferenceCycle(
+        withParameters({ name: 'Authorization', in: 'header', schema: recursiveRef }, []),
+      ),
+      false,
+    );
+    assert.equal(
+      hasOperationReferenceCycle(
+        withParameters(
+          { name: 'q', in: 'query', content: { 'application/json': { schema: recursiveRef } } },
+          [],
+        ),
+      ),
+      false,
+    );
+  });
+
+  it('resolves a reference against the base an $id sets', () => {
+    const tree = {
+      $id: 'https://example.org/tree',
+      type: 'object',
+      properties: { children: { type: 'array', items: { $ref: 'https://example.org/tree' } } },
+    };
+    assert.equal(hasOperationReferenceCycle(answering(tree)), true);
+    // Relative to the resource, `#` is the resource, not the document.
+    const relative = { ...tree, properties: { child: { $ref: '#' } } };
+    assert.equal(hasOperationReferenceCycle(answering(relative)), true);
+    const sibling = {
+      $id: 'https://example.org/root/a',
+      properties: { b: { $ref: 'b' } },
+      $defs: { b: { $id: 'https://example.org/root/b', properties: { a: { $ref: 'a' } } } },
+    };
+    assert.equal(hasOperationReferenceCycle(answering(sibling)), true);
+  });
+
+  it('follows a Path Item reference chain as long as Nexus accepts', () => {
+    const pathItems: Record<string, unknown> = {};
+    const hops = 31;
+    for (let index = 0; index < hops; index += 1) {
+      pathItems[`P${index}`] = { $ref: `#/components/pathItems/P${index + 1}` };
+    }
+    pathItems[`P${hops}`] = {
+      get: {
+        responses: {
+          '200': {
+            content: { 'application/json': { schema: { $ref: '#/components/schemas/Node' } } },
+          },
+        },
+      },
+    };
+    const document = {
+      paths: { '/x': { $ref: '#/components/pathItems/P0' } },
+      components: {
+        pathItems,
+        schemas: { Node: { items: { $ref: '#/components/schemas/Node' } } },
+      },
+    };
+    assert.equal(hasOperationReferenceCycle(document), true);
+  });
+
+  it('indexes a wide document without spreading it into one call', () => {
+    const document = answering(
+      { $ref: '#Node' },
+      { schemas: { Node: { $anchor: 'Node', properties: { next: { $ref: '#Node' } } } } },
+    );
+    document['x-wide'] = Array.from({ length: 200_000 }, (_, index) => index);
+    assert.equal(hasOperationReferenceCycle(document), true);
+  });
+
+  it('finds a loop in a chain of request body references', () => {
+    const document = {
+      paths: {
+        '/x': {
+          post: {
+            requestBody: { $ref: '#/components/requestBodies/A' },
+            responses: { '200': { description: 'OK' } },
+          },
+        },
+      },
+      components: {
+        requestBodies: {
+          A: { $ref: '#/components/requestBodies/B' },
+          B: { $ref: '#/components/requestBodies/A' },
+        },
+      },
+    };
+    assert.equal(hasOperationReferenceCycle(document), true);
   });
 
   it('finds no cycle where references only share a target', () => {
@@ -834,7 +969,9 @@ describe('recursive schemas under routes enforcement (#856)', () => {
   it('keeps a hostile key a name when it reduces a document', () => {
     const document = JSON.parse(
       '{"openapi":"3.1.0","info":{"title":"t","version":"1"},"paths":{"__proto__":' +
-        '{"get":{"responses":{"200":{"$ref":"#/paths/__proto__"}}}}}}',
+        '{"get":{"responses":{"200":{"content":{"application/json":{"schema":' +
+        '{"properties":{"__proto__":{"$ref":"#/paths/__proto__/get/responses/200/content/' +
+        'application~1json/schema"}}}}}}}}}}}',
     ) as Record<string, unknown>;
     assert.equal(hasOperationReferenceCycle(document), true);
     const skeleton = routeSkeleton(document);
