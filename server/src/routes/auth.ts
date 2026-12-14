@@ -38,7 +38,7 @@ import {
   setSessionCookies,
   setSsoTransactionCookie,
 } from '../middleware/session-cookies.js';
-import { parseOrThrow } from '../middleware/error-handler.js';
+import { parseOrNull, parseOrThrow } from '../middleware/error-handler.js';
 import type { SsoService } from '../sso/service.js';
 
 /** Services this route plugin needs. */
@@ -187,12 +187,9 @@ export const authRoutes: FastifyPluginAsync<AuthRoutesOptions> = async (app, opt
   // that started it is the sealed `state` in the `nexus_sso` cookie.
 
   app.get('/sso/:provider/start', async (request, reply) => {
-    const params = ssoProviderParams.safeParse(request.params);
-    const query = ssoStartQuery.safeParse(request.query);
-    const result = await sso.start(
-      params.success ? params.data.provider : '',
-      query.success ? query.data.return_to : undefined,
-    );
+    const params = parseOrNull(ssoProviderParams, request.params);
+    const query = parseOrNull(ssoStartQuery, request.query);
+    const result = await sso.start(params ? params.provider : '', query?.return_to);
     if (result.transaction !== null) {
       setSsoTransactionCookie(reply, config, result.transaction);
     }
@@ -204,17 +201,17 @@ export const authRoutes: FastifyPluginAsync<AuthRoutesOptions> = async (app, opt
     // finds nothing to match.
     const transaction = request.cookies[SSO_TRANSACTION_COOKIE];
     clearSsoTransactionCookie(reply, config);
-    const params = ssoProviderParams.safeParse(request.params);
-    const query = ssoCallbackQuery.safeParse(request.query);
+    const params = parseOrNull(ssoProviderParams, request.params);
+    const query = parseOrNull(ssoCallbackQuery, request.query);
     const current =
       request.session && request.currentUser
         ? { userId: request.currentUser.id, sessionId: request.session.id }
         : null;
     const result = await sso.callback(
-      params.success ? params.data.provider : '',
+      params ? params.provider : '',
       // A malformed query is a callback nobody can finish, and reads as one
       // with no state at all.
-      query.success ? query.data : {},
+      query ?? {},
       transaction,
       current,
       requestContext(request),

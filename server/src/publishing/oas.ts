@@ -2091,6 +2091,16 @@ function lineCount(text: string): number {
  */
 export function parseUploadedOpenApiSpec(text: string): ParsedSpec {
   const parsed = parseOpenApiSpec(text);
+  // The `info` strings are stored in text columns, and PostgreSQL cannot store
+  // U+0000. The upload text carries only its JSON escape (`\\u0000`), which no
+  // request schema sees, so it is refused here, on every store alike.
+  for (const field of ['title', 'version', 'description'] as const) {
+    if (parsed[field]?.includes('\u0000')) {
+      throw specInvalid(`'info.${field}' must not contain the NUL character (U+0000)`, {
+        field: `info.${field}`,
+      });
+    }
+  }
   const rendered = renderCatalogSpec(parsed.document, parsed.contentType);
   if (byteLength(rendered) > MAX_SPEC_EXPANDED_BYTES) {
     throw specInvalid(

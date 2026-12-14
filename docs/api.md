@@ -133,6 +133,11 @@ listed above is unlimited.
   `400 VALIDATION_FAILED` ("Request body is too large"). An OpenAPI document is
   additionally capped at 2 MiB and by structural limits (see
   [`POST /api/apis`](#post-apiapis)).
+- No string or object key in a request body, query or path may contain the
+  NUL character (U+0000): it answers `400 VALIDATION_FAILED`, the detail's
+  `path` naming the field, on every database. An OpenAPI document's
+  `info.title`, `info.version` and `info.description` are refused the same
+  way with `400 SPEC_INVALID` (`details.field`, for example `info.title`).
 - All `/api` responses carry `cache-control: no-store` unless stated otherwise.
   Any response that sets or clears a cookie carries
   `cache-control: private, no-store` and `vary: Cookie` on every Fastify reply.

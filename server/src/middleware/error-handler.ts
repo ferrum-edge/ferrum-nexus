@@ -34,15 +34,93 @@ export function fromZodError(error: ZodError, message = 'Request validation fail
   return new NexusError('VALIDATION_FAILED', message, details);
 }
 
+/** The character no request string may carry; see {@link findNulPath}. */
+const NUL = '\u0000';
+
+/**
+ * The path (`display_name`, `items.0.name`) of the first string or object key
+ * in a validated request value that contains U+0000, or `null` when none does.
+ *
+ * PostgreSQL cannot store or compare the NUL character in `TEXT`, and
+ * MongoDB refuses it in a `$regex`, so a request carrying one would fail
+ * deep in the store with a `500` on those backends while SQLite and MySQL
+ * stored it. Refusing it here, once, keeps every store and every route the
+ * same: `400 VALIDATION_FAILED` naming the field.
+ *
+ * Walks plain objects and arrays only, iteratively, so a deeply nested
+ * value (a service manifest) cannot reach the stack limit.
+ */
+export function findNulPath(value: unknown): string | null {
+  const pending: { value: unknown; path: string }[] = [{ value, path: '' }];
+  while (pending.length > 0) {
+    const { value: current, path } = pending.pop()!;
+    if (typeof current === 'string') {
+      if (current.includes(NUL)) return path;
+      continue;
+    }
+    if (typeof current !== 'object' || current === null) continue;
+    const at = (key: string): string => (path === '' ? key : `${path}.${key}`);
+    if (Array.isArray(current)) {
+      for (let index = current.length - 1; index >= 0; index -= 1) {
+        pending.push({ value: current[index], path: at(String(index)) });
+      }
+      continue;
+    }
+    const prototype: unknown = Object.getPrototypeOf(current);
+    if (prototype !== Object.prototype && prototype !== null) continue;
+    const keys = Object.keys(current);
+    for (const key of keys) if (key.includes(NUL)) return at(key);
+    for (let index = keys.length - 1; index >= 0; index -= 1) {
+      const key = keys[index]!;
+      pending.push({ value: (current as Record<string, unknown>)[key], path: at(key) });
+    }
+  }
+  return null;
+}
+
+/** `VALIDATION_FAILED` for a value {@link findNulPath} found U+0000 in. */
+export function nulCharacterError(path: string, message?: string): NexusError {
+  return new NexusError('VALIDATION_FAILED', message ?? 'Request validation failed', [
+    { path, code: 'invalid_string', message: 'Must not contain the NUL character (U+0000)' },
+  ]);
+}
+
 /**
  * Validate `data` against `schema`, throwing `VALIDATION_FAILED` with
  * field-level details instead of a raw `ZodError`. Every route body, query and
- * params object goes through this.
+ * params object goes through this, so it is also where U+0000 is refused in
+ * any string or key of the result ({@link findNulPath}).
  */
 export function parseOrThrow<T>(schema: ZodType<T>, data: unknown, message?: string): T {
   const result = schema.safeParse(data);
   if (!result.success) throw fromZodError(result.error, message);
+  const nul = findNulPath(result.data);
+  if (nul !== null) throw nulCharacterError(nul, message);
   return result.data;
+}
+
+/**
+ * {@link parseOrThrow} for a route that answers a malformed request itself
+ * (a redirect rather than an error body): the parsed value, or `null` when it
+ * fails the schema or carries U+0000.
+ */
+export function parseOrNull<T>(schema: ZodType<T>, data: unknown): T | null {
+  const result = schema.safeParse(data);
+  return result.success && findNulPath(result.data) === null ? result.data : null;
+}
+
+/**
+ * Whether a database refused a value for a character it cannot store:
+ * PostgreSQL's SQLSTATE `22021` (`character_not_in_repertoire`, which U+0000
+ * in `TEXT` raises), on the error or a cause it wraps.
+ */
+function isUnstorableCharacter(error: unknown): boolean {
+  let current: unknown = error;
+  for (let depth = 0; depth < 4 && typeof current === 'object' && current !== null; depth += 1) {
+    if ((current as { code?: unknown }).code === '22021') return true;
+    current = (current as { cause?: unknown }).cause;
+  }
+  return false;
 }
 
 /** Map a Fastify/HTTP status onto the closest shared error code. */
@@ -110,6 +188,14 @@ export function handleFrameworkError(
 export function toNexusError(error: unknown): NexusError {
   if (isNexusError(error)) return error;
   if (error instanceof ZodError) return fromZodError(error);
+  // A backstop: a request value that reached PostgreSQL without passing
+  // `parseOrThrow` is the client's error, not the server's.
+  if (isUnstorableCharacter(error)) {
+    return new NexusError(
+      'VALIDATION_FAILED',
+      'Request contains a character that cannot be stored',
+    );
+  }
 
   const fastifyError = error as Partial<FastifyError> & { statusCode?: number };
   const status = typeof fastifyError.statusCode === 'number' ? fastifyError.statusCode : 500;

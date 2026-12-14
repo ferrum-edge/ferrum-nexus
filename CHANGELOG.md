@@ -14,6 +14,14 @@ notes remain at their respective git tags.
   which that Edge labels `backend_error` (ferrum-edge/ferrum-edge#7645); it now accepts either
   token and still requires the `502`, the delivered private answer and an untouched canary
   ([#845](https://github.com/ferrum-edge/ferrum-nexus/issues/845)).
+- **A NUL character (U+0000) in a request is a `400`, the same on every database.** No request
+  schema refused it, so on PostgreSQL (which cannot store it in text) nearly every endpoint that
+  passed a caller's string to the database answered `500 INTERNAL`, unauthenticated registration
+  included; on MongoDB every `q=` search did; and MySQL stored it. Every validated request body,
+  query and path now refuses it with `400 VALIDATION_FAILED` naming the field, and an OpenAPI
+  document's `info` title, version or description with `400 SPEC_INVALID`. A driver refusal of an
+  unstorable character that gets past those checks is also answered `400`, not `500`
+  ([#857](https://github.com/ferrum-edge/ferrum-nexus/issues/857)).
 - **Turning an API's AI agents off restores its `routes` gate on the MCP endpoint.** With agents
   on, the gateway's route validator exempts `/<namespace>/<slug>/mcp` so the MCP gateway can claim
   it. Turning agents off rebuilt the validator from the live one and kept that exemption, so with
