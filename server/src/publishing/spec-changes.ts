@@ -612,8 +612,32 @@ export function compareSpecRevisions(
     location: string;
   }[] = [];
 
-  /** Stand-ins for an omitted `items`; see `compareResolved`. */
-  const omittedItems = new WeakSet<Record<string, unknown>>();
+  /** Stand-ins for an omitted schema; see {@link withOmitted}. */
+  const omittedSchemas = new WeakSet<Record<string, unknown>>();
+
+  /**
+   * `left` and `right`, with an empty stand-in for the one that is omitted
+   * when only one is: an omitted `items` or media type `schema` lets the
+   * value be anything, as `{}` does. A stand-in is made for each pair, so two
+   * places that gain the same schema each report it; and nothing below a
+   * stand-in is compared one-sided again (see `compareResolved`), so the
+   * present side's nested arrays, which may be a chain of references as long
+   * as the document, are summed up by the change at this level.
+   */
+  const withOmitted = (left: unknown, right: unknown): [unknown, unknown] => {
+    if ((left === undefined) === (right === undefined)) return [left, right];
+    const omitted: Record<string, unknown> = {};
+    omittedSchemas.add(omitted);
+    return [left ?? omitted, right ?? omitted];
+  };
+
+  // Parameter pairs whose `content` was compared, so a shared parameter costs
+  // its content once and a unit at every later operation, as one written with
+  // `schema` does.
+  const comparedParameterContent = new WeakMap<
+    Record<string, unknown>,
+    WeakSet<Record<string, unknown>>
+  >();
 
   /** Mark a pair compared, answering whether it already was. */
   const alreadyCompared = (
@@ -858,21 +882,15 @@ export function compareSpecRevisions(
       compareSchema(fromItems, toItems, place, `${path}[]`, direction);
     } else if (
       (fromItems !== undefined || toItems !== undefined) &&
-      !omittedItems.has(left) &&
-      !omittedItems.has(right) &&
+      !omittedSchemas.has(left) &&
+      !omittedSchemas.has(right) &&
       mayBeArray(left) &&
       mayBeArray(right)
     ) {
-      // An omitted `items` lets the elements be anything, as `items: {}`
-      // does, so `{ type: array }` to `{ type: array, items: { type: string } }`
-      // is compared as that, against an empty stand-in made for this pair:
-      // two operations that add the same `items` each report it. The
-      // stand-in's own `items` is never compared again (it has none), so the
-      // present side's nested arrays, which may be a chain of references as
-      // long as the document, are summed up by the change at this level.
-      const omitted: Record<string, unknown> = {};
-      omittedItems.add(omitted);
-      compareSchema(fromItems ?? omitted, toItems ?? omitted, place, `${path}[]`, direction);
+      // `{ type: array }` to `{ type: array, items: { type: string } }` is
+      // compared as `items: {}` to `items: { type: string }`.
+      const [fromSchema, toSchema] = withOmitted(fromItems, toItems);
+      compareSchema(fromSchema, toSchema, place, `${path}[]`, direction);
     }
 
     // Read whether or not there are properties: `required` may name members
@@ -1015,7 +1033,8 @@ export function compareSpecRevisions(
       }
       const previous = from.get(media);
       if (isRecord(previous) && isRecord(value)) {
-        compareSchema(own(previous, 'schema'), own(value, 'schema'), mediaPlace, '', direction);
+        const [fromSchema, toSchema] = withOmitted(own(previous, 'schema'), own(value, 'schema'));
+        compareSchema(fromSchema, toSchema, mediaPlace, '', direction);
       }
     }
     for (const media of from.keys()) {
@@ -1046,6 +1065,16 @@ export function compareSpecRevisions(
       compareSchema(own(previous, 'schema'), own(parameter, 'schema'), place, '', 'parameter');
       return;
     }
+    let compared = comparedParameterContent.get(previous);
+    if (compared?.has(parameter)) {
+      spend(1);
+      return;
+    }
+    if (!compared) {
+      compared = new WeakSet();
+      comparedParameterContent.set(previous, compared);
+    }
+    compared.add(parameter);
     if (fromContent !== null && toContent !== null) {
       compareContent(previous, parameter, place, place.location, 'parameter');
       return;
@@ -1055,13 +1084,16 @@ export function compareSpecRevisions(
     for (const [media, value] of content) {
       const mediaPlace: Place = { ...place, location: `${place.location} ${media}` };
       const mediaSchema = isRecord(value) ? own(value, 'schema') : undefined;
-      if (fromContent !== null) {
-        record(mediaPlace, 'media_type_removed', 'breaking');
-        compareSchema(mediaSchema, own(parameter, 'schema'), place, '', 'parameter');
-      } else {
-        record(mediaPlace, 'media_type_added', 'breaking');
-        compareSchema(own(previous, 'schema'), mediaSchema, place, '', 'parameter');
-      }
+      const [fromSchema, toSchema] =
+        fromContent !== null
+          ? withOmitted(mediaSchema, own(parameter, 'schema'))
+          : withOmitted(own(previous, 'schema'), mediaSchema);
+      record(
+        mediaPlace,
+        fromContent !== null ? 'media_type_removed' : 'media_type_added',
+        'breaking',
+      );
+      compareSchema(fromSchema, toSchema, place, '', 'parameter');
     }
   };
 

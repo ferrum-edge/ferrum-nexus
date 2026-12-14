@@ -1204,6 +1204,77 @@ describe('consumer-facing revision comparison: keywords one revision omits', () 
     assert.equal(report.counts.operations_changed, 2);
   });
 
+  it('reads an omitted media type schema as any value, not as invalid', () => {
+    const at = 'POST /orders | parameter | query filter application/json';
+    const filtered = (media: Document): Document =>
+      document({
+        '/orders': {
+          post: {
+            parameters: [{ in: 'query', name: 'filter', content: { 'application/json': media } }],
+            responses: { '200': {} },
+          },
+        },
+      });
+    // Dropping the schema accepts more; dropping `{}` changes nothing.
+    assert.deepEqual(lines(compareSpecRevisions(filtered({ schema: text }), filtered({}))), [
+      `non_breaking | schema_type_changed | ${at} | `,
+    ]);
+    assert.deepEqual(lines(compareSpecRevisions(filtered({ schema: {} }), filtered({}))), []);
+    // The same for a request body's media type.
+    const body = (media: Document): Document =>
+      document({
+        '/orders': {
+          post: {
+            requestBody: { content: { 'application/json': media } },
+            responses: { '200': {} },
+          },
+        },
+      });
+    assert.deepEqual(lines(compareSpecRevisions(body({}), body({ schema: text }))), [
+      `breaking | schema_type_changed | ${SENT} | `,
+    ]);
+  });
+
+  it('pays for shared `content` parameters once, as for shared `schema` ones', () => {
+    const paths = 1_000;
+    const shared = 25;
+    const build = (form: 'schema' | 'content', last: string): Document => {
+      const items: Document = {};
+      for (let index = 0; index < paths; index += 1) {
+        const type = index === paths - 1 ? last : 'string';
+        const parameters = Array.from({ length: shared }, (_, position) => {
+          const schema = { type: position === 0 ? type : 'string' };
+          return {
+            in: 'query',
+            name: `p${position}`,
+            ...(form === 'schema' ? { schema } : { content: { 'application/json': { schema } } }),
+          };
+        });
+        items[`/p${index}`] = {
+          parameters,
+          get: { responses: { '200': {} } },
+          post: { responses: { '200': {} } },
+        };
+      }
+      return document(items);
+    };
+    const cost = (form: 'schema' | 'content'): { units: number; report: SpecChangeReport } => {
+      const counters = stats();
+      const report = compareSpecRevisions(build(form, 'string'), build(form, 'integer'), {
+        stats: counters,
+      });
+      return { units: counters.units, report };
+    };
+    const direct = cost('schema');
+    const content = cost('content');
+    // Two entry units and the schema unit for each distinct pair, the same
+    // single unit as a `schema` parameter at every later operation.
+    assert.ok(content.units <= direct.units + 2 * paths * shared, `${content.units}`);
+    assert.equal(content.report.complete, true);
+    assert.equal(content.report.counts.breaking, 1);
+    assert.equal(content.report.changes[0]?.operation?.path, `/p${paths - 1}`);
+  });
+
   it('stops at one level below an omitted `items`, however long the chain it gains', () => {
     const length = 3_000;
     const schemas: Document = {};

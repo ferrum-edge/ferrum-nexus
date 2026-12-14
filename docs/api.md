@@ -2003,8 +2003,8 @@ the previous revision may fail against the new one:
 
 The comparison reads types (with `nullable`), properties, `required` (including
 names a schema requires without declaring them, as in
-`allOf: [{ $ref: … }, { required: [id] }]`), enums, `items` (an omitted `items`
-counts as `items: {}`, any value) and `oneOf`/`anyOf`/`allOf` entries, and a
+`allOf: [{ $ref: … }, { required: [id] }]`), enums, `items` (an omitted `items`,
+like a media type's omitted `schema`, counts as `{}`: any value) and `oneOf`/`anyOf`/`allOf` entries, and a
 parameter's schema whether it is written as `schema` or under `content`.
 `schema_composition_changed` is judged from the number of entries: a
 `oneOf`, `anyOf` or `allOf` that appears restricts the schema and one that
