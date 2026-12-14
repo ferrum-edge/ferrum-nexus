@@ -412,6 +412,8 @@ describe('restoring a missing gateway deployment', () => {
     harness.edge.queueFailure(503, { error: 'unavailable' }, `/proxies/${originalProxyId}`, 'GET');
     const response = await restore(provider, apiId);
     assert.equal(response.statusCode, 502, response.body);
+    // An answer, if an error one: `EDGE_ERROR`, not `EDGE_UNAVAILABLE` (#825).
+    assert.equal(response.json<{ error: { code: string } }>().error.code, 'EDGE_ERROR');
 
     const row = await harness.store.apis.findById(apiId);
     assert.equal(row?.ferrum_proxy_id, originalProxyId, 'the reference is untouched');
@@ -422,6 +424,20 @@ describe('restoring a missing gateway deployment', () => {
       1,
       'no second proxy was built beside the live one',
     );
+  });
+
+  it('answers 502 EDGE_UNAVAILABLE for a gateway that does not answer at all (#825)', async () => {
+    await harness.edge.stop();
+    try {
+      const response = await restore(provider, apiId);
+      assert.equal(response.statusCode, 502, response.body);
+      assert.equal(response.json<{ error: { code: string } }>().error.code, 'EDGE_UNAVAILABLE');
+    } finally {
+      await harness.edge.start();
+    }
+    const row = await harness.store.apis.findById(apiId);
+    assert.equal(row?.ferrum_proxy_id, originalProxyId, 'the reference is untouched');
+    assert.equal(row?.gateway_state, 'deployed', 'and so is the deployment state');
   });
 
   it('refuses to rebuild on top of a proxy that is already serving', async () => {

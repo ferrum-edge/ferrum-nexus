@@ -331,6 +331,21 @@ describe('health endpoints', () => {
     assert.ok(!anonymous.body.includes('policy-secret-canary'));
   });
 
+  it('reports a public-only gateway as guaranteed under the private opt-out too (#822)', async (t) => {
+    // docs/operations.md: the guarantee is the gateway's; the opt-out neither
+    // creates it nor hides it.
+    const optedOut = await buildTestApp({ env: { NEXUS_ALLOW_PRIVATE_UPSTREAMS: 'true' } });
+    t.after(() => optedOut.close());
+    const admin = await optedOut.registerUser();
+    const health = await optedOut.authed(admin, { method: 'GET', url: '/api/health/edge' });
+    assert.equal(health.json<EdgeHealth>().status, 'ok');
+    assert.equal(health.json<EdgeHealth>().public_egress_guaranteed, true);
+    assert.deepEqual(await optedOut.edgeClient.assertBackendEgress(), {
+      egress_profile: 'public-guaranteed',
+      enforcement_scope: 'local-data-plane',
+    });
+  });
+
   it('grants the public egress guarantee only to a local public-only data plane', async (t) => {
     // A public-mode control plane only admits configuration; remote data planes
     // serve the traffic. Schema 2 reports it as not guaranteed, and without

@@ -45,6 +45,31 @@ notes remain at their respective git tags.
   "`<NAME>` must be one of 1, true, yes, on, 0, false, no, off" instead of "must be true or
   false", which named only two of the eight accepted spellings
   ([#846](https://github.com/ferrum-edge/ferrum-nexus/issues/846)).
+- **Operations guide and API reference corrections.** Behaviour is unchanged;
+  the docs now match it, and new tests pin the claims the test suite can
+  exercise:
+  - a stored email template the link policy refuses is replaced by the built-in
+    template, not dropped (`docs/api.md`,
+    [#815](https://github.com/ferrum-edge/ferrum-nexus/issues/815));
+  - the single sign-on field table's defaults apply to `NEXUS_OIDC_PROVIDERS`
+    only; `PUT /api/admin/sso` takes every field
+    ([#817](https://github.com/ferrum-edge/ferrum-nexus/issues/817));
+  - a credential rotation's append is unconditional; only its delete carries
+    `If-Match` ([#819](https://github.com/ferrum-edge/ferrum-nexus/issues/819));
+  - `FERRUM_RATE_LIMIT_REDIS_URL` is validated whenever it is set, in `local`
+    mode too ([#821](https://github.com/ferrum-edge/ferrum-nexus/issues/821));
+  - under `NEXUS_ALLOW_PRIVATE_UPSTREAMS=true` a gateway that guarantees
+    public-only egress is still reported as guaranteed
+    ([#822](https://github.com/ferrum-edge/ferrum-nexus/issues/822));
+  - a stranded proxy from a failed publish blocks a retry of the same slug until
+    an operator deletes it
+    ([#824](https://github.com/ferrum-edge/ferrum-nexus/issues/824));
+  - `restore-gateway` against an unreachable gateway answers
+    `502 EDGE_UNAVAILABLE` ([#825](https://github.com/ferrum-edge/ferrum-nexus/issues/825));
+  - node-postgres verifies the server certificate for `sslmode=require`; how to
+    trust a private CA ([#826](https://github.com/ferrum-edge/ferrum-nexus/issues/826));
+  - the key-replacement runbook no longer describes a startup refusal v1 does
+    not have ([#827](https://github.com/ferrum-edge/ferrum-nexus/issues/827)).
 - The provider's revision review and rollback comparison now read a path that is
   a Path Item `$ref` through its reference chain, as the gateway and the upload
   checks do. Removing a referenced Path Item is listed as a removed operation
