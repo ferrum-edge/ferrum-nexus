@@ -14,8 +14,13 @@ const ROUTE_PARAMETER = /\$(\w+)/g;
 
 const clients: QueryClient[] = [];
 
-export function renderPage(element: ReactElement): RenderResult & { client: QueryClient } {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+export function renderPage(
+  element: ReactElement,
+  options: { staleTime?: number } = {},
+): RenderResult & { client: QueryClient } {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: options.staleTime ?? 0 } },
+  });
   clients.push(client);
   const wrapper = ({ children }: { children: ReactNode }): ReactElement => (
     <QueryClientProvider client={client}>
