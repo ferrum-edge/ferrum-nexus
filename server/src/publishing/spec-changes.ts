@@ -676,7 +676,13 @@ export function compareSpecRevisions(
   /** A schema that is not an object: an OpenAPI 3.1 boolean schema, or junk. */
   const describeValue = (value: unknown): string => {
     const ref = refOf(value);
-    if (ref !== null) return clipSpecText(`$ref ${ref}`);
+    // Cut before it is joined, so a long reference costs no more than a short
+    // one; the text is the same.
+    if (ref !== null) {
+      return clipSpecText(
+        `$ref ${ref.length > MAX_SPEC_CHANGE_TEXT ? ref.slice(0, MAX_SPEC_CHANGE_TEXT) : ref}`,
+      );
+    }
     if (typeof value === 'boolean') return value ? 'any' : 'nothing';
     if (isRecord(value)) return describeTypes(typesOf(value, stats));
     return 'invalid';
@@ -1061,8 +1067,9 @@ export function compareSpecRevisions(
       }
       onPath.add(node);
       path.push(node);
-      // Only a reference followed costs more than the media type already did.
-      spend(1);
+      // Not charged to the budget: like the shared reference resolver, each
+      // object is read once per side, however many references reach it, so
+      // this work grows with the document alone.
       node = resolveOpenApiPointer(document, ref);
     }
     for (let index = path.length - 1; index >= 0; index -= 1) {
@@ -1073,6 +1080,8 @@ export function compareSpecRevisions(
     return chain !== null && chain.hops <= MAX_OPENAPI_REF_HOPS ? chain.read : null;
   };
 
+  const samePairs = new WeakMap<object, WeakMap<object, boolean>>();
+
   /**
    * Whether two values that cannot be read are written the same: the same
    * reference, compared whole (a description of it is cut), or the same
@@ -1081,8 +1090,23 @@ export function compareSpecRevisions(
   const sameUnreadable = (left: unknown, right: unknown): boolean => {
     const leftRef = refOf(left);
     const rightRef = refOf(right);
-    if (leftRef !== null || rightRef !== null) return leftRef === rightRef;
-    return describeValue(left) === describeValue(right);
+    if (leftRef === null && rightRef === null) return describeValue(left) === describeValue(right);
+    if (leftRef === null || rightRef === null) return false;
+    // Two long references are compared once per pair of objects, however
+    // many operations reach them.
+    const byRight = isRecord(left) ? samePairs.get(left) : undefined;
+    const known = isRecord(right) ? byRight?.get(right) : undefined;
+    if (known !== undefined) return known;
+    const same = leftRef === rightRef;
+    if (isRecord(left) && isRecord(right)) {
+      let pairs = samePairs.get(left);
+      if (pairs === undefined) {
+        pairs = new WeakMap();
+        samePairs.set(left, pairs);
+      }
+      pairs.set(right, same);
+    }
+    return same;
   };
 
   /** Whether a parameter's own `schema` can be read. */
@@ -1098,15 +1122,15 @@ export function compareSpecRevisions(
    */
   const recordUnreadable = (
     place: Place,
-    fromText: string,
-    toText: string,
+    fromText: () => string,
+    toText: () => string,
     same: boolean,
   ): void => {
     if (same) return;
     record(place, 'schema_type_changed', 'breaking', {
       schemaPath: '',
-      from: fromText,
-      to: toText,
+      from: fromText(),
+      to: toText(),
     });
   };
 
@@ -1147,8 +1171,8 @@ export function compareSpecRevisions(
       } else {
         recordUnreadable(
           mediaPlace,
-          describeMedia(beforeRefs, earlier, previous),
-          describeMedia(afterRefs, value, current),
+          () => describeMedia(beforeRefs, earlier, previous),
+          () => describeMedia(afterRefs, value, current),
           previous === null && current === null && sameUnreadable(earlier, value),
         );
       }
@@ -1199,13 +1223,13 @@ export function compareSpecRevisions(
     const removed = fromContent !== null;
     const written = removed ? own(parameter, 'schema') : own(previous, 'schema');
     const writtenRefs = removed ? afterRefs : beforeRefs;
-    const schemaText = describeSchema(writtenRefs, written);
+    const schemaText = (): string => describeSchema(writtenRefs, written);
     const writtenReadable = schemaReadable(writtenRefs, written);
     spend(content.size + 1);
     if (content.size === 0) {
       // `content` with no media type says nothing about the value: an invalid
       // document, reported as the schema it replaces or is replaced by.
-      const contentText = describeValue(undefined);
+      const contentText = (): string => describeValue(undefined);
       const [fromText, toText] = removed ? [contentText, schemaText] : [schemaText, contentText];
       recordUnreadable(
         place,
@@ -1220,7 +1244,7 @@ export function compareSpecRevisions(
       record(mediaPlace, removed ? 'media_type_removed' : 'media_type_added', 'breaking');
       const read = mediaSchemaOf(removed ? 'before' : 'after', value);
       if (read === null) {
-        const mediaText = describeValue(value);
+        const mediaText = (): string => describeValue(value);
         const [fromText, toText] = removed ? [mediaText, schemaText] : [schemaText, mediaText];
         recordUnreadable(
           place,

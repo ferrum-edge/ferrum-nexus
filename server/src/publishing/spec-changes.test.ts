@@ -1491,6 +1491,57 @@ describe('consumer-facing revision comparison: keywords one revision omits', () 
     );
   });
 
+  it('reads a long media reference chain once per side, outside the budget', () => {
+    const links = 10_000;
+    const mediaTypes: Document = {};
+    for (let index = 0; index < links; index += 1) {
+      mediaTypes[`L${index}`] = { $ref: `#/components/mediaTypes/L${index + 1}` };
+    }
+    mediaTypes[`L${links}`] = { schema: text };
+    const build = (withRemoved: boolean): Document => {
+      const paths: Document = {};
+      for (let index = 0; index < 200; index += 1) {
+        paths[`/o${index}`] = {
+          post: {
+            requestBody: {
+              content: { 'application/json': { $ref: `#/components/mediaTypes/L${index}` } },
+            },
+            responses: { '200': {} },
+          },
+        };
+      }
+      if (withRemoved) paths['/gone'] = { get: { responses: { '200': {} } } };
+      return document(paths, { mediaTypes }, { openapi: '3.2.0' });
+    };
+    // The chain is read once per side, as the shared reference resolver
+    // reads one, so its 10,000 links do not spend the comparison's budget.
+    const report = compareSpecRevisions(build(true), build(false), { unitLimit: 5_000 });
+    assert.equal(report.complete, true);
+    assert.deepEqual(lines(report), [
+      'breaking | operation_removed | GET /gone | operation | - | -',
+    ]);
+  });
+
+  it('describes a long unreadable media reference as a short one is, cut', () => {
+    const body = (ref: string): Document =>
+      document(
+        {
+          '/orders': {
+            post: {
+              requestBody: { content: { 'application/json': { $ref: ref } } },
+              responses: { '200': {} },
+            },
+          },
+        },
+        {},
+        { openapi: '3.2.0' },
+      );
+    const long = `#/components/mediaTypes/${'x'.repeat(512 * 1024)}`;
+    const [change] = compareSpecRevisions(body(long), body(`${long}B`)).changes;
+    assert.equal(change?.from, `$ref ${long}`.slice(0, MAX_SPEC_CHANGE_TEXT - 1) + '…');
+    assert.equal(change?.to, change?.from);
+  });
+
   it('reports a parameter that switches to a `content` it cannot read', () => {
     const at = 'POST /orders | parameter | query filter';
     const filtered = (parameter: Document): Document =>
