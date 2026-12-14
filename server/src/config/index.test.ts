@@ -69,7 +69,7 @@ describe('loadConfig', () => {
         env: baseEnv({ NEXUS_PORT: '1e3', NEXUS_ALLOW_PRIVATE_UPSTREAMS: 'sometimes' }),
         problems: [
           'NEXUS_PORT must be an integer between 0 and 65535',
-          'NEXUS_ALLOW_PRIVATE_UPSTREAMS must be true or false',
+          'NEXUS_ALLOW_PRIVATE_UPSTREAMS must be one of 1, true, yes, on, 0, false, no, off',
         ],
       },
     ];
@@ -479,7 +479,11 @@ describe('loadConfig', () => {
       loadConfig(baseEnv({ NEXUS_DB_ALLOW_STANDALONE: 'no' })).db.allowStandalone,
       false,
     );
-    expectConfigError(baseEnv({ NEXUS_DB_ALLOW_STANDALONE: 'maybe' }), 'true or false');
+    // The refusal names every accepted spelling, not just two of them (#846).
+    expectConfigError(
+      baseEnv({ NEXUS_DB_ALLOW_STANDALONE: 'maybe' }),
+      'NEXUS_DB_ALLOW_STANDALONE must be one of 1, true, yes, on, 0, false, no, off',
+    );
   });
 
   it('trusts no proxy unless one is named', () => {
@@ -595,7 +599,10 @@ describe('loadConfig', () => {
       loadConfig(baseEnv({ NEXUS_ENV: 'production', NEXUS_COOKIE_SECURE: 'off' })).cookieSecure,
       false,
     );
-    expectConfigError(baseEnv({ NEXUS_COOKIE_SECURE: 'maybe' }), 'NEXUS_COOKIE_SECURE');
+    expectConfigError(
+      baseEnv({ NEXUS_COOKIE_SECURE: 'maybe' }),
+      'NEXUS_COOKIE_SECURE must be one of 1, true, yes, on, 0, false, no, off',
+    );
   });
 
   it('defaults rate-limit counters to local and takes a Redis endpoint', () => {
@@ -671,7 +678,7 @@ describe('loadConfig', () => {
     );
     expectConfigError(
       baseEnv({ NEXUS_ALLOW_PRIVATE_UPSTREAMS: 'sometimes' }),
-      'NEXUS_ALLOW_PRIVATE_UPSTREAMS must be true or false',
+      'NEXUS_ALLOW_PRIVATE_UPSTREAMS must be one of 1, true, yes, on, 0, false, no, off',
     );
   });
 

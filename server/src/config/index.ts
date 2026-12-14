@@ -549,6 +549,11 @@ export interface NexusConfig {
 
 /* ── Parsing helpers ────────────────────────────────────────────────────── */
 
+const TRUE_SPELLINGS = ['1', 'true', 'yes', 'on'];
+const FALSE_SPELLINGS = ['0', 'false', 'no', 'off'];
+/** The refusal for a boolean variable names every spelling it accepts. */
+const BOOLEAN_PROBLEM = `must be one of ${[...TRUE_SPELLINGS, ...FALSE_SPELLINGS].join(', ')}`;
+
 const boolish = (defaultValue: boolean): z.ZodType<boolean, string | undefined> =>
   z
     .string()
@@ -556,9 +561,9 @@ const boolish = (defaultValue: boolean): z.ZodType<boolean, string | undefined> 
     .transform((raw, ctx) => {
       if (raw === undefined || raw.trim() === '') return defaultValue;
       const value = raw.trim().toLowerCase();
-      if (['1', 'true', 'yes', 'on'].includes(value)) return true;
-      if (['0', 'false', 'no', 'off'].includes(value)) return false;
-      ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'must be true or false' });
+      if (TRUE_SPELLINGS.includes(value)) return true;
+      if (FALSE_SPELLINGS.includes(value)) return false;
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: BOOLEAN_PROBLEM });
       return z.NEVER;
     });
 
@@ -1087,9 +1092,9 @@ function parseBoolish(
 ): boolean {
   if (raw === undefined || raw.trim() === '') return defaultValue;
   const value = raw.trim().toLowerCase();
-  if (['1', 'true', 'yes', 'on'].includes(value)) return true;
-  if (['0', 'false', 'no', 'off'].includes(value)) return false;
-  problems.push(`${name} must be true or false`);
+  if (TRUE_SPELLINGS.includes(value)) return true;
+  if (FALSE_SPELLINGS.includes(value)) return false;
+  problems.push(`${name} ${BOOLEAN_PROBLEM}`);
   return defaultValue;
 }
 
