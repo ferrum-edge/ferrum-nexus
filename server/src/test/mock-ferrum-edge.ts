@@ -379,6 +379,13 @@ export interface MockFerrumEdge {
    */
   setConsumerTagIssued(issued: boolean): void;
   /**
+   * Whether `POST /plugins/config` for a proxy-scoped config also appends its
+   * association to that proxy's `plugins[]`, as Edge v1.1.0 does in the same
+   * transaction (ferrum-edge #4611). Off by default, so most tests see the
+   * association written by Nexus itself. `reset()` turns it off.
+   */
+  setAssociateOnCreate(associate: boolean): void;
+  /**
    * The `deployment-v1-` token Edge v0.9.12 would have issued for the namespace's
    * current state (its `deployment_snapshot.v1` MAC domain). Well-formed, but
    * Edge v0.9.13 refuses it with `412`.
@@ -1696,6 +1703,7 @@ export function createMockFerrumEdge(options: MockFerrumEdgeOptions): MockFerrum
   let egressPolicyDate: string | null | undefined;
   let deploymentSnapshotTooLarge = false;
   let consumerTagIssued = true;
+  let associateOnCreate = false;
   /**
    * Responses whose acknowledgement is being dropped, keyed by the response
    * object the handler will eventually write to.
@@ -3403,6 +3411,16 @@ export function createMockFerrumEdge(options: MockFerrumEdgeOptions): MockFerrum
           updated_at: nowIso(),
         };
         pluginConfigs.set(key(namespace, String(config.id)), config);
+        const owner =
+          associateOnCreate && body.scope === 'proxy' && typeof body.proxy_id === 'string'
+            ? proxies.get(key(namespace, body.proxy_id))
+            : undefined;
+        if (owner) {
+          const listed = (owner.plugins as { plugin_config_id: string }[] | undefined) ?? [];
+          if (!listed.some((entry) => entry.plugin_config_id === config.id)) {
+            owner.plugins = [...listed, { plugin_config_id: String(config.id) }];
+          }
+        }
         return send(res, 201, config);
       }
       return fail(res, 405, 'Method not allowed');
@@ -4010,6 +4028,9 @@ export function createMockFerrumEdge(options: MockFerrumEdgeOptions): MockFerrum
     setConsumerTagIssued(issued): void {
       consumerTagIssued = issued;
     },
+    setAssociateOnCreate(associate): void {
+      associateOnCreate = associate;
+    },
     previousReleaseDeploymentTag(namespace): string {
       const current = deploymentSnapshot(namespace);
       return deploymentTag('deployment_snapshot.v1', namespace, current.evidence);
@@ -4043,6 +4064,7 @@ export function createMockFerrumEdge(options: MockFerrumEdgeOptions): MockFerrum
       egressPolicyDate = undefined;
       deploymentSnapshotTooLarge = false;
       consumerTagIssued = true;
+      associateOnCreate = false;
       consumers.clear();
       proxies.clear();
       upstreams.clear();

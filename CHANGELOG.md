@@ -108,6 +108,14 @@ notes remain at their respective git tags.
   its address at registration, because a registration verification link is not a trusted proof.
   The behaviour is unchanged; the guide now says so, and a test pins it
   ([#810](https://github.com/ferrum-edge/ferrum-nexus/issues/810)).
+- **Architecture and security doc corrections.** The publish write sequence in
+  `docs/architecture.md` no longer lists a separate association `PUT`: against
+  Edge v1.1.0 the configs are associated when created, so a publish is three
+  steps and a `routes` publish never writes `PUT /proxies/{id}`
+  ([#828](https://github.com/ferrum-edge/ferrum-nexus/issues/828)). The
+  threat model in `docs/security.md` now names every route an anonymous caller
+  can read, including the CAPTCHA and single sign-on configuration
+  ([#829](https://github.com/ferrum-edge/ferrum-nexus/issues/829)).
 - **A sender written with a leading-zero IPv4 literal is sent in plain decimal
   everywhere.** With `NEXUS_EMAIL_FROM=portal@[192.000.002.001]` (or the same
   value in **Admin → Settings → Email**) only `MAIL FROM` carried
