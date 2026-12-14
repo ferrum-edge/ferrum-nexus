@@ -712,10 +712,11 @@ has (Edge v1.1.0; see [below](#the-listen-path-is-written-last)). If any
 step fails it **rolls back what it created**, best effort, and rethrows: the
 proxy first (which cascades its configs, association rows and, for `routes`,
 the spec), then any config the cascade missed. Nexus rows are written last, so
-a failed publish leaves nothing on the Nexus side. If the proxy delete fails,
-the proxy stays on the gateway with every plugin attached, so it stays gated,
-and `api.publish_rollback` records it with `withdrawn: false` (see the
-operations guide's repairs).
+a failed publish leaves nothing on the Nexus side. If the proxy delete cannot
+be confirmed, the proxy stays on the gateway with whatever plugins it had by
+then (all of them once it has been cut over to its public path; before that it
+is still on its unguessable staging path), and `api.publish_rollback` records
+it with `withdrawn: false` (see the operations guide's repairs).
 
 ```
 apis row ─── proxy          name `nexus-<slug>`, listen_path `/<namespace>/<slug>`
