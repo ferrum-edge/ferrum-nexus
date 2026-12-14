@@ -1207,7 +1207,7 @@ describe('recursive schemas under routes enforcement (#856)', () => {
     );
   });
 
-  it('walks a paths entry named like an extension, as the gateway does', () => {
+  it('walks a paths entry named like an extension, as the gateway does, and keeps it', () => {
     const document = answering(
       { type: 'string' },
       {
@@ -1225,18 +1225,18 @@ describe('recursive schemas under routes enforcement (#856)', () => {
       note: 'kept',
     };
     assert.equal(hasOperationReferenceCycle(document), true);
+    // The skeleton keeps it as written: another path may `$ref` into it.
     const skeleton = routeSkeleton(document);
-    assert.deepEqual((skeleton.paths as Record<string, unknown>)['x-hidden'], {
-      get: STUB,
-      note: 'kept',
-    });
-    assert.equal(hasOperationReferenceCycle(skeleton), false);
+    assert.equal(
+      (skeleton.paths as Record<string, unknown>)['x-hidden'],
+      (document.paths as Record<string, unknown>)['x-hidden'],
+    );
   });
 
   it('keys parameters without copying a long name once per reference', (t) => {
     // A sibling `name` overrides the referenced one (as the gateway reads it)
     // and is not held to the upload's parameter name limit.
-    const name = 'n'.repeat(100_000);
+    let name = 'n'.repeat(4_000);
     const references = 2_000;
     const paths: Record<string, unknown> = {};
     for (let index = 0; index < references; index += 1) {
@@ -1276,6 +1276,10 @@ describe('recursive schemas under routes enforcement (#856)', () => {
       [...serialized, ...lowered].every((length) => length < 1_000),
       `copied ${Math.max(...serialized, ...lowered)} code units at once`,
     );
+    // A name too long to be a map key (V8 hashes one over 16,383 code units
+    // by its length alone) ends the check, and the document goes whole.
+    name = 'n'.repeat(20_000);
+    assert.equal(hasOperationReferenceCycle(build('query')), false);
   });
 
   it('indexes a component whose name is a keyword elsewhere', () => {
@@ -1329,6 +1333,58 @@ describe('recursive schemas under routes enforcement (#856)', () => {
       document.openapi = openapi;
       assert.equal(hasOperationReferenceCycle(document), true, openapi);
     }
+  });
+
+  it('gives up on a key too long to hash, whatever holds it', () => {
+    const long = `https://example.org/${'a'.repeat(5_000)}`;
+    // A resource URI, an anchor and a reference: each too long ends the check.
+    const tree = { $id: long, properties: { child: { $ref: '#' } } };
+    assert.equal(hasOperationReferenceCycle(answering(tree)), false);
+    assert.equal(
+      hasOperationReferenceCycle({ ...answering({ ...tree, $id: 'https://example.org/t' }) }),
+      true,
+    );
+    const anchor = 'A'.repeat(5_000);
+    assert.equal(
+      hasOperationReferenceCycle(
+        answering(
+          { $ref: '#Node' },
+          {
+            schemas: { Node: { $anchor: anchor, items: { $ref: `#${anchor}` } } },
+          },
+        ),
+      ),
+      false,
+    );
+  });
+
+  it('reads a schema shared by a YAML alias against each base it sits under', () => {
+    // `{ $ref: 'node' }` is one object under two `$id` bases: under `/a/` it
+    // names a plain schema, under `/b/` the schema that holds it. Edge sees
+    // two copies, and the second loops.
+    const shared = { $ref: 'node' };
+    const schemas = {
+      A: {
+        $id: 'https://example.org/a/root',
+        properties: { x: shared },
+        $defs: { node: { $id: 'https://example.org/a/node', type: 'string' } },
+      },
+      B: { $id: 'https://example.org/b/node', properties: { y: shared } },
+    };
+    const document = answering(
+      { allOf: [{ $ref: '#/components/schemas/A' }, { $ref: '#/components/schemas/B' }] },
+      { schemas },
+    );
+    assert.equal(hasOperationReferenceCycle(document), true);
+    // The same with B walked first.
+    const reversed = answering(
+      { allOf: [{ $ref: '#/components/schemas/B' }, { $ref: '#/components/schemas/A' }] },
+      { schemas },
+    );
+    assert.equal(hasOperationReferenceCycle(reversed), true);
+    // And the copy under `/a/` alone does not loop.
+    const alone = answering({ $ref: '#/components/schemas/A' }, { schemas });
+    assert.equal(hasOperationReferenceCycle(alone), false);
   });
 
   it('submits only the routes of a document with a recursive schema', () => {

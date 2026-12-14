@@ -485,8 +485,17 @@ export interface ReferenceCycleMeter {
   readonly budget?: number;
 }
 
-/** Thrown inside the detector when the step budget runs out. */
-const BUDGET_EXHAUSTED: unique symbol = Symbol('budget exhausted');
+/**
+ * The longest URI, anchor, reference or parameter name or location the
+ * detector keys a map by. V8 hashes a string longer than 16,383 code units by
+ * its length alone, so many such keys of one length would make every lookup
+ * compare them all; a document with a longer one is not checked (as when the
+ * budget runs out). No real document comes near it.
+ */
+const MAX_KEY_TEXT = 4_096;
+
+/** Thrown inside the detector when it stops: its budget ran out, or a key was too long. */
+const GIVE_UP: unique symbol = Symbol('give up');
 
 /**
  * Whether Edge's importer would re-enter a schema reference it is expanding:
@@ -527,7 +536,8 @@ const BUDGET_EXHAUSTED: unique symbol = Symbol('budget exhausted');
  * referenced. A Path Item's parameters are merged once per operation they
  * reach, which a document can multiply; every step is charged against
  * `meter.budget` ({@link REFERENCE_CYCLE_STEP_BUDGET}), and a call that runs
- * out answers `false`: the document is submitted whole, as it was before
+ * out, or meets a URI, anchor, reference or parameter name longer than
+ * {@link MAX_KEY_TEXT}, answers `false`: the document is submitted whole, as it was before
  * this check existed, so the gateway decides, the selected enforcement is
  * unchanged, and the answer for a given document never changes.
  */
@@ -538,12 +548,12 @@ export function hasOperationReferenceCycle(
   const budget = meter.budget ?? REFERENCE_CYCLE_STEP_BUDGET;
   const charge = (steps = 1): void => {
     meter.steps += steps;
-    if (meter.steps > budget) throw BUDGET_EXHAUSTED;
+    if (meter.steps > budget) throw GIVE_UP;
   };
   try {
     return findOperationReferenceCycle(document, charge);
   } catch (error) {
-    if (error === BUDGET_EXHAUSTED) return false;
+    if (error === GIVE_UP) return false;
     throw error;
   }
 }
@@ -552,6 +562,11 @@ function findOperationReferenceCycle(
   document: Record<string, unknown>,
   charge: (steps?: number) => void,
 ): boolean {
+  /** `text`, to be used as a map key, or the end of the check when it is too long for one. */
+  const key = (text: string): string => {
+    if (text.length > MAX_KEY_TEXT) throw GIVE_UP;
+    return text;
+  };
   // Edge reads `id` as an identifier and ignores `$anchor` in an OpenAPI 3.0
   // document (JSON Schema draft 4 to 7), and the reverse in 3.1 and later.
   const openapi = ownMember(document, 'openapi');
@@ -602,31 +617,50 @@ function findOperationReferenceCycle(
       }
     }
   }
+  // Indexed once per base it is reached with: a YAML alias may place one
+  // schema in two resources, where Edge sees two copies.
+  const indexed = new Map<object, Set<string>>();
   while (entries.length > 0) {
     charge();
     const { node, base } = entries.pop()!;
-    if (!isRecord(node) || enclosing.has(node)) continue;
-    enclosing.set(node, base);
+    if (!isRecord(node)) continue;
+    let bases = indexed.get(node);
+    if (bases === undefined) {
+      bases = new Set();
+      indexed.set(node, bases);
+    }
+    if (bases.has(base)) continue;
+    bases.add(base);
+    if (!enclosing.has(node)) enclosing.set(node, base);
     let own = base;
     const id = identifier(node);
     if (id !== undefined) {
       charge(textSteps(id.length + base.length));
+      let uri: URL | undefined;
+      key(id);
       try {
-        const uri = new URL(id, base);
-        own = withoutFragment(uri);
+        uri = new URL(id, base);
+      } catch {
+        // Not a URI: Edge refuses the document for it anyway.
+      }
+      if (uri !== undefined) {
+        own = key(withoutFragment(uri));
         if (!resources.has(own)) resources.set(own, node);
         // A fragment-only `$id` (`id`) names a plain-name anchor (OpenAPI
         // 3.0; a later document carrying one is refused by Edge anyway).
-        const name = decodeURIComponent(uri.hash.slice(1));
+        let name = '';
+        try {
+          name = key(decodeURIComponent(uri.hash.slice(1)));
+        } catch (error) {
+          if (error === GIVE_UP) throw error;
+        }
         if (name !== '' && !anchors.has(`${own}#${name}`)) anchors.set(`${own}#${name}`, node);
-      } catch {
-        // Not a URI: Edge refuses the document for it anyway.
       }
     }
     const anchor = legacy ? undefined : ownMember(node, '$anchor');
     if (typeof anchor === 'string') {
       charge(textSteps(own.length + anchor.length));
-      if (!anchors.has(`${own}#${anchor}`)) anchors.set(`${own}#${anchor}`, node);
+      if (!anchors.has(`${own}#${key(anchor)}`)) anchors.set(`${own}#${anchor}`, node);
     }
     for (const child of schemaMembers(node, charge)) entries.push({ node: child, base: own });
   }
@@ -639,14 +673,16 @@ function findOperationReferenceCycle(
     // with `#` is the base itself; any other, the empty one included, is
     // resolved against it.
     charge(textSteps(ref.length + base.length));
+    key(ref);
     const hash = ref.indexOf('#');
     const location = hash === -1 ? ref : ref.slice(0, hash);
     let resource: string;
     let fragment: string;
     try {
-      resource = hash === 0 ? base : withoutFragment(new URL(location, base));
+      resource = hash === 0 ? base : key(withoutFragment(new URL(location, base)));
       fragment = hash === -1 ? '' : decodeURIComponent(ref.slice(hash + 1));
-    } catch {
+    } catch (error) {
+      if (error === GIVE_UP) throw error;
       return null;
     }
     const root = resources.get(resource);
@@ -820,13 +856,13 @@ function findOperationReferenceCycle(
             if (parameter === null) continue;
             const name = ownMember(parameter, 'name');
             const location = ownMember(parameter, 'in');
-            const byName = typeof name === 'string' ? name : null;
+            const byName = typeof name === 'string' ? key(name) : null;
             let byLocation = parameters.get(byName);
             if (byLocation === undefined) {
               byLocation = new Map();
               parameters.set(byName, byLocation);
             }
-            byLocation.set(typeof location === 'string' ? location : null, parameter);
+            byLocation.set(typeof location === 'string' ? key(location) : null, parameter);
           }
         }
         for (const parameter of [...parameters.values()].flatMap((byLocation) => [
@@ -884,9 +920,10 @@ function findOperationReferenceCycle(
     if (id !== undefined) {
       charge(textSteps(id.length + base.length));
       try {
-        own = withoutFragment(new URL(id, base));
-      } catch {
+        own = key(withoutFragment(new URL(key(id), base)));
+      } catch (error) {
         // As above.
+        if (error === GIVE_UP) throw error;
       }
     }
     const next = schemaMembers(schema, charge).map((node) => ({ node, base: own }));
@@ -897,35 +934,50 @@ function findOperationReferenceCycle(
     }
     return next;
   };
+  // By schema and the base it is read against: a YAML alias may place one
+  // schema in two resources, where Edge expands two copies.
   const OPEN = 1;
   const DONE = 2;
-  const state = new Map<object, typeof OPEN | typeof DONE>();
-  const stack: { node: object; next: { node: unknown; base: string }[]; index: number }[] = [];
+  const state = new Map<object, Map<string, typeof OPEN | typeof DONE>>();
+  const stateOf = (node: object, base: string): typeof OPEN | typeof DONE | undefined =>
+    state.get(node)?.get(base);
+  const mark = (node: object, base: string, value: typeof OPEN | typeof DONE): void => {
+    let byBase = state.get(node);
+    if (byBase === undefined) {
+      byBase = new Map();
+      state.set(node, byBase);
+    }
+    byBase.set(base, value);
+  };
+  const stack: {
+    node: object;
+    base: string;
+    next: { node: unknown; base: string }[];
+    index: number;
+  }[] = [];
   for (const root of roots) {
     charge();
-    if (!isRecord(root) || state.has(root)) continue;
-    state.set(root, OPEN);
-    stack.push({
-      node: root,
-      next: subschemas(root, enclosing.get(root) ?? DOCUMENT_URI),
-      index: 0,
-    });
+    if (!isRecord(root)) continue;
+    const rootBase = enclosing.get(root) ?? DOCUMENT_URI;
+    if (stateOf(root, rootBase) !== undefined) continue;
+    mark(root, rootBase, OPEN);
+    stack.push({ node: root, base: rootBase, next: subschemas(root, rootBase), index: 0 });
     while (stack.length > 0) {
       charge();
       const frame = stack[stack.length - 1]!;
       if (frame.index >= frame.next.length) {
-        state.set(frame.node, DONE);
+        mark(frame.node, frame.base, DONE);
         stack.pop();
         continue;
       }
       const { node: child, base } = frame.next[frame.index]!;
       frame.index += 1;
       if (!isRecord(child)) continue;
-      const seen = state.get(child);
+      const seen = stateOf(child, base);
       if (seen === OPEN) return true;
       if (seen === DONE) continue;
-      state.set(child, OPEN);
-      stack.push({ node: child, next: subschemas(child, base), index: 0 });
+      mark(child, base, OPEN);
+      stack.push({ node: child, base, next: subschemas(child, base), index: 0 });
     }
   }
   return false;
@@ -980,9 +1032,11 @@ export function routeSkeleton(document: Record<string, unknown>): Record<string,
             ]),
         )
       : item;
-  // Edge's importer reads every `paths` entry as a Path Item, an `x-` one
-  // included, so each is stubbed (one with no operations or `parameters`
-  // comes out equal).
+  // An `x-` member of the Paths Object is kept as written: another path may
+  // `$ref` into it, so nothing in it may be taken away. A webhook or a
+  // component may be named `x-anything` and is stubbed.
+  const stubPaths = (paths: unknown): unknown =>
+    mapValues(paths, (key, item) => (key.startsWith('x-') ? item : stubItem(item)));
   const stubItems = (items: unknown): unknown => mapValues(items, (_name, item) => stubItem(item));
   const components = ownMember(document, 'components');
   const kept: [string, unknown][] = [];
@@ -996,7 +1050,7 @@ export function routeSkeleton(document: Record<string, unknown>): Record<string,
   }
   return Object.fromEntries(
     Object.entries(document).flatMap(([key, value]): [string, unknown][] => {
-      if (key === 'paths') return [[key, stubItems(value)]];
+      if (key === 'paths') return [[key, stubPaths(value)]];
       if (key === 'webhooks') return [[key, stubItems(value)]];
       if (key !== 'components') return [[key, value]];
       return kept.length === 0 ? [] : [[key, Object.fromEntries(kept)]];
