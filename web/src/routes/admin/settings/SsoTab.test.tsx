@@ -96,6 +96,15 @@ describe('<SsoTab>', () => {
       expect(screen.getByRole('button', { name: 'Save sign-in policy' })).not.toBeDisabled(),
     );
     expect(domains).toHaveValue('typed.example');
+
+    // The edit is kept with the revision it was based on, so its save is
+    // checked against what this page last showed, not the newer settings.
+    fireEvent.click(screen.getByRole('button', { name: 'Save sign-in policy' }));
+    await waitFor(() => expect(adminApi.updateSso).toHaveBeenCalledTimes(2));
+    expect(vi.mocked(adminApi.updateSso).mock.calls[1]?.[0]).toMatchObject({
+      allowed_email_domains: ['typed.example'],
+      expected_revision: { policy: 'policy-1' },
+    });
   });
 
   it('reports a failed first load with a retry instead of spinning forever', async () => {

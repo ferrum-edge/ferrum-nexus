@@ -13,7 +13,7 @@
  * one only when typed.
  */
 
-import { useState, type ReactElement, type ReactNode } from 'react';
+import { useRef, useState, type ReactElement, type ReactNode } from 'react';
 import {
   LOGIN_POLICIES,
   SSO_MAPPABLE_ROLES,
@@ -201,6 +201,11 @@ function PolicyCard({ settings }: { settings: SsoAdminSettingsResponse }): React
   const [base, setBase] = useState(settings.revision.policy);
   const breakGlass = settings.break_glass_local_login;
 
+  // The fields as they are now, for a save's success handler, which runs
+  // with the values of the render that started it.
+  const latest = useRef({ policy, domains, deprovision });
+  latest.current = { policy, domains, deprovision };
+
   const save = (): void => {
     const sent = { policy, domains, deprovision };
     update.mutate(
@@ -212,18 +217,24 @@ function PolicyCard({ settings }: { settings: SsoAdminSettingsResponse }): React
       },
       {
         onSuccess: (saved) => {
-          // The fields and the revision both from the saved response, which
-          // is one read: another save that landed just after this one shows
-          // here, rather than being reverted by this page's next save. A
-          // field edited while the save was in flight keeps the edit.
-          setPolicy((current) => (current === sent.policy ? saved.policy : current));
-          setDomains((current) =>
-            current === sent.domains ? saved.allowed_email_domains.join('\n') : current,
-          );
-          setDeprovision((current) =>
-            current === sent.deprovision ? saved.deprovision_on_access_loss : current,
-          );
-          setBase(saved.revision.policy);
+          const now = latest.current;
+          // Edited while the save was in flight: keep the edit, and keep the
+          // old revision with it, so the next save is refused (reload) if
+          // another administrator changed these settings meanwhile, rather
+          // than overwriting them.
+          if (
+            now.policy === sent.policy &&
+            now.domains === sent.domains &&
+            now.deprovision === sent.deprovision
+          ) {
+            // The fields and the revision both from the saved response, which
+            // is one read: another save that landed just after this one shows
+            // here, rather than being reverted by this page's next save.
+            setPolicy(saved.policy);
+            setDomains(saved.allowed_email_domains.join('\n'));
+            setDeprovision(saved.deprovision_on_access_loss);
+            setBase(saved.revision.policy);
+          }
           toast.success('Sign-in policy saved');
         },
       },

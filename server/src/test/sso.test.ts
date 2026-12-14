@@ -31,7 +31,12 @@ import { REGISTRATION_SETTINGS_KEY } from '../auth/service.js';
 import type { LeaseRepo, NexusStore, UserRecord } from '../db/store.js';
 import { isoInSeconds } from '../lib/ids.js';
 import { ssoProviderLockKey, userLifecycleLockKey } from '../lib/keyed-serializer.js';
-import { readStoredSsoSettings, SSO_SETTINGS_KEY, ssoClientSecretKey } from '../sso/settings.js';
+import {
+  readSsoSettingsRevision,
+  readStoredSsoSettings,
+  SSO_SETTINGS_KEY,
+  ssoClientSecretKey,
+} from '../sso/settings.js';
 import {
   buildTestApp,
   cookieValue,
@@ -1434,6 +1439,20 @@ describe('single sign-on', () => {
     });
     assert.equal(stalePolicy.statusCode, 409, stalePolicy.body);
     assert.equal((await readStoredSsoSettings(h.store)).deprovision_on_access_loss, true);
+
+    // The environment provider ids are part of the providers revision: an
+    // override that disappears (a restart with other NEXUS_OIDC_PROVIDERS)
+    // exposes a stored provider the page never showed.
+    const settingsNow = await readStoredSsoSettings(h.store);
+    const withEnvironment = await readSsoSettingsRevision(h.config, h.store, settingsNow);
+    const withoutEnvironment = await readSsoSettingsRevision(
+      { ...h.config, sso: { ...h.config.sso, providers: [] } },
+      h.store,
+      settingsNow,
+    );
+    assert.ok(h.config.sso.providers.length > 0);
+    assert.notEqual(withoutEnvironment.providers, withEnvironment.providers);
+    assert.equal(withoutEnvironment.policy, withEnvironment.policy);
 
     // Without a revision a save is unconditional, as before.
     const reset = await put({ providers: [], deprovision_on_access_loss: false });
