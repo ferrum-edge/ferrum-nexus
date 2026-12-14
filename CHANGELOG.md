@@ -146,6 +146,14 @@ notes remain at their respective git tags.
   its address at registration, because a registration verification link is not a trusted proof.
   The behaviour is unchanged; the guide now says so, and a test pins it
   ([#810](https://github.com/ferrum-edge/ferrum-nexus/issues/810)).
+- **Agent tool documentation corrections.** The agent marketplace page and provider guide now
+  name JSON-RPC `-32016` (`MCP tool-call rate limit unavailable`), the fail-closed refusal of a
+  `tools/call` while the Redis behind the tool budget is unreachable, beside the over-budget
+  `-32015` ([#837](https://github.com/ferrum-edge/ferrum-nexus/issues/837)). The provider guide
+  and `api.md` no longer give an external or unresolvable reference as the example of a tool
+  hashed with the whole document, since Edge refuses such specs; they give an anchor `$ref`, a
+  `$dynamicRef` or a schema property named `$id`
+  ([#843](https://github.com/ferrum-edge/ferrum-nexus/issues/843)).
 - **Architecture and security doc corrections.** The publish write sequence in
   `docs/architecture.md` no longer lists a separate association `PUT`: against
   Edge v1.1.0 the configs are associated when created, so a publish is three
