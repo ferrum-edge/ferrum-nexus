@@ -1233,6 +1233,104 @@ describe('recursive schemas under routes enforcement (#856)', () => {
     assert.equal(hasOperationReferenceCycle(skeleton), false);
   });
 
+  it('keys parameters without copying a long name once per reference', (t) => {
+    // A sibling `name` overrides the referenced one (as the gateway reads it)
+    // and is not held to the upload's parameter name limit.
+    const name = 'n'.repeat(100_000);
+    const references = 2_000;
+    const paths: Record<string, unknown> = {};
+    for (let index = 0; index < references; index += 1) {
+      paths[`/p${index}`] = {
+        get: { parameters: [{ $ref: '#/components/parameters/Long' }], responses: {} },
+      };
+    }
+    const build = (location: string): Record<string, unknown> => ({
+      openapi: '3.1.0',
+      paths,
+      components: {
+        parameters: {
+          Long: { $ref: '#/components/parameters/Base', name, in: location },
+          Base: { name: 'q', in: 'query', schema: { $ref: '#/components/schemas/Node' } },
+        },
+        schemas: { Node: { items: { $ref: '#/components/schemas/Node' } } },
+      },
+    });
+    const serialized: number[] = [];
+    const lowered: number[] = [];
+    const stringify = JSON.stringify;
+    const toLowerCase = String.prototype.toLowerCase;
+    t.mock.method(JSON, 'stringify', (...args: Parameters<typeof JSON.stringify>) => {
+      const text = stringify(...args);
+      serialized.push(text.length);
+      return text;
+    });
+    t.mock.method(String.prototype, 'toLowerCase', function (this: string): string {
+      lowered.push(this.length);
+      return toLowerCase.call(this);
+    });
+    for (const location of ['query', 'header']) {
+      assert.equal(hasOperationReferenceCycle(build(location)), true, location);
+    }
+    t.mock.restoreAll();
+    assert.ok(
+      [...serialized, ...lowered].every((length) => length < 1_000),
+      `copied ${Math.max(...serialized, ...lowered)} code units at once`,
+    );
+  });
+
+  it('indexes a component whose name is a keyword elsewhere', () => {
+    // A response named `example` or `schema` is a response, and the gateway
+    // indexes the schemas in it; an Example Object still binds nothing.
+    for (const component of ['example', 'examples', 'schema']) {
+      const document = answering(
+        { $ref: '#Tree' },
+        {
+          responses: {
+            [component]: {
+              description: 'A tree',
+              content: {
+                'application/json': {
+                  schema: { $anchor: 'Tree', properties: { next: { $ref: '#Tree' } } },
+                },
+              },
+            },
+          },
+        },
+      );
+      assert.equal(hasOperationReferenceCycle(document), true, component);
+    }
+    const data = answering(
+      { $ref: '#Tree' },
+      {
+        examples: {
+          tree: { value: { schema: { $anchor: 'Tree', items: { $ref: '#Tree' } } } },
+        },
+      },
+    );
+    assert.equal(hasOperationReferenceCycle(data), false);
+  });
+
+  it('resolves an empty reference and percent escapes as the gateway does', () => {
+    // `""` is resolved against the base like any relative reference: the
+    // resource itself for a hierarchical URI, nothing for a URN.
+    const empty = (id: string): Record<string, unknown> =>
+      answering({ $id: id, properties: { child: { $ref: '' } } });
+    assert.equal(hasOperationReferenceCycle(empty('https://example.org/tree')), true);
+    assert.equal(hasOperationReferenceCycle(empty('urn:example:tree')), false);
+    // `%2f` and `%2F` name the same resource.
+    for (const [openapi, key] of [
+      ['3.0.3', 'id'],
+      ['3.1.0', '$id'],
+    ] as const) {
+      const document = answering({
+        [key]: 'https://example.org/a%2Fb',
+        properties: { child: { $ref: 'https://example.org/a%2fb' } },
+      });
+      document.openapi = openapi;
+      assert.equal(hasOperationReferenceCycle(document), true, openapi);
+    }
+  });
+
   it('submits only the routes of a document with a recursive schema', () => {
     const document = recursive();
     const before = structuredClone(document);

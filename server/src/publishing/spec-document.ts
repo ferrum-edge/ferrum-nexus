@@ -355,6 +355,9 @@ const UNEXPANDED_HEADERS: ReadonlySet<string> = new Set([
   'authorization',
 ]);
 
+/** The longest of {@link UNEXPANDED_HEADERS}: a longer name is none of them. */
+const LONGEST_UNEXPANDED_HEADER = Math.max(...[...UNEXPANDED_HEADERS].map((name) => name.length));
+
 /** Schema keywords whose value is a map of schemas. */
 const SCHEMA_MAP_KEYWORDS: ReadonlySet<string> = new Set([
   '$defs',
@@ -411,12 +414,44 @@ function schemaMembers(
   return members;
 }
 
-/** A URI without its fragment. */
+/** A percent escape, whatever the case of its hex digits. */
+const PERCENT_ESCAPE = /%[0-9a-f]{2}/gi;
+
+/**
+ * A URI without its fragment, its percent escapes upper-cased, as Edge keys a
+ * schema resource (`%2f` and `%2F` name the same one).
+ */
 function withoutFragment(uri: URL): string {
   const copy = new URL(uri.href);
   copy.hash = '';
-  return copy.href;
+  return copy.href.replace(PERCENT_ESCAPE, (escape) => escape.toUpperCase());
 }
+
+/** Steps charged for reading `length` code units of a URI or a key. */
+function textSteps(length: number): number {
+  return 1 + (length >> 5);
+}
+
+/**
+ * Keys under which the importer's indexing finds a map of names (component
+ * names, status codes, media types, expressions), not an object's fixed
+ * fields. A name there, `example` or `schema` included, is only a name.
+ */
+const NAME_MAP_KEYS: ReadonlySet<string> = new Set([
+  'paths',
+  'webhooks',
+  'pathItems',
+  'responses',
+  'parameters',
+  'requestBodies',
+  'headers',
+  'content',
+  'mediaTypes',
+  'encoding',
+  'callbacks',
+  'links',
+  'securitySchemes',
+]);
 
 /**
  * The members the cycle detector reads from a Reference Object (a Path Item,
@@ -479,8 +514,10 @@ const BUDGET_EXHAUSTED: unique symbol = Symbol('budget exhausted');
  *   inside a nested resource keeping that resource's base; the fragment taken
  *   from the reference as written and percent-decoded before it is split into
  *   a JSON pointer; a plain-name fragment an `$anchor` (OpenAPI 3.1 and
- *   later) or a fragment-only `$id`/`id` (OpenAPI 3.0); identifiers counted
- *   only where they sit in a schema, never in an example.
+ *   later) or a fragment-only `$id`/`id` (OpenAPI 3.0); resources compared
+ *   with their percent escapes upper-cased; identifiers counted only where
+ *   they sit in a schema, never in an example (a component named `example`
+ *   is still a component).
  *
  * Iterative, so no nesting depth reaches the stack. Each node is indexed
  * once, each schema walked once, each Reference Object's chain resolved once
@@ -535,27 +572,33 @@ function findOperationReferenceCycle(
   const anchors = new Map<string, object>();
   const enclosing = new Map<object, string>();
   const entries: { node: unknown; base: string }[] = [];
-  const structural: unknown[] = [document];
+  // `names`: the node is a map of names (see NAME_MAP_KEYS), each of whose
+  // values has fixed fields; every member of `components` is one.
+  const components = ownMember(document, 'components');
+  const structural: { node: unknown; names: boolean }[] = [{ node: document, names: false }];
   const walked = new Set<object>();
   while (structural.length > 0) {
     charge();
-    const node = structural.pop();
+    const { node, names } = structural.pop()!;
     if (typeof node !== 'object' || node === null || walked.has(node)) continue;
     walked.add(node);
     if (Array.isArray(node)) {
-      for (const child of node) structural.push(child);
+      for (const child of node) structural.push({ node: child, names: false });
       continue;
     }
     for (const [key, value] of Object.entries(node)) {
       charge();
-      if (key === 'example' || key === 'examples') continue;
-      if (key === 'schema') {
+      if (names) {
+        structural.push({ node: value, names: false });
+      } else if (key === 'example' || key === 'examples') {
+        continue;
+      } else if (key === 'schema') {
         entries.push({ node: value, base: DOCUMENT_URI });
       } else if ((key === 'schemas' || key === 'definitions') && isRecord(value)) {
         for (const schema of Object.values(value))
           entries.push({ node: schema, base: DOCUMENT_URI });
       } else {
-        structural.push(value);
+        structural.push({ node: value, names: node === components || NAME_MAP_KEYS.has(key) });
       }
     }
   }
@@ -567,6 +610,7 @@ function findOperationReferenceCycle(
     let own = base;
     const id = identifier(node);
     if (id !== undefined) {
+      charge(textSteps(id.length + base.length));
       try {
         const uri = new URL(id, base);
         own = withoutFragment(uri);
@@ -580,8 +624,9 @@ function findOperationReferenceCycle(
       }
     }
     const anchor = legacy ? undefined : ownMember(node, '$anchor');
-    if (typeof anchor === 'string' && !anchors.has(`${own}#${anchor}`)) {
-      anchors.set(`${own}#${anchor}`, node);
+    if (typeof anchor === 'string') {
+      charge(textSteps(own.length + anchor.length));
+      if (!anchors.has(`${own}#${anchor}`)) anchors.set(`${own}#${anchor}`, node);
     }
     for (const child of schemaMembers(node, charge)) entries.push({ node: child, base: own });
   }
@@ -590,13 +635,16 @@ function findOperationReferenceCycle(
   const resolve = (ref: string, base: string): { target: unknown; base: string } | null => {
     // Split as Edge splits a reference: the fragment is what follows the
     // first `#` as written, so URL parsing never trims or drops a character
-    // of it (tab, newline, a trailing space).
+    // of it (tab, newline, a trailing space). Only a reference that starts
+    // with `#` is the base itself; any other, the empty one included, is
+    // resolved against it.
+    charge(textSteps(ref.length + base.length));
     const hash = ref.indexOf('#');
     const location = hash === -1 ? ref : ref.slice(0, hash);
     let resource: string;
     let fragment: string;
     try {
-      resource = location === '' ? base : withoutFragment(new URL(location, base));
+      resource = hash === 0 ? base : withoutFragment(new URL(location, base));
       fragment = hash === -1 ? '' : decodeURIComponent(ref.slice(hash + 1));
     } catch {
       return null;
@@ -761,7 +809,10 @@ function findOperationReferenceCycle(
       }
       if (!merged.has(itemParameters)) {
         merged.add(itemParameters);
-        const parameters = new Map<string, Record<string, unknown>>();
+        // By `name`, then `in`, keyed as Edge keys them: a non-string one is
+        // no name. Map keys, not a serialized pair, so a long name shared by
+        // many references is never copied per reference.
+        const parameters = new Map<string | null, Map<string | null, Record<string, unknown>>>();
         for (const list of [itemParameters, ownMember(operation, 'parameters')]) {
           for (const listed of Array.isArray(list) ? list : []) {
             const parameter = dereference(listed);
@@ -769,17 +820,24 @@ function findOperationReferenceCycle(
             if (parameter === null) continue;
             const name = ownMember(parameter, 'name');
             const location = ownMember(parameter, 'in');
-            // Keyed as Edge keys them: a non-string `name` or `in` is no name.
-            const key = [name, location].map((part) => (typeof part === 'string' ? part : null));
-            parameters.set(JSON.stringify(key), parameter);
+            const byName = typeof name === 'string' ? name : null;
+            let byLocation = parameters.get(byName);
+            if (byLocation === undefined) {
+              byLocation = new Map();
+              parameters.set(byName, byLocation);
+            }
+            byLocation.set(typeof location === 'string' ? location : null, parameter);
           }
         }
-        for (const parameter of parameters.values()) {
+        for (const parameter of [...parameters.values()].flatMap((byLocation) => [
+          ...byLocation.values(),
+        ])) {
           charge();
           const name = ownMember(parameter, 'name');
           if (
             ownMember(parameter, 'in') === 'header' &&
             typeof name === 'string' &&
+            name.length <= LONGEST_UNEXPANDED_HEADER &&
             UNEXPANDED_HEADERS.has(name.toLowerCase())
           ) {
             continue;
@@ -824,6 +882,7 @@ function findOperationReferenceCycle(
     let own = base;
     const id = identifier(schema);
     if (id !== undefined) {
+      charge(textSteps(id.length + base.length));
       try {
         own = withoutFragment(new URL(id, base));
       } catch {
