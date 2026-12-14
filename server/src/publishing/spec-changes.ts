@@ -181,12 +181,6 @@ const INFO_FIELDS = ['title', 'version', 'description'] as const;
 
 const COMPOSITIONS = ['oneOf', 'anyOf', 'allOf'] as const;
 
-/**
- * The schema an omitted subschema keyword stands for: it constrains nothing.
- * Frozen and shared, so the pair memo still compares it once per partner.
- */
-const UNCONSTRAINED_SCHEMA: Readonly<Record<string, unknown>> = Object.freeze({});
-
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
@@ -285,6 +279,19 @@ function typesOf(schema: Record<string, unknown>, stats?: SpecChangeStats): stri
   }
   if (types.size > 0 && own(schema, 'nullable') === true) types.add('null');
   return [...types].sort();
+}
+
+/**
+ * Whether a schema may describe an array as far as its own `type` says: it has
+ * none, or one that names `array`. Read from `type` as written, not inferred
+ * from `properties`, since a schema with properties may still allow arrays
+ * through a composition.
+ */
+function mayBeArray(schema: Record<string, unknown>): boolean {
+  const written = own(schema, 'type');
+  if (typeof written === 'string') return written === 'array';
+  if (Array.isArray(written)) return written.slice(0, MAX_TYPE_ENTRIES).includes('array');
+  return true;
 }
 
 /** Whether every type of `from` is allowed by `to`; an integer is a number. */
@@ -605,6 +612,9 @@ export function compareSpecRevisions(
     location: string;
   }[] = [];
 
+  /** Stand-ins for an omitted `items`; see `compareResolved`. */
+  const omittedItems = new WeakSet<Record<string, unknown>>();
+
   /** Mark a pair compared, answering whether it already was. */
   const alreadyCompared = (
     left: Record<string, unknown>,
@@ -846,22 +856,23 @@ export function compareSpecRevisions(
     const toItems = own(right, 'items');
     if (fromItems !== undefined && toItems !== undefined) {
       compareSchema(fromItems, toItems, place, `${path}[]`, direction);
-    } else if (fromItems !== undefined || toItems !== undefined) {
+    } else if (
+      (fromItems !== undefined || toItems !== undefined) &&
+      !omittedItems.has(left) &&
+      !omittedItems.has(right) &&
+      mayBeArray(left) &&
+      mayBeArray(right)
+    ) {
       // An omitted `items` lets the elements be anything, as `items: {}`
       // does, so `{ type: array }` to `{ type: array, items: { type: string } }`
-      // is compared as that. Only where both sides may be an array: a schema
-      // that changes from a string to an array has said so already.
-      const allowsArray = (types: readonly string[]): boolean =>
-        types.length === 0 || types.includes('array');
-      if (allowsArray(fromTypes) && allowsArray(toTypes)) {
-        compareSchema(
-          fromItems ?? UNCONSTRAINED_SCHEMA,
-          toItems ?? UNCONSTRAINED_SCHEMA,
-          place,
-          `${path}[]`,
-          direction,
-        );
-      }
+      // is compared as that, against an empty stand-in made for this pair:
+      // two operations that add the same `items` each report it. The
+      // stand-in's own `items` is never compared again (it has none), so the
+      // present side's nested arrays, which may be a chain of references as
+      // long as the document, are summed up by the change at this level.
+      const omitted: Record<string, unknown> = {};
+      omittedItems.add(omitted);
+      compareSchema(fromItems ?? omitted, toItems ?? omitted, place, `${path}[]`, direction);
     }
 
     // Read whether or not there are properties: `required` may name members

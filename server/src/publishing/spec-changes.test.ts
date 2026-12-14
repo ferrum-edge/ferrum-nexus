@@ -1163,6 +1163,85 @@ describe('consumer-facing revision comparison: keywords one revision omits', () 
     ]);
   });
 
+  it('reads `items` beside an untyped composition that may be an array (#850)', () => {
+    const either = {
+      properties: { id: { type: 'string' } },
+      anyOf: [{ type: 'object' }, { type: 'array' }],
+    };
+    assert.deepEqual(
+      lines(compareSpecRevisions(sent(either), sent({ ...either, items: { type: 'string' } }))),
+      [`breaking | schema_type_changed | ${SENT} | []`],
+    );
+  });
+
+  it('reports `items` added in two operations that share its schema (#850)', () => {
+    const twice = (items: Document | null): Document =>
+      document(
+        Object.fromEntries(
+          ['/a', '/b'].map((path) => [
+            path,
+            {
+              post: {
+                requestBody: {
+                  content: {
+                    'application/json': {
+                      schema: items ? { type: 'array', items } : { type: 'array' },
+                    },
+                  },
+                },
+                responses: { '200': {} },
+              },
+            },
+          ]),
+        ),
+        { schemas: { Name: { type: 'string' } } },
+      );
+    const report = compareSpecRevisions(twice(null), twice({ $ref: '#/components/schemas/Name' }));
+    assert.deepEqual(lines(report), [
+      'breaking | schema_type_changed | POST /a | request | application/json | []',
+      'breaking | schema_type_changed | POST /b | request | application/json | []',
+    ]);
+    assert.equal(report.counts.operations_changed, 2);
+  });
+
+  it('stops at one level below an omitted `items`, however long the chain it gains', () => {
+    const length = 3_000;
+    const schemas: Document = {};
+    for (let index = 0; index < length; index += 1) {
+      schemas[`A${index}`] =
+        index + 1 < length
+          ? { type: 'array', items: { $ref: `#/components/schemas/A${index + 1}` } }
+          : { type: 'array', items: { type: 'string' } };
+    }
+    const chained = (items: unknown): Document =>
+      document(
+        {
+          '/orders': {
+            post: {
+              requestBody: {
+                content: {
+                  'application/json': {
+                    schema: items === undefined ? { type: 'array' } : { type: 'array', items },
+                  },
+                },
+              },
+              responses: { '200': {} },
+            },
+          },
+        },
+        { schemas },
+      );
+    const report = compareSpecRevisionsSafely(
+      chained(undefined),
+      chained({ $ref: '#/components/schemas/A0' }),
+      (error) => {
+        throw error;
+      },
+    );
+    assert.equal(report.complete, true);
+    assert.deepEqual(lines(report), [`breaking | schema_type_changed | ${SENT} | []`]);
+  });
+
   it('compares a parameter schema carried under `content` (#851)', () => {
     const SCHEMAS = { Filter: { type: 'integer' } };
     function filtered(parameter: Document, components: Document = {}): Document {
