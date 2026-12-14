@@ -16,6 +16,10 @@ notes remain at their respective git tags.
   guide explain how to confirm on every data plane that a retry is replayed
   before clients rely on it (#807).
 
+- A boolean environment variable with an unrecognised value is now refused with
+  "`<NAME>` must be one of 1, true, yes, on, 0, false, no, off" instead of "must be true or
+  false", which named only two of the eight accepted spellings
+  ([#846](https://github.com/ferrum-edge/ferrum-nexus/issues/846)).
 - The provider's revision review and rollback comparison now read a path that is
   a Path Item `$ref` through its reference chain, as the gateway and the upload
   checks do. Removing a referenced Path Item is listed as a removed operation
