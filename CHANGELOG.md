@@ -34,6 +34,17 @@ notes remain at their respective git tags.
   Path Item with an equivalent reference is no longer listed as a removal. A
   path whose reference cannot be followed makes the comparison incomplete
   (#806).
+- **An approval blocked by another instance's consumer lease fails after one
+  wait and records nothing it did not write.** When another Nexus instance held
+  the grantee's consumer lease, an approval (or a tool-subset approval) waited
+  the documented 30 s and failed before writing anything, then treated the
+  failure as "the ACL group may have landed": its compensation waited out the
+  same lease again, so the `409` arrived after about 60 s, and the log and the
+  `access.approve_rollback` audit row reported a group that was never sent as
+  possibly applied and orphaned. A lease that could not be taken now counts as
+  refused before the write: the `409` comes after one wait, nothing is
+  compensated, and the request goes back to `pending`
+  ([#823](https://github.com/ferrum-edge/ferrum-nexus/issues/823)).
 - **Client guide: the first password reset revokes API credentials.** The guide said credentials
   "normally keep working" after a reset and described revocation only for unverified or
   re-addressed accounts. The first reset of any account revokes them, including one that verified

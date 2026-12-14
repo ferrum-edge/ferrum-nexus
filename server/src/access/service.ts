@@ -590,13 +590,18 @@ export function createAccessService(deps: AccessServiceDeps): AccessService {
 
   /**
    * Whether `error` is a refusal the provisioner raises before writing the
-   * consumer: the grantee is disabled, or the change would take its consumer
-   * past Edge's ACL group cap. Nothing reached the gateway, so there is no
-   * group to take back off.
+   * consumer: the grantee is disabled, the change would take its consumer
+   * past Edge's ACL group cap, or another instance held the consumer's lease
+   * for the whole wait ({@link isLockTimeout}: nothing ran under the key, and
+   * nothing inside it takes another lease). Nothing reached the gateway, so
+   * there is no group to take back off, and a compensation would only wait
+   * out the same lease again (ferrum-nexus#823).
    */
   function refusedBeforeWrite(error: unknown): boolean {
     return (
-      (isNexusError(error) && error.code === 'USER_DISABLED') || isAclGroupLimitExceeded(error)
+      (isNexusError(error) && error.code === 'USER_DISABLED') ||
+      isAclGroupLimitExceeded(error) ||
+      isLockTimeout(error)
     );
   }
 
@@ -2085,8 +2090,9 @@ export function createAccessService(deps: AccessServiceDeps): AccessService {
         if (ownership.superseded) throw supersededApproval();
         if (ownership.regranted) throw inactiveGrant();
       } catch (error) {
-        // The provisioner's active-user guard and its ACL group cap (issue
-        // #729) both refuse before the ACL write.
+        // The provisioner's active-user guard, its ACL group cap (issue #729)
+        // and a consumer lease it could not get (issue #823) all refuse
+        // before the ACL write.
         if (refusedBeforeWrite(error)) {
           attempted = false;
           groupPossiblyApplied = false;
@@ -3245,8 +3251,9 @@ export function createAccessService(deps: AccessServiceDeps): AccessService {
               throw conflict('This identity already has an active grant for this API');
             }
           } catch (error) {
-            // The provisioner's active-user guard and its ACL group cap (issue
-            // #729) both refuse before the ACL write.
+            // The provisioner's active-user guard, its ACL group cap (issue
+            // #729) and a consumer lease it could not get (issue #823) all
+            // refuse before the ACL write.
             if (refusedBeforeWrite(error)) {
               addedGroup = null;
               groupPossiblyApplied = false;
