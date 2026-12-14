@@ -197,8 +197,20 @@ SELECT id, ferrum_proxy_id FROM apis WHERE ferrum_proxy_id IS NOT NULL;
 
 ```bash
 curl -sS -H "Authorization: Bearer $ADMIN_JWT" -H "X-Ferrum-Namespace: $FERRUM_NAMESPACE" \
-  "$FERRUM_ADMIN_URL/plugins/config/$CONFIG_ID"
+  "$FERRUM_ADMIN_URL/plugins/config/$CONFIG_ID" > config.json
+# Edit config.json, then write it back. PROXY_ID: the API's ferrum_proxy_id
+# (for a tool budget, the prefix of the config id).
+curl -sS -X PUT -H "Authorization: Bearer $ADMIN_JWT" -H "X-Ferrum-Namespace: $FERRUM_NAMESPACE" \
+  -H 'content-type: application/json' --data @config.json \
+  "$FERRUM_ADMIN_URL/plugins/config/$CONFIG_ID?expected_proxy_ids=$PROXY_ID"
 ```
+
+Edge requires `expected_proxy_ids` on every `PUT` or `DELETE` of a plugin
+config, and refuses the write without it (`400`, "expected_proxy_ids query
+parameter is required"). List every proxy that references the config,
+comma-separated: normally just the API's proxy. A `412` names a referencing
+proxy you did not list; re-read and retry with it. The same applies whenever this guide asks you
+to fix or delete a plugin config on Edge by hand.
 
 **Verify** by reading each config again: in `redis` mode `config.sync_mode` is
 `redis` with the intended `redis_url` and `redis_tls` (and, on a tool budget,
@@ -2548,7 +2560,7 @@ traffic can delay campaigns. Admin SMTP probes bypass this queue.
 
 Retries back off `30 s × 2^attempts`, capped at one hour, plus up to 10% jitter.
 
-### `failed` has three meanings — read `last_error`
+### `failed` has several meanings — read `last_error`
 
 - **Not delivered:** attempts were exhausted or the relay refused permanently.
   `last_error` is the relay's message.
@@ -2563,6 +2575,13 @@ Retries back off `30 s × 2^attempts`, capped at one hour, plus up to 10% jitter
   from another row, or sealed under a previous `NEXUS_SECRET_KEY`. Nothing was
   sent, and re-driving it fails the same way. The recipient requests a new
   link instead.
+- **Recipient no longer holds the address:** `last_error` is `address-released`
+  (a super admin released the address with
+  `POST /api/users/:id/release-address`, which cancels pending mail to it) or
+  `recipient-address-changed` (when the message was queued or claimed, the
+  recipient account's address was no longer this one: after a release, an
+  address change, or a re-drive of an `address-released` row). Nothing was
+  sent. Re-driving fails the same way; do not re-drive these.
 
 ### Messages carrying a link are sealed
 
@@ -2709,8 +2728,9 @@ SELECT to_email, attempts, last_error, updated_at
  WHERE status = 'failed' AND last_error LIKE 'delivered-unacknowledged:%';
 ```
 
-Also leave out `sealed-unreadable:` rows; they cannot be delivered. Re-drive
-the others by setting `status = 'pending'`, `attempts = 0` and
+Also leave out `sealed-unreadable:`, `address-released` and
+`recipient-address-changed` rows; they cannot be delivered. Re-drive the others
+by setting `status = 'pending'`, `attempts = 0` and
 `next_attempt_at = NULL`. The row keeps its `idempotency_key`. Confirm a
 delivered-unacknowledged row with the recipient or relay logs before re-sending
 it.
