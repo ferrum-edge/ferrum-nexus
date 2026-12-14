@@ -1270,6 +1270,10 @@ describe('single sign-on', () => {
   it('lets only a super admin change the settings, and stores secrets encrypted', async () => {
     const admin = await h.registerUser({ email: 'sso-admin@corp.example.test' });
     await h.store.users.update(admin.user.id, { role: 'admin' });
+    // Readable by any admin (security.md, capability matrix); writable only by
+    // a super admin.
+    const read = await h.authed(admin, { method: 'GET', url: '/api/admin/sso' });
+    assert.equal(read.statusCode, 200, read.body);
     const denied = await h.authed(admin, {
       method: 'PUT',
       url: '/api/admin/sso',
