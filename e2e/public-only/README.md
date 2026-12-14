@@ -47,9 +47,13 @@ docker compose -f e2e/public-only/docker-compose.yml down -v
 
 The probe first asserts, as the founding admin, that health reports
 `public_egress_guaranteed: true`. After the rebind it requires Edge's coarse egress
-refusal, HTTP `502` with `X-Gateway-Error: connection_failure`, while the controlled
-DNS server has counted a private answer delivered to Edge and the canary has counted
-nothing.
+refusal, HTTP `502`, while the controlled DNS server has counted a private answer
+delivered to Edge and the canary has counted nothing. Those counters are the
+guarantee; the refusal's `X-Gateway-Error` token only labels it. The pinned Edge
+v1.1.0 sends `backend_error`, while Edge's error classification documents
+`connection_failure` for this refusal
+([ferrum-edge/ferrum-edge#7645](https://github.com/ferrum-edge/ferrum-edge/issues/7645)),
+so the probe accepts either until a pinned Edge settles it.
 
 **Negative control.** Run the same stack once more, on a fresh project and volume,
 with the enforcement turned off. The probe then requires the private canary to

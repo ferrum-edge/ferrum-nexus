@@ -9,6 +9,10 @@ const password = 'correct-horse-battery-staple';
 // private opt-in, so the same rebinding MUST reach the canary. A harness that
 // cannot see that leak cannot vouch for the enforcing run either.
 const controlRun = process.env.FIXTURE_CONTROL_RUN === 'true';
+// `X-Gateway-Error` on Edge's pre-dial egress refusal: `backend_error` on the
+// pinned Edge v1.1.0, `connection_failure` per Edge's error classification
+// (ferrum-edge/ferrum-edge#7645). Narrow it again with the pin bump that settles it.
+const EGRESS_REFUSAL_TOKENS = ['connection_failure', 'backend_error'];
 let cookie = '';
 let csrf = '';
 
@@ -146,11 +150,15 @@ for (let attempt = 0; attempt < 20; attempt += 1) {
       // Edge's coarse refusal for a pre-dial egress-policy decision. DNS has
       // answered (counted above) and the canary saw nothing, so this is the
       // egress refusal, not a lookup or connect failure that happened to coincide.
+      // The guarantee is those two counters and the 502; the token only labels
+      // it. Edge v1.1.0 labels it `backend_error`, its error classification
+      // says `connection_failure` (ferrum-edge/ferrum-edge#7645), so either is
+      // accepted until the pinned Edge settles on one.
       assert.equal(response.status, 502, 'egress refusal must answer 502');
-      assert.equal(
-        response.headers.get('x-gateway-error'),
-        'connection_failure',
-        'egress refusal must carry the gateway connection_failure token',
+      assert.ok(
+        EGRESS_REFUSAL_TOKENS.includes(response.headers.get('x-gateway-error')),
+        `egress refusal must carry a gateway error token (${EGRESS_REFUSAL_TOKENS.join(' or ')}), ` +
+          `got ${response.headers.get('x-gateway-error')}`,
       );
       observedPrivateAnswer = true;
     }
