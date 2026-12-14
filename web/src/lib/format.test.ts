@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { humanize, initials } from './format';
+import { humanize, initials, truncate } from './format';
 
 describe('humanize', () => {
   it('turns snake_case and dotted identifiers into sentence case', () => {
@@ -41,5 +41,22 @@ describe('initials', () => {
     expect(initials('Ada King Lovelace')).toBe('AL');
     expect(initials('alice')).toBe('AL');
     expect(initials('  ')).toBe('?');
+  });
+});
+
+describe('truncate', () => {
+  it('keeps a value within the limit and cuts a longer one with an ellipsis', () => {
+    expect(truncate('abc', 3)).toBe('abc');
+    expect(truncate('abcd', 3)).toBe('ab…');
+    expect(truncate('abcd', 3)).toHaveLength(3);
+  });
+
+  it('never splits a surrogate pair in two', () => {
+    // '😀' is two UTF-16 code units; cutting after the first would leave half.
+    const cut = truncate('a😀bc', 3);
+    expect(cut).toBe('a…');
+    expect(cut.length).toBeLessThanOrEqual(3);
+    expect(truncate('ab😀c', 4)).toBe('ab…');
+    expect(truncate('a😀bc', 4)).toBe('a😀…');
   });
 });

@@ -8,7 +8,7 @@
 import type { FastifyPluginAsync } from 'fastify';
 import { z } from 'zod';
 
-import { MAX_PAGE_SIZE } from '@ferrum-nexus/shared';
+import { MAX_PAGE_SIZE, MAX_THREAD_SUBJECT_LENGTH } from '@ferrum-nexus/shared';
 import type {
   CreateThreadResponse,
   GetThreadResponse,
@@ -56,7 +56,7 @@ const listThreadsQuery = listQuerySchema.extend({
 });
 
 const createThreadBody = z.object({
-  subject: z.string().trim().min(1).max(200),
+  subject: z.string().trim().min(1).max(MAX_THREAD_SUBJECT_LENGTH),
   recipient_user_id: z.string().trim().min(1).max(64).nullish(),
   api_id: z.string().trim().min(1).max(64).nullish(),
   body: z.string().trim().min(1).max(MAX_MESSAGE_LENGTH),

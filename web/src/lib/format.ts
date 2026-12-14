@@ -82,9 +82,16 @@ export function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
-/** Truncate a string for previews, appending an ellipsis when cut. */
+/**
+ * Truncate a string to at most `max` UTF-16 code units, appending an ellipsis
+ * when cut, and never splitting a surrogate pair (an emoji, say) in two.
+ */
 export function truncate(value: string, max: number): string {
-  return value.length <= max ? value : `${value.slice(0, max - 1)}…`;
+  if (value.length <= max) return value;
+  let end = max - 1;
+  const last = value.charCodeAt(end - 1);
+  if (last >= 0xd800 && last <= 0xdbff) end -= 1;
+  return `${value.slice(0, end)}…`;
 }
 
 /**
