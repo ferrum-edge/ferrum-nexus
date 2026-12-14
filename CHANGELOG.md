@@ -69,6 +69,13 @@ notes remain at their respective git tags.
   "`<NAME>` must be one of 1, true, yes, on, 0, false, no, off" instead of "must be true or
   false", which named only two of the eight accepted spellings
   ([#846](https://github.com/ferrum-edge/ferrum-nexus/issues/846)).
+- **Operations guide corrections.** The outbox section lists the `address-released` and
+  `recipient-address-changed` values a `failed` row can carry (nothing was sent, and re-driving
+  fails the same way), and the re-drive runbook leaves them out
+  ([#839](https://github.com/ferrum-edge/ferrum-nexus/issues/839)). The quota sync-mode runbook
+  now shows the `PUT` that writes a plugin config back, with the `expected_proxy_ids` parameter
+  Edge v1.1.0 requires on every plugin-config `PUT` or `DELETE`
+  ([#840](https://github.com/ferrum-edge/ferrum-nexus/issues/840)).
 - **Operations guide and API reference corrections.** Behaviour is unchanged;
   the docs now match it, and new tests pin the claims the test suite can
   exercise:

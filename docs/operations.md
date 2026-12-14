@@ -196,9 +196,40 @@ SELECT id, ferrum_proxy_id FROM apis WHERE ferrum_proxy_id IS NOT NULL;
 ```
 
 ```bash
-curl -sS -H "Authorization: Bearer $ADMIN_JWT" -H "X-Ferrum-Namespace: $FERRUM_NAMESPACE" \
-  "$FERRUM_ADMIN_URL/plugins/config/$CONFIG_ID"
+# The config can hold Redis credentials: keep the copy private and remove it.
+CONFIG_JSON=$(umask 077 && mktemp) CONFIG_OUT=$(umask 077 && mktemp)
+# Keep the config's ETag: the write below is refused if anyone changed it since.
+ETAG=$(curl -sS -D - -o "$CONFIG_JSON" -H "Authorization: Bearer $ADMIN_JWT" \
+  -H "X-Ferrum-Namespace: $FERRUM_NAMESPACE" "$FERRUM_ADMIN_URL/plugins/config/$CONFIG_ID" |
+  awk 'tolower($1)=="etag:"{print $2}' | tr -d '\r')
+[ -n "$ETAG" ] || echo 'No ETag: check the GET and the token before writing.'
+# Edit "$CONFIG_JSON", then write it back. PROXY_ID: the API's ferrum_proxy_id
+# (for a tool budget, the prefix of the config id). The response echoes the
+# config, credentials included, so it goes to a private file as well.
+curl -sS -X PUT -H "Authorization: Bearer $ADMIN_JWT" -H "X-Ferrum-Namespace: $FERRUM_NAMESPACE" \
+  -H "If-Match: $ETAG" -H 'content-type: application/json' --data @"$CONFIG_JSON" -o "$CONFIG_OUT" \
+  -w '%{http_code}\n' "$FERRUM_ADMIN_URL/plugins/config/$CONFIG_ID?expected_proxy_ids=$PROXY_ID"
+# Not 200? The error is in "$CONFIG_OUT".
+rm -f "$CONFIG_JSON" "$CONFIG_OUT"
 ```
+
+The `PUT` replaces the whole config with your copy. The `If-Match` header makes
+Edge refuse it with `412` and write nothing if the config changed after your
+`GET` (for example, a provider saved the API), so a concurrent save is never
+overwritten: read the config again, reapply your edit and retry. The admin token
+must be a writing token, since Edge issues no `ETag` to a viewer token; an
+empty `$ETAG` means the `GET` failed or gave none, so stop rather than send the
+`PUT` without it.
+
+Edge requires `expected_proxy_ids` on every `PUT` or `DELETE` of a plugin
+config, and refuses the write without it (`400`, "expected_proxy_ids query
+parameter is required"). List every proxy that references the config,
+comma-separated: normally just the API's proxy. A `412` whose error names a
+referencing proxy you did not list is this check, not the `If-Match` one. Find out why that proxy uses the config before retrying
+with it listed: listing a proxy accepts what the write does to that proxy's use
+of the config, and on a `DELETE` every listed proxy loses the plugin. The same
+applies whenever this guide asks you to fix or delete a plugin config on Edge by
+hand.
 
 **Verify** by reading each config again: in `redis` mode `config.sync_mode` is
 `redis` with the intended `redis_url` and `redis_tls` (and, on a tool budget,
@@ -2548,7 +2579,7 @@ traffic can delay campaigns. Admin SMTP probes bypass this queue.
 
 Retries back off `30 s × 2^attempts`, capped at one hour, plus up to 10% jitter.
 
-### `failed` has three meanings — read `last_error`
+### `failed` has several meanings — read `last_error`
 
 - **Not delivered:** attempts were exhausted or the relay refused permanently.
   `last_error` is the relay's message.
@@ -2563,6 +2594,13 @@ Retries back off `30 s × 2^attempts`, capped at one hour, plus up to 10% jitter
   from another row, or sealed under a previous `NEXUS_SECRET_KEY`. Nothing was
   sent, and re-driving it fails the same way. The recipient requests a new
   link instead.
+- **Recipient no longer holds the address:** `last_error` is `address-released`
+  (a super admin released the address with
+  `POST /api/users/:id/release-address`, which cancels pending mail to it) or
+  `recipient-address-changed` (when the message was queued or claimed, the
+  recipient account's address was no longer this one: after a release, an
+  address change, or a re-drive of an `address-released` row). Nothing was
+  sent. Re-driving fails the same way; do not re-drive these.
 
 ### Messages carrying a link are sealed
 
@@ -2709,8 +2747,9 @@ SELECT to_email, attempts, last_error, updated_at
  WHERE status = 'failed' AND last_error LIKE 'delivered-unacknowledged:%';
 ```
 
-Also leave out `sealed-unreadable:` rows; they cannot be delivered. Re-drive
-the others by setting `status = 'pending'`, `attempts = 0` and
+Also leave out `sealed-unreadable:`, `address-released` and
+`recipient-address-changed` rows; they cannot be delivered. Re-drive the others
+by setting `status = 'pending'`, `attempts = 0` and
 `next_attempt_at = NULL`. The row keeps its `idempotency_key`. Confirm a
 delivered-unacknowledged row with the recipient or relay logs before re-sending
 it.
