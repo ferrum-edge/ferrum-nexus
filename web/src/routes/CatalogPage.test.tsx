@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   DEFAULT_PAGE_SIZE,
   MAX_JUSTIFICATION_LENGTH,
+  MAX_THREAD_SUBJECT_LENGTH,
   consumerUsernameForApplication,
   consumerUsernameForUser,
   emptySpecChangeReport,
@@ -50,6 +51,7 @@ const EXPLAIN_YOUR_USE_CASE = /Explain your use case/;
 const RETIRED_NO_LONGER_ACCEPTING = /retired and is no longer accepting new access requests/i;
 const ACCESS_GRANTED_APPLICATION = /Access granted to Application A/;
 const SUBJECT = /Subject/;
+const SUBJECT_TOO_LONG = /At most 200 characters/;
 const MESSAGE = /Message/;
 const REQUEST_APPLICATION_AWAITING_REVIEW = /The request for Application A is awaiting review/;
 const ONLY_APPLICATION_GATEWAY_CONSUMER = /Only Application A’s gateway consumer carries/;
@@ -132,9 +134,9 @@ function exampleRequest(): string {
   return code.textContent ?? '';
 }
 
-async function openDetail(tab = 'Overview'): Promise<void> {
+async function openDetail(tab = 'Overview', name = API.name): Promise<void> {
   renderPage(<CatalogDetailPage />);
-  await screen.findByRole('heading', { name: API.name });
+  await screen.findByRole('heading', { name });
   if (tab !== 'Overview') selectTab(tab);
 }
 
@@ -826,6 +828,59 @@ describe('catalog access', () => {
     session.canAdmin = true;
     await openDetail();
     expect(screen.getByRole('link', { name: 'Manage API' })).toHaveAttribute('href', '/apis/api-1');
+  });
+
+  it.each([185, 186, 200])(
+    'suggests a subject the server accepts for a %i-character API name (#854)',
+    async (length) => {
+      const name = 'A'.repeat(length);
+      detail = { ...detail, api: { ...detail.api, name } };
+      await openDetail('Overview', name);
+      fireEvent.click(screen.getByRole('button', { name: 'Message provider' }));
+      const dialog = await screen.findByRole('dialog');
+      const suggested = `Question about ${name}`;
+      // ASCII names, so code units and code points agree here.
+      const expected =
+        suggested.length <= MAX_THREAD_SUBJECT_LENGTH
+          ? suggested
+          : `${suggested.slice(0, MAX_THREAD_SUBJECT_LENGTH - 1)}…`;
+      expect(within(dialog).getByLabelText(SUBJECT)).toHaveValue(expected);
+      changeField(MESSAGE, 'Please explain invoice exports');
+      // Cleared, the subject falls back to the same suggestion.
+      changeField(SUBJECT, '   ');
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Send' }));
+      await waitFor(() => expect(threadsApi.create).toHaveBeenCalledTimes(1));
+      const sent = vi.mocked(threadsApi.create).mock.calls[0]![0];
+      expect(sent.subject).toBe(expected);
+      expect(sent.subject.length).toBeLessThanOrEqual(MAX_THREAD_SUBJECT_LENGTH);
+    },
+  );
+
+  it('keeps a suggestion that fits in code points, as the server counts (#854)', async () => {
+    // 15 + 185 = 200 code points, though 385 UTF-16 code units.
+    const name = '😀'.repeat(185);
+    detail = { ...detail, api: { ...detail.api, name } };
+    await openDetail('Overview', name);
+    fireEvent.click(screen.getByRole('button', { name: 'Message provider' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByLabelText(SUBJECT)).toHaveValue(`Question about ${name}`);
+    expect(within(dialog).queryByText(SUBJECT_TOO_LONG)).toBeNull();
+  });
+
+  it('refuses a typed subject over the limit before sending (#854)', async () => {
+    await openDetail();
+    fireEvent.click(screen.getByRole('button', { name: 'Message provider' }));
+    const dialog = await screen.findByRole('dialog');
+    changeField(MESSAGE, 'Hello');
+    changeField(SUBJECT, 'x'.repeat(MAX_THREAD_SUBJECT_LENGTH + 1));
+    expect(within(dialog).getByText(SUBJECT_TOO_LONG)).toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: 'Send' })).toBeDisabled();
+    changeField(SUBJECT, 'x'.repeat(MAX_THREAD_SUBJECT_LENGTH));
+    expect(within(dialog).getByRole('button', { name: 'Send' })).toBeEnabled();
+    // Counted in code points, as the server counts it: an emoji is one.
+    changeField(SUBJECT, `${'x'.repeat(MAX_THREAD_SUBJECT_LENGTH - 1)}😀`);
+    expect(within(dialog).queryByText(SUBJECT_TOO_LONG)).toBeNull();
+    expect(within(dialog).getByRole('button', { name: 'Send' })).toBeEnabled();
   });
 
   it('addresses a new conversation to the provider and the current API', async () => {

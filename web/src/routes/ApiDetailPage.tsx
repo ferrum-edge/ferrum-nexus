@@ -98,6 +98,36 @@ const WINDOW_OPTIONS = [
   { value: '3600', label: 'per hour' },
 ];
 
+/** `per 90 seconds`, `per 2 minutes`, `per day`: a window the presets do not name. */
+function windowLabel(seconds: number): string {
+  const units: [number, string][] = [
+    [86_400, 'day'],
+    [3_600, 'hour'],
+    [60, 'minute'],
+    [1, 'second'],
+  ];
+  const [size, unit] = units.find(([size]) => seconds % size === 0) ?? [1, 'second'];
+  const count = seconds / size;
+  return count === 1 ? `per ${unit}` : `per ${count.toLocaleString('en-US')} ${unit}s`;
+}
+
+/**
+ * The window choices: the presets, plus each of `windows` that is not one of
+ * them (an API may set any 1 to 86,400 seconds). Given both the saved window
+ * and the one selected, the select always shows the window in force or
+ * chosen, also after rate limiting was turned off, saved and turned on again,
+ * and an unrelated save keeps it.
+ */
+function windowOptions(windows: readonly number[]): { value: string; label: string }[] {
+  const options = [...WINDOW_OPTIONS];
+  for (const seconds of windows) {
+    if (!Number.isInteger(seconds) || seconds < 1) continue;
+    if (options.some((option) => option.value === String(seconds))) continue;
+    options.push({ value: String(seconds), label: windowLabel(seconds) });
+  }
+  return options.sort((a, b) => Number(a.value) - Number(b.value));
+}
+
 /**
  * What a provider is told before they change the authentication method of a
  * **live** API.
@@ -599,7 +629,10 @@ function SettingsTab({ api }: { api: Api }): ReactElement {
                       label="Window"
                       value={rateLimitWindow}
                       onValueChange={setRateLimitWindow}
-                      options={WINDOW_OPTIONS}
+                      options={windowOptions([
+                        api.rate_limit?.window_seconds ?? 0,
+                        Number.parseInt(rateLimitWindow, 10),
+                      ])}
                     />
                   </>
                 ) : null}
