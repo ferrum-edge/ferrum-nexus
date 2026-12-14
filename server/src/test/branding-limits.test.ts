@@ -382,8 +382,12 @@ describe('branding response cache', () => {
       deps: { startOutboxWorker: false },
     });
     try {
+      // A bootstrapped portal, which the cache would otherwise mark public: an
+      // open seat is no-store whatever the TTL.
+      await uncached.registerUser();
       const response = await uncached.app.inject({ method: 'GET', url: '/api/branding' });
       assert.equal(response.statusCode, 200, response.body);
+      assert.equal(response.json<BrandingResponse>().bootstrap_required, false);
       assert.equal(response.headers.etag, undefined);
       assert.equal(response.headers['cache-control'], 'no-store');
     } finally {
