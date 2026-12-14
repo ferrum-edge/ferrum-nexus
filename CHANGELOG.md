@@ -30,8 +30,8 @@ notes remain at their respective git tags.
   now has the same deadline as the gateway's, `NEXUS_HEALTH_PROBE_TIMEOUT_MS`
   (default 1.5 s): past it the portal reports `database.status: "down"`, answers
   `503` and logs `Database health check failed`. A probe that arrives while the
-  hung query is still outstanding waits on it instead of sending another
-  ([#816](https://github.com/ferrum-edge/ferrum-nexus/issues/816)).
+  hung query is still outstanding (for up to a minute) waits on it instead of
+  sending another ([#816](https://github.com/ferrum-edge/ferrum-nexus/issues/816)).
 - A boolean environment variable with an unrecognised value is now refused with
   "`<NAME>` must be one of 1, true, yes, on, 0, false, no, off" instead of "must be true or
   false", which named only two of the eight accepted spellings

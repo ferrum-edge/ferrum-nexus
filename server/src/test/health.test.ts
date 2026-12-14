@@ -145,11 +145,22 @@ describe('database probe deadline', () => {
         assert.ok(elapsed < 2_000, `${elapsed} ms`);
 
         if (cacheMs === '0') {
-          // A second probe waits on the same unanswered query instead of
-          // taking another pool connection for one.
-          const again = await harness.app.inject({ method: 'GET', url: '/api/health' });
-          assert.equal(again.statusCode, 503, again.body);
+          // Later and concurrent probes wait on the same unanswered query
+          // instead of taking another pool connection each.
+          const again = await Promise.all(
+            [1, 2, 3].map(() => harness.app.inject({ method: 'GET', url: '/api/health' })),
+          );
+          for (const response of again) assert.equal(response.statusCode, 503, response.body);
           assert.equal(calls, 1, 'the hung query is not re-issued');
+
+          // A query unanswered for a minute is given up on: one connection that
+          // stalled for good cannot pin the verdict at `down`.
+          const now = Date.now();
+          t.mock.method(Date, 'now', () => now + 61_000);
+          const later = await harness.app.inject({ method: 'GET', url: '/api/health' });
+          assert.equal(later.statusCode, 503, later.body);
+          assert.equal(calls, 2, 'a fresh query replaces the abandoned one');
+          t.mock.restoreAll();
 
           // Once it answers, the next probe asks afresh and sees a healthy database.
           harness.store.healthCheck = original;

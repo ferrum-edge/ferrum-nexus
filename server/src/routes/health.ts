@@ -291,6 +291,14 @@ function presentReconciliation(
   };
 }
 
+/**
+ * How long a database health query may stay unanswered before later probes
+ * stop waiting on it and send a fresh one (ferrum-nexus#816). Long enough that
+ * a hung database costs one pool connection a minute at most; short enough
+ * that one dead connection cannot pin the verdict at `down`.
+ */
+const ABANDON_UNANSWERED_MS = 60_000;
+
 /** `/api/health` route plugin. */
 export const healthRoutes: FastifyPluginAsync<HealthRoutesOptions> = async (app, options) => {
   const { config, store, edge, reconciliation } = options;
@@ -301,13 +309,24 @@ export const healthRoutes: FastifyPluginAsync<HealthRoutesOptions> = async (app,
   // log line (ferrum-nexus#816). The probe now gets the same deadline as the
   // gateway's, and a probe still unanswered at the deadline is a failed one.
   //
-  // The unanswered query is kept and awaited again rather than re-issued, so a
-  // hung database holds at most one pool connection for health checks however
-  // many probes arrive; a fresh query goes out once it settles.
-  let unanswered: Promise<StoreHealth> | null = null;
+  // A query still in flight is shared rather than re-issued, by concurrent
+  // probes and by later ones alike, so a hung database ties up one pool
+  // connection for health checks however many probes arrive. A query that
+  // stays unanswered for {@link ABANDON_UNANSWERED_MS} is given up on, so one
+  // connection that stalled for good (a black-holed socket after a failover)
+  // cannot keep the portal `down` once the database answers on others.
+  let inFlight: { check: Promise<StoreHealth>; since: number } | null = null;
   async function checkDatabaseWithin(deadlineMs: number): Promise<StoreHealth> {
     const started = Date.now();
-    const check = unanswered ?? store.healthCheck();
+    if (inFlight === null || started - inFlight.since > ABANDON_UNANSWERED_MS) {
+      const current = { check: store.healthCheck(), since: started };
+      inFlight = current;
+      const settle = (): void => {
+        if (inFlight === current) inFlight = null;
+      };
+      current.check.then(settle, settle);
+    }
+    const { check } = inFlight;
     let timer: NodeJS.Timeout | undefined;
     const expired = new Promise<null>((resolve) => {
       timer = setTimeout(() => resolve(null), deadlineMs);
@@ -317,13 +336,6 @@ export const healthRoutes: FastifyPluginAsync<HealthRoutesOptions> = async (app,
       if (result !== null) return result;
     } finally {
       clearTimeout(timer);
-    }
-    if (unanswered !== check) {
-      unanswered = check;
-      const settle = (): void => {
-        if (unanswered === check) unanswered = null;
-      };
-      check.then(settle, settle);
     }
     return {
       ok: false,

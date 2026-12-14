@@ -3114,7 +3114,7 @@ database probe fails (`status: "down"`); replace the process then. A database
 that does not answer within `NEXUS_HEALTH_PROBE_TIMEOUT_MS` (default 1.5 s) has
 failed the probe too, and the server logs `Database health check failed`; a
 probe arriving while that query is still unanswered waits on it rather than
-sending another. `200` covers
+sending another, until the query has gone a minute without an answer. `200` covers
 `ok` and `degraded`. **Keep a `degraded` portal in rotation**: the catalog,
 messaging and audit log still work, while publishing, approvals and credential
 operations fail with `502 EDGE_UNAVAILABLE` until the gateway returns. Monitors
