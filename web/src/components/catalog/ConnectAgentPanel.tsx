@@ -178,8 +178,9 @@ export function AgentSubsetPicker({
  * The agent tools a grant or request covers. An API that publishes no agent
  * tools gets no line for a grant that names none: every other agent surface is
  * hidden for it, and approval adds no tool group for it. An explicit subset
- * still shows, so a grant whose tools were withdrawn reports their exposures as
- * expired.
+ * still shows, so a request whose tools were withdrawn reports their exposures
+ * as expired. (A grant never does: the write that withdraws a tool prunes it
+ * from every grant's subset.)
  */
 export function AgentGrantSummary({
   agents,

@@ -1566,6 +1566,16 @@ describe('agent publishing and Nexus authorization', () => {
     assert.equal(pruned.length, 1);
     assert.deepEqual(pruned[0]?.details.removed_tools, [removeId]);
     assert.equal(pruned[0]?.details.reason, 'tool_removed');
+    // The request that asked for it keeps the withdrawn ID, which the portal
+    // shows as expired; the grant does not (provider guide, #814).
+    const requests = await harness.store.accessRequests.list({
+      user_id: grantee.user.id,
+      api_id: api.id,
+    });
+    assert.deepEqual(
+      requests.items.map((request) => request.requested_tools),
+      [[listId, removeId]],
+    );
   });
 
   const REMOVE_TOOL = {

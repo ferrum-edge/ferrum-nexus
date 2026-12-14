@@ -177,6 +177,8 @@ describe('api usage', () => {
 
       assert.equal(usage.backend.status, 'failing');
       assert.match(String(usage.backend.detail), CIRCUIT_BREAKER_OPEN);
+      // Only an ejected target carries a start time (provider guide, #813).
+      assert.equal(usage.backend.since, undefined);
     });
 
     it('maps a half-open breaker to recovering', async () => {
