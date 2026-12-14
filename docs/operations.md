@@ -120,23 +120,23 @@ See the README for a two-stack example.
 
 ### Ferrum Edge integration
 
-| Variable                             | Default                 | Notes                                                                                                                                                                                                                                                                     |
-| ------------------------------------ | ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `FERRUM_ADMIN_URL`                   | `http://127.0.0.1:9000` | Base URL of the gateway's **Admin** API. `http://` to a non-loopback host is refused unless `FERRUM_ADMIN_ALLOW_INSECURE_HTTP=true`.                                                                                                                                      |
-| `FERRUM_ADMIN_JWT_TTL`               | `60`                    | Admin JWT lifetime in seconds, 5–3600.                                                                                                                                                                                                                                    |
-| `FERRUM_ADMIN_JWT_ISSUER`            | `ferrum-edge`           | The `iss` claim. Must equal the gateway's configured issuer.                                                                                                                                                                                                              |
-| `FERRUM_ADMIN_JWT_AUDIENCE`          | _(unset)_               | Set only if the gateway configures an audience; otherwise `aud` is omitted.                                                                                                                                                                                               |
-| `FERRUM_METRICS_BEARER_TOKEN`        | _(unset)_               | The gateway's own `FERRUM_METRICS_BEARER_TOKEN` (at least 32 characters). Presented on `GET /metrics` instead of the admin JWT, which Edge v0.9.17 and later refuse there. See [Namespace-bounded admin tokens](#namespace-bounded-admin-tokens-ferrum-edge-v0917).       |
-| `FERRUM_ADMIN_FLEET_READ_JWT_SECRET` | _(unset)_               | Optional separate key for `GET /admin/metrics` only: `viewer` tokens without an `ns` claim. Set it to the gateway's `FERRUM_ADMIN_JWT_VIEWER_SECRET`; never `FERRUM_ADMIN_JWT_SECRET` (refused). **A fleet-wide read credential**; see the trade-off below.               |
-| `FERRUM_NAMESPACE`                   | `nexus`                 | Namespace Nexus manages, sent as `X-Ferrum-Namespace` and as the `ns` claim. Must match `^[a-zA-Z0-9][a-zA-Z0-9._-]*$`, at most 128 characters. Also the first segment of every listen path (`/<namespace>/<slug>`). See [Namespace routability](#namespace-routability). |
-| `FERRUM_GATEWAY_PUBLIC_URL`          | _(unset)_               | Public origin of the gateway's **proxy listener**, used for each API's `invoke_url`. The `gateway.public_url` admin setting overrides it; with neither, `invoke_url` is `null`.                                                                                           |
-| `FERRUM_ADMIN_CA_FILE`               | _(unset)_               | PEM CA bundle for a TLS Admin API. An unreadable file fails startup.                                                                                                                                                                                                      |
-| `FERRUM_ADMIN_ALLOW_INSECURE_HTTP`   | `false`                 | Allows plaintext `http://` to a non-loopback Admin API. For container-network-only traffic.                                                                                                                                                                               |
-| `FERRUM_ADMIN_TIMEOUT_MS`            | `5000`                  | Per-request deadline for Admin API calls, 250–60000.                                                                                                                                                                                                                      |
-| `FERRUM_MAX_CREDENTIALS_PER_TYPE`    | `2`                     | 1–10. Set it to the gateway's own value. Above 1, rotation appends the new credential before deleting the old one in the same operation: the consumer is never without one, but the old value stops working at once.                                                      |
-| `FERRUM_RATE_LIMIT_SYNC_MODE`        | `local`                 | `local` \| `redis`. Where Edge keeps consumer-quota counters (see below).                                                                                                                                                                                                 |
-| `FERRUM_RATE_LIMIT_REDIS_URL`        | _(unset)_               | Required when the mode is `redis`. Whenever it is set, even in `local` mode where it is not used, it must be a `redis://` or `rediss://` URL, or startup is refused.                                                                                                      |
-| `FERRUM_RATE_LIMIT_REDIS_TLS`        | `false`                 | Use TLS for a `redis://` endpoint (`rediss://` already implies it). Edge verifies it with its own `FERRUM_TLS_CA_BUNDLE_PATH`.                                                                                                                                            |
+| Variable                             | Default                 | Notes                                                                                                                                                                                                                                                                                   |
+| ------------------------------------ | ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `FERRUM_ADMIN_URL`                   | `http://127.0.0.1:9000` | Base URL of the gateway's **Admin** API. `http://` to a non-loopback host is refused unless `FERRUM_ADMIN_ALLOW_INSECURE_HTTP=true`.                                                                                                                                                    |
+| `FERRUM_ADMIN_JWT_TTL`               | `60`                    | Admin JWT lifetime in seconds, 5–3600.                                                                                                                                                                                                                                                  |
+| `FERRUM_ADMIN_JWT_ISSUER`            | `ferrum-edge`           | The `iss` claim. Must equal the gateway's configured issuer.                                                                                                                                                                                                                            |
+| `FERRUM_ADMIN_JWT_AUDIENCE`          | _(unset)_               | Set only if the gateway configures an audience; otherwise `aud` is omitted.                                                                                                                                                                                                             |
+| `FERRUM_METRICS_BEARER_TOKEN`        | _(unset)_               | The gateway's own `FERRUM_METRICS_BEARER_TOKEN` (at least 32 characters). Presented on `GET /metrics` instead of the admin JWT, which Edge v0.9.17 and later refuse there. See [Namespace-bounded admin tokens](#namespace-bounded-admin-tokens-ferrum-edge-v0917).                     |
+| `FERRUM_ADMIN_FLEET_READ_JWT_SECRET` | _(unset)_               | Optional separate key for `GET /admin/metrics` only: `viewer` tokens without an `ns` claim. Set it to the gateway's `FERRUM_ADMIN_JWT_VIEWER_SECRET`; never `FERRUM_ADMIN_JWT_SECRET` (refused). **A fleet-wide read credential**; see the trade-off below.                             |
+| `FERRUM_NAMESPACE`                   | `nexus`                 | Namespace Nexus manages, sent as `X-Ferrum-Namespace` and as the `ns` claim. Must match `^[a-zA-Z0-9][a-zA-Z0-9._-]*$`, at most 128 characters. Also the first segment of every listen path (`/<namespace>/<slug>`). See [Namespace routability](#namespace-routability).               |
+| `FERRUM_GATEWAY_PUBLIC_URL`          | _(unset)_               | Public origin of the gateway's **proxy listener**, used for each API's `invoke_url`. The `gateway.public_url` admin setting overrides it; with neither, `invoke_url` is `null`.                                                                                                         |
+| `FERRUM_ADMIN_CA_FILE`               | _(unset)_               | PEM CA bundle for a TLS Admin API. An unreadable file fails startup.                                                                                                                                                                                                                    |
+| `FERRUM_ADMIN_ALLOW_INSECURE_HTTP`   | `false`                 | Allows plaintext `http://` to a non-loopback Admin API. For container-network-only traffic.                                                                                                                                                                                             |
+| `FERRUM_ADMIN_TIMEOUT_MS`            | `5000`                  | Per-request deadline for Admin API calls, 250–60000.                                                                                                                                                                                                                                    |
+| `FERRUM_MAX_CREDENTIALS_PER_TYPE`    | `2`                     | 1–10. Set it to the gateway's own value. Above 1, a rotation with room below the cap appends the new credential before deleting the old one in the same operation: the consumer is never without one, but the old value stops working at once. At the cap it deletes the old one first. |
+| `FERRUM_RATE_LIMIT_SYNC_MODE`        | `local`                 | `local` \| `redis`. Where Edge keeps consumer-quota counters (see below).                                                                                                                                                                                                               |
+| `FERRUM_RATE_LIMIT_REDIS_URL`        | _(unset)_               | Required when the mode is `redis`. Whenever it is set, even in `local` mode where it is not used, it must be a `redis://` or `rediss://` URL, or startup is refused.                                                                                                                    |
+| `FERRUM_RATE_LIMIT_REDIS_TLS`        | `false`                 | Use TLS for a `redis://` endpoint (`rediss://` already implies it). Edge verifies it with its own `FERRUM_TLS_CA_BUNDLE_PATH`.                                                                                                                                                          |
 
 > **Consumer quotas are enforced per gateway process by default.** Edge's
 > `rate_limiting` plugin keeps counters in process memory unless its config
@@ -883,14 +883,12 @@ changes for Nexus when moving from `v0.6.0` (Edge `v0.9.20`):
   `If-Match` on `POST`/`DELETE /consumers/{id}/credentials/{type}` and
   `DELETE .../{type}/{index}` against the consumer's own `ETag`, and refuses a
   consumer that changed since the read with `412`, writing nothing. Nexus
-  conditions every credential delete, revokes and rotations alike, and turns
-  the `412` into `409 CONFLICT`; a rotation's append is never conditioned.
-  Below the credential cap a rotation appends first, re-reads the consumer,
-  finds the previous entry in that read (by its material; for `basicauth`, by
-  its position, only when the read shows nothing but the append changed) and
-  conditions the delete on it. At the cap it deletes first, conditioned on the
-  read it decided from, then appends. Upgrade Edge before (or together with)
-  Nexus.
+  sends a tag with every revoke and rotation delete and reports a `412` as
+  `409 CONFLICT` when nothing else changed; a rotation's append is never
+  conditioned. Below the credential cap a rotation appends first, re-reads the
+  consumer and conditions the delete of the previous entry on that read; at the
+  cap it deletes first, conditioned on the read it decided from, then appends.
+  Upgrade Edge before (or together with) Nexus.
 - **Palette keys Edge removed.** Edge `v0.9.21` and `v1.0.1` refuse
   `ip_restriction` `mode` and `response_caching` `cache_key_include_query` /
   `cache_key_include_consumer` as unknown keys. Nexus `v0.6.0` and later never
@@ -3948,11 +3946,12 @@ credentials (the ACL group derives from the API id). Audit rows:
 `api.gateway_restore_start` before the first gateway call, `api.gateway_restore`
 on success, and `api.gateway_restore_failed` on failure, in which case what was
 built is withdrawn and the API stays flagged for a retry. A gateway that cannot
-be reached answers `502 EDGE_UNAVAILABLE`, and one that refuses a write
-`502 EDGE_ERROR`. Unreachable when the restore reads the recorded proxy, it is
-never taken for a deleted proxy and nothing changes; once the proxy is confirmed
-missing, the API is flagged and its reference cleared before anything is built,
-so a failure after that, of either kind, leaves it flagged for a retry.
+be reached answers `502 EDGE_UNAVAILABLE` (not `502 EDGE_ERROR`, which is a
+gateway that refused a write). Unreachable when the restore reads the recorded
+proxy, it is never taken for a deleted proxy and nothing changes. Once the proxy
+is confirmed missing, the API is flagged `repair_required` before anything is
+built, so a failure after that leaves it flagged; the
+`api.gateway_restore_failed` row says whether what was built was withdrawn.
 
 The repair response lists every target with a per-target `error`:
 
