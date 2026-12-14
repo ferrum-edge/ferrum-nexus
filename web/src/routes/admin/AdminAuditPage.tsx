@@ -190,7 +190,7 @@ function AuditTable(): ReactElement {
             wrapperClassName="w-full sm:w-60"
             id="filter-action"
             aria-label="Filter by action"
-            placeholder="Action, e.g. access_request.approve"
+            placeholder="Action, e.g. access.approve"
             value={filters.action}
             onChange={(event) => setFilters({ ...filters, action: event.target.value })}
           />

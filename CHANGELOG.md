@@ -28,6 +28,10 @@ notes remain at their respective git tags.
   An agents-off rebuild now drops the exemption, and the path answers `400` like any other
   undeclared route. An API already in that state is corrected by its next gateway rebuild, for
   example turning agents on and off again.
+- The admin audit log's **Action** filter suggests `access.approve`, an action the portal records.
+  It suggested `access_request.approve`, which matches nothing, so the suggested filter found no
+  approvals ([#853](https://github.com/ferrum-edge/ferrum-nexus/issues/853)).
+
 - The registration form's **Account type** hint now says administrator roles are granted by a
   super admin. It said "an existing admin", but only a super admin can grant or remove `admin`
   ([#844](https://github.com/ferrum-edge/ferrum-nexus/issues/844)).
