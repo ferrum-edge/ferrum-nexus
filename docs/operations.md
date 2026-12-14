@@ -209,8 +209,10 @@ Edge requires `expected_proxy_ids` on every `PUT` or `DELETE` of a plugin
 config, and refuses the write without it (`400`, "expected_proxy_ids query
 parameter is required"). List every proxy that references the config,
 comma-separated: normally just the API's proxy. A `412` names a referencing
-proxy you did not list; re-read and retry with it. The same applies whenever this guide asks you
-to fix or delete a plugin config on Edge by hand.
+proxy you did not list. Find out why that proxy uses the config before retrying
+with it listed: on a `DELETE`, every listed proxy loses the plugin too. The same
+applies whenever this guide asks you to fix or delete a plugin config on Edge by
+hand.
 
 **Verify** by reading each config again: in `redis` mode `config.sync_mode` is
 `redis` with the intended `redis_url` and `redis_tls` (and, on a tool budget,
