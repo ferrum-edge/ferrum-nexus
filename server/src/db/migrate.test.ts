@@ -768,6 +768,28 @@ describe('the migration lock', () => {
     });
     assert.equal(driver.ledger.has(WIDGET_NAME.id), false, 'nothing was recorded');
   });
+
+  it('reads in order with a lock detail and a recovery hint (#847)', () => {
+    assert.equal(
+      schemaBusyError(
+        'MongoDB',
+        ' (taken 2026-12-14T01:02:03.000Z)',
+        'If no migrator is running (one crashed), clear the lock with the migrate command ' +
+          'and --force-unlock.',
+      ).message,
+      'Another Nexus instance holds the MongoDB schema migration lock ' +
+        '(taken 2026-12-14T01:02:03.000Z), so nothing was changed. Wait for it to finish, ' +
+        'then run the command (or start the server) again. If no migrator is running ' +
+        '(one crashed), clear the lock with the migrate command and --force-unlock. ' +
+        'See docs/operations.md, "Schema and upgrades".',
+    );
+    assert.equal(
+      schemaBusyError('PostgreSQL').message,
+      'Another Nexus instance holds the PostgreSQL schema migration lock, so nothing was ' +
+        'changed. Wait for it to finish, then run the command (or start the server) again. ' +
+        'See docs/operations.md, "Schema and upgrades".',
+    );
+  });
 });
 
 describe('migration statements', () => {

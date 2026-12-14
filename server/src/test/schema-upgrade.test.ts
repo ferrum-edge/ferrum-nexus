@@ -89,7 +89,10 @@ const INCOMPATIBLE_LEDGER = /does not have the required 1\.0 ledger columns/;
 const INTERRUPTED = /That upgrade was interrupted part-way/;
 const FAILED = /^Schema migration \S+ failed: /;
 const BUSY = /holds the \w+ schema migration lock/;
-const FORCE_UNLOCK = /--force-unlock/;
+// The MongoDB refusal for a crashed migrator's lock: the standard advice, then the
+// --force-unlock recovery as its own sentence (#847).
+const FORCE_UNLOCK =
+  /^Another Nexus instance holds the MongoDB schema migration lock \(taken [^)]+\), so nothing was changed\. Wait for it to finish, then run the command \(or start the server\) again\. If no migrator is running \(one crashed\), clear the lock with the migrate command and --force-unlock\. See /;
 const NOT_EMPTY = /not a new, empty database/;
 const PENDING = /needs schema migrations this release ships.*run the migrate command once/s;
 const THEN = '2026-11-01T00:00:00.000Z';
