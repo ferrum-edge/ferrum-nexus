@@ -2023,6 +2023,17 @@ Some of what it does report needs reading with care:
   its changes are reported under the first operation that reaches it only.
 - `oneOf`, `anyOf` and `allOf` entries are matched by position, so reordering
   them reads as changes to each.
+- Any change to the number of `oneOf` entries is `breaking`, so adding an entry
+  no existing value can match to a sent schema is reported although it only
+  accepts more.
+- A change inside one `oneOf` entry is classified as if the entry stood alone.
+  Restricting a read schema's entry can also make a value that matched two
+  entries match one, which the `oneOf` then accepts for the first time.
+- A media type is compared by its own `schema`, the one the gateway enforces
+  and the catalog shows; a `$ref` on the media type is followed only when it
+  has no `schema`. A media type whose schema cannot be read on one side (a
+  reference that cannot be followed) is a `breaking` `schema_type_changed` from
+  what one side is written as to what the other is.
 - Only the seven JSON Schema type names count in a `type`, and only its first
   32 entries are read.
 - On an API with no gateway proxy, two revisions published at the same moment

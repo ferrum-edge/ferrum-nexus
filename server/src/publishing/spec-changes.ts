@@ -1014,6 +1014,40 @@ export function compareSpecRevisions(
 
   /* ── Operations ────────────────────────────────────────────────────── */
 
+  /**
+   * The schema a Media Type Object carries: its own `schema` when it has one,
+   * which is what the gateway enforces and the portal renders, and only when
+   * it has none, for a Media Type Object that is a reference (OpenAPI 3.2),
+   * its target's. `{ schema: undefined }` when the schema is omitted; `null`
+   * when the media type is not an object or its reference cannot be followed.
+   */
+  const mediaSchemaOf = (refs: OpenApiRefResolver, media: unknown): { schema: unknown } | null => {
+    if (!isRecord(media)) return null;
+    const schema = own(media, 'schema');
+    if (schema !== undefined || refOf(media) === null) return { schema };
+    const resolved = resolveSchema(refs, media);
+    return resolved === null ? null : { schema: own(resolved, 'schema') };
+  };
+
+  /**
+   * A change to a value written one way on one side and another way on the
+   * other, where one side's schema cannot be read: `breaking`, with what each
+   * side is, as {@link compareSchema} reports a reference it cannot follow,
+   * unless both read the same.
+   */
+  const recordUnreadable = (place: Place, fromText: string, toText: string): void => {
+    if (fromText === toText) return;
+    record(place, 'schema_type_changed', 'breaking', {
+      schemaPath: '',
+      from: fromText,
+      to: toText,
+    });
+  };
+
+  /** What a media type's schema is, for a change that cannot compare it. */
+  const describeMedia = (media: unknown, read: { schema: unknown } | null): string =>
+    read === null ? describeValue(media) : describeValue(read.schema ?? {});
+
   const compareContent = (
     left: Record<string, unknown> | null,
     right: Record<string, unknown> | null,
@@ -1031,12 +1065,18 @@ export function compareSpecRevisions(
         record(mediaPlace, 'media_type_added', 'non_breaking');
         continue;
       }
-      // A Media Type Object may itself be a reference (OpenAPI 3.2).
-      const previous = resolveSchema(beforeRefs, from.get(media));
-      const current = resolveSchema(afterRefs, value);
+      const before = from.get(media);
+      const previous = mediaSchemaOf(beforeRefs, before);
+      const current = mediaSchemaOf(afterRefs, value);
       if (previous !== null && current !== null) {
-        const [fromSchema, toSchema] = withOmitted(own(previous, 'schema'), own(current, 'schema'));
+        const [fromSchema, toSchema] = withOmitted(previous.schema, current.schema);
         compareSchema(fromSchema, toSchema, mediaPlace, '', direction);
+      } else {
+        recordUnreadable(
+          mediaPlace,
+          describeMedia(before, previous),
+          describeMedia(value, current),
+        );
       }
     }
     for (const media of from.keys()) {
@@ -1082,7 +1122,18 @@ export function compareSpecRevisions(
       return;
     }
     const content = entriesOf(fromContent ?? toContent);
-    spend(content.size);
+    const written = fromContent !== null ? own(parameter, 'schema') : own(previous, 'schema');
+    spend(content.size + 1);
+    if (content.size === 0) {
+      // `content` with no media type says nothing about the value: an invalid
+      // document, reported as the schema it replaces or is replaced by.
+      const [fromText, toText] =
+        fromContent !== null
+          ? [describeValue(undefined), describeValue(written)]
+          : [describeValue(written), describeValue(undefined)];
+      recordUnreadable(place, fromText, toText);
+      return;
+    }
     for (const [media, value] of content) {
       const mediaPlace: Place = { ...place, location: `${place.location} ${media}` };
       record(
@@ -1090,13 +1141,19 @@ export function compareSpecRevisions(
         fromContent !== null ? 'media_type_removed' : 'media_type_added',
         'breaking',
       );
-      const resolved = resolveSchema(fromContent !== null ? beforeRefs : afterRefs, value);
-      if (resolved === null) continue;
-      const mediaSchema = own(resolved, 'schema');
+      const read = mediaSchemaOf(fromContent !== null ? beforeRefs : afterRefs, value);
+      if (read === null) {
+        const [fromText, toText] =
+          fromContent !== null
+            ? [describeMedia(value, read), describeValue(written)]
+            : [describeValue(written), describeMedia(value, read)];
+        recordUnreadable(place, fromText, toText);
+        continue;
+      }
       const [fromSchema, toSchema] =
         fromContent !== null
-          ? withOmitted(mediaSchema, own(parameter, 'schema'))
-          : withOmitted(own(previous, 'schema'), mediaSchema);
+          ? withOmitted(read.schema, written)
+          : withOmitted(written, read.schema);
       compareSchema(fromSchema, toSchema, place, '', 'parameter');
     }
   };
