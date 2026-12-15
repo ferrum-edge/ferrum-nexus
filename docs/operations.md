@@ -1129,24 +1129,23 @@ are accepted. The address itself is written in one piece: whitespace or a
 comment around its `@` or one of its dots (`portal @ example.com`,
 `a .b@example.com`, `portal(x)@example.com`, `portal@example .com`) is refused,
 although RFC 5322 reads each without it, because mail software disagrees on
-such values. In an obsolete local part of several words (`"desk ops".oncall`),
-only the first word may be quoted. Whether Nexus accepts a value does not
-depend on the installed Nodemailer release. An IPv4 address must be in brackets
+such values. The local part is a dot-atom or one quoted string, as SMTP
+carries it (RFC 5321): the obsolete mixed form `"desk ops".oncall` is refused;
+write `"desk ops.oncall"`. Outside angle brackets, a quoted local part may not
+start with a dot: write `".ops"@example.com` as `<".ops"@example.com>`. Nexus's
+own grammar decides what is refused, not the installed Nodemailer release. An
+IPv4 address must be in brackets
 (`portal@[192.0.2.1]`): a domain whose last label is a number, such as
 `portal@192.0.2.1` or `portal@0300.0.2.1`, is refused. Limits:
 
 - At most 64 octets before the `@` and 254 in all, counted as Nexus sends the
   address: the domain IDNA-encoded, and the local part in one canonical
   spelling, with only `"` and `\` escaped (`"service\ desk"` is sent as
-  `"service desk"`, `"portal"` as `portal`, and the obsolete
-  `"desk ops".oncall` as `"desk ops.oncall"`). Domain labels are at most 63
+  `"service desk"`, and `"portal"` as `portal`). Domain labels are at most 63
   octets.
 - A quoted local part may not contain angle brackets, control characters (tab
   included) or the line and paragraph separators U+2028 and U+2029. Other
-  UTF-8, Unicode spaces such as U+00A0 included, is kept as written. Without
-  angle brackets, a quoted local part that starts with a dot
-  (`".ops"@example.com`) is refused, because Nodemailer reads it as no
-  mailbox; write it in angle brackets: `<".ops"@example.com>`.
+  UTF-8, Unicode spaces such as U+00A0 included, is kept as written.
 - A UTF-8 local part, quoted or not, needs a relay that lists `SMTPUTF8` among
   its EHLO extensions; Nexus refuses to send it through one that does not. A relay may also refuse other
   valid but unusual senders, such as an empty quoted local part
@@ -1177,11 +1176,12 @@ deployment's environment, and the From address under Administration → Settings
 → Email. Correct an invalid `NEXUS_EMAIL_FROM` (for example, put a folded value
 on one line, shorten or quote the display name, or choose another sender
 address) before you run the migration. **Before upgrading from 1.1.0**, check
-both the same way for whitespace or a comment around the address's `@` or a dot
-of its domain, and for a quoted local part that starts with a dot outside angle
-brackets, which 1.1.0 accepted and later releases refuse: write
-`portal @ example.com` as `portal@example.com`, and `".ops"@example.com` as
-`<".ops"@example.com>`. A stored From address that is not valid does not stop the server,
+both the same way for spellings 1.1.0 accepted and later releases refuse:
+whitespace or a comment around the address's `@` or a dot of its domain (write
+`portal @ example.com` as `portal@example.com`), an obsolete mixed local part
+(write `"desk ops".oncall` as `"desk ops.oncall"`), and a quoted local part
+that starts with a dot outside angle brackets (write `".ops"@example.com` as
+`<".ops"@example.com>`). A stored From address that is not valid does not stop the server,
 and the outbox holds every message as `pending` without spending its retries.
 Once an SMTP host is configured, **Send test email** reports `Invalid SMTP
 sender` and the server logs the problem once; with no host it reports that SMTP

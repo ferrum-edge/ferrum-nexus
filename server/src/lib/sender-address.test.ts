@@ -106,14 +106,30 @@ const REFUSED: readonly string[] = [
   '.Acme <portal@acme.example>',
   // Angle brackets, which Nodemailer alters in the header and refuses in MAIL FROM.
   '"angle<team"@acme.example',
-  // Mixed local parts Nodemailer reads as a different mailbox.
+  // Obsolete local parts of several words with a quoted one (RFC 5322 §4.4):
+  // readers disagree on where they start, and SMTP carries none (RFC 5321).
   '"a b"."c d"@acme.example',
   'x."a b"@acme.example',
-  // A quoted word after a dot: readers disagree on where the local part starts.
   '"a"."b"@acme.example',
   'x."a"@acme.example',
   'a.b."c"@acme.example',
   '"a".b."c"@acme.example',
+  '"desk ops".oncall@acme.example',
+  'Desk <"desk ops".oncall@acme.example>',
+  '"a".b@acme.example',
+  '"a".b.c@acme.example',
+  '"A. Smith".alerts@acme.example',
+  '".ops".desk@acme.example',
+  // Outside angle brackets, a quoted local part that starts with a dot, which
+  // a reader may take for the tail of another (Nodemailer 10.6.7 reads no mailbox).
+  '".ops"@acme.example',
+  '".ops team"@acme.example',
+  '".a,b"@acme.example',
+  '"\\.ops"@acme.example',
+  '"."@acme.example',
+  '".."@acme.example',
+  '".ops"@acme.example (Desk)',
+  '(Desk) ".ops"@[192.0.2.1]',
   // 65 octets once the quoted-pair is resolved.
   `Desk <"x\\ ${'y'.repeat(61)}"@acme.example>`,
   `a@${'b'.repeat(250)}.example`,
@@ -202,11 +218,13 @@ describe('parseSenderAddress', () => {
     ['Desk <"ops\\"desk"@acme.example>', 'Desk', '"ops\\"desk"@acme.example'],
     ['"back\\\\slash"@acme.example', '', '"back\\\\slash"@acme.example'],
     ['""@acme.example', '', '""@acme.example'],
-    // Obsolete mixed local parts (RFC 5322 §4.4), in the spelling Nodemailer reads.
-    ['"desk ops".oncall@acme.example', '', '"desk ops.oncall"@acme.example'],
-    ['Desk <"desk ops".oncall@acme.example>', 'Desk', '"desk ops.oncall"@acme.example'],
-    ['"a".b@acme.example', '', 'a.b@acme.example'],
-    ['"a".b.c@acme.example', '', 'a.b.c@acme.example'],
+    // One quoted string, as SMTP carries it.
+    ['"desk ops.oncall"@acme.example', '', '"desk ops.oncall"@acme.example'],
+    ['"A. Smith.alerts"@acme.example', '', '"A. Smith.alerts"@acme.example'],
+    // A quoted local part that starts with a dot, in angle brackets.
+    ['<".ops"@acme.example>', '', '".ops"@acme.example'],
+    ['Desk <".ops team"@acme.example>', 'Desk', '".ops team"@acme.example'],
+    ['Desk <"."@acme.example>', 'Desk', '"."@acme.example'],
     // Comments and whitespace around the address, outside it.
     ['(Acme) portal@acme.example', 'Acme', 'portal@acme.example'],
     ['Desk <(x)portal@acme.example>', 'Desk', 'portal@acme.example'],
@@ -380,30 +398,6 @@ describe('parseSenderAddress', () => {
     assert.equal(parseSenderAddress('Acme Portal <portal@example.test>')?.name, 'Acme Portal');
   });
 
-  it('refuses a bare quoted local part that starts with a dot, which Nodemailer reads as no mailbox', () => {
-    // Nodemailer 10.6.7 reads such a local part, outside angle brackets, as
-    // the tail of one whose dot did not join it; 10.6.6 and earlier read the
-    // mailbox. Nexus's grammar accepts it, so this refusal is Nodemailer's
-    // second check alone, and the pinned version decides it (#889).
-    for (const value of [
-      '".ops"@acme.example',
-      '"."@acme.example',
-      '".."@acme.example',
-      '".ops"@acme.example (Desk)',
-      '(Desk) ".ops"@[192.0.2.1]',
-    ]) {
-      assert.ok(readSenderMailbox(value), value);
-      assert.equal(parseSenderAddress(value), null, value);
-    }
-    // In angle brackets it is read, and accepted.
-    assert.equal(parseSenderAddress('<".ops"@acme.example>')?.address, '".ops"@acme.example');
-    assert.equal(parseSenderAddress('Desk <"."@acme.example>')?.address, '"."@acme.example');
-    assert.equal(
-      parseSenderAddress('".ops".desk@acme.example')?.address,
-      '".ops.desk"@acme.example',
-    );
-  });
-
   it('refuses an unpaired UTF-16 surrogate, which UTF-8 would turn into U+FFFD', () => {
     assert.equal(parseSenderAddress('portal\ud800@acme.example'), null);
     assert.equal(parseSenderAddress('"Acme \udc00" <portal@acme.example>'), null);
@@ -449,7 +443,8 @@ describe('parseSenderAddress', () => {
       'Desk <"ops\\"desk"@acme.example>',
       '"back\\\\slash"@acme.example',
       '""@acme.example',
-      '"desk ops".oncall@acme.example',
+      '"desk ops.oncall"@acme.example',
+      'Desk <".ops team"@acme.example>',
       'Portal <no-reply@exämple.de>',
       'Portal <pörtal@exämple.de>',
       'portal@[192.0.2.1]',

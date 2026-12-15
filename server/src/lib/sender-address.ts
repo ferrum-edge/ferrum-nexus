@@ -529,10 +529,12 @@ export interface SenderMailbox {
  * refused. RFC 5322 reads them as `a.b@example.com` and so on (CFWS around `@`
  * in its current grammar, around the dots in its obsolete one, §4.4), but
  * parsers disagree on them, and for an address an operator types they are
- * almost always a typing error. A local part of several words may quote only
- * its first word (`"desk ops".oncall`, obsolete syntax Nodemailer reads as
- * RFC 5322 does); a quoted word after a dot (`x."a b"`, `"a"."b"`) is refused,
- * because readers disagree on where such a local part starts.
+ * almost always a typing error. The local part is what SMTP carries (RFC 5321
+ * §4.1.2): a dot-atom or one quoted string. An obsolete local part of several
+ * words with a quoted one (`"desk ops".oncall`, `x."a b"`, `"a"."b"`) is
+ * refused, since readers disagree on where it starts; write it as one quoted string
+ * (`"desk ops.oncall"`). Outside angle brackets, a quoted local part may not
+ * start with a dot (`".ops"@example.com`; `<".ops"@example.com>` is accepted).
  */
 export function readSenderMailbox(raw: string): SenderMailbox | null {
   const value = raw.trim();
@@ -560,20 +562,22 @@ export function readSenderMailbox(raw: string): SenderMailbox | null {
 
   const at = spec.findIndex((token) => isSpecial(token, '@'));
   if (at === -1) return null;
-  // `word *("." word)`, each word an atom or a quoted string (RFC 5322 §4.4),
-  // and only the first word quoted.
+  // RFC 5321's `Local-part`: a dot-atom or one quoted string, never an
+  // obsolete mix of the two such as `"desk ops".oncall` (RFC 5322 §4.4).
   const localTokens = spec.slice(0, at);
-  const words: LocalWord[] = [];
-  for (const [index, token] of localTokens.entries()) {
-    if (index % 2 === 1) {
-      if (!isSpecial(token, '.')) return null;
-    } else if (token.kind === 'atom' || (token.kind === 'quoted' && index === 0)) {
-      words.push({ text: token.text, quoted: token.kind === 'quoted' });
-    } else {
-      return null;
-    }
+  const [first] = localTokens;
+  let words: LocalWord[];
+  if (localTokens.length === 1 && first?.kind === 'quoted') {
+    // Outside angle brackets, a reader may take a local part that starts with
+    // a dot for the tail of one whose first words it read as a display name
+    // (Nodemailer 10.6.7 reads `".ops"@example.com` as no mailbox at all).
+    if (open === -1 && first.text.startsWith('.')) return null;
+    words = [{ text: first.text, quoted: true }];
+  } else {
+    const atoms = dotAtom(localTokens);
+    if (atoms === null) return null;
+    words = atoms.map((text) => ({ text, quoted: false }));
   }
-  if (localTokens.length % 2 === 0) return null;
   const local = canonicalFromWords(words);
   const domainTokens = spec.slice(at + 1);
   const [literal] = domainTokens;
