@@ -21,8 +21,8 @@ notes remain at their respective git tags.
   and their audience are now strict: each scope takes only its own fields (`all` none; `filtered`
   `roles`, `status`, `org_id`; `explicit` a non-empty `user_ids`), and anything else is
   `400 VALIDATION_FAILED` naming the field, before anything is resolved, audited or queued. A
-  `filtered` audience must also narrow the send with a non-empty `roles`, an `org_id` or
-  `status: "disabled"`; one with no filter (or only `status: "active"`) is refused, and the
+  `filtered` audience must also narrow the send with `roles` naming some but not every role, an
+  `org_id` or `status: "disabled"`; one that selects every active account is refused, and the
   composer keeps **Send** unavailable until a filter is chosen
   ([#887](https://github.com/ferrum-edge/ferrum-nexus/issues/887)).
 

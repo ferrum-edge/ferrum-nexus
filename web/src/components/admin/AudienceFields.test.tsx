@@ -58,6 +58,11 @@ describe('filtered audience that narrows nothing', () => {
     expect(audienceReady(value)).toBe(false);
     expect(audienceReady({ ...value, roles: [] })).toBe(false);
     expect(audienceReady({ ...value, roles: ['client'] })).toBe(true);
+    const everyRole = ['client', 'provider', 'admin', 'super_admin'] as const;
+    expect(audienceReady({ ...value, roles: everyRole })).toBe(false);
+    expect(audienceReady({ ...value, roles: everyRole, orgId: 'org-1', orgName: 'Org' })).toBe(
+      true,
+    );
     expect(audienceReady({ ...value, status: 'disabled' })).toBe(true);
     expect(audienceReady({ ...value, orgId: 'org-1', orgName: 'Org' })).toBe(true);
     expect(audienceReady(EVERYONE)).toBe(true);
@@ -69,14 +74,18 @@ describe('filtered audience that narrows nothing', () => {
         <AudienceFields value={value} onChange={vi.fn()} />
       </QueryClientProvider>,
     );
-    expect(screen.getByText(/Choose at least one role, an organization or disabled/)).toBeTruthy();
+    expect(
+      screen.getByText(/Choose some roles \(not every one\), an organization or disabled/),
+    ).toBeTruthy();
 
     rerender(
       <QueryClientProvider client={client}>
         <AudienceFields value={{ ...value, roles: ['client'] }} onChange={vi.fn()} />
       </QueryClientProvider>,
     );
-    expect(screen.queryByText(/Choose at least one role, an organization or disabled/)).toBeNull();
+    expect(
+      screen.queryByText(/Choose some roles \(not every one\), an organization or disabled/),
+    ).toBeNull();
   });
 
   it('sends only the fields of its scope', () => {

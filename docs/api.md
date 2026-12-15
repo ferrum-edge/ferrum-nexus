@@ -1579,9 +1579,10 @@ audience are strict: any other field, or a field the scope does not take (a
 filter under `all`, `roles` beside `user_ids`), is `400 VALIDATION_FAILED`
 with `details` naming it, before anything is resolved or queued. A misspelt
 filter such as `orgId` can therefore never widen a send to every account. A
-`filtered` audience must narrow it: a non-empty `roles`, an `org_id` or
-`status: "disabled"`; `{ "scope": "filtered" }` alone, or with only
-`status: "active"`, is `400` — send every active account with `scope: "all"`.
+`filtered` audience must narrow it: `roles` naming some but not every role,
+an `org_id` or `status: "disabled"`; `{ "scope": "filtered" }` alone, with only
+`status: "active"`, or with every role, is `400` — send every active account
+with `scope: "all"`.
 
 ```json
 { "enqueued": 240, "recipients": 251, "batch_id": "c3f0…" }

@@ -93,6 +93,11 @@ describe('mass email and broadcast audiences are strict (#887)', () => {
       path: 'audience',
     },
     {
+      name: 'a filtered audience naming every role',
+      audience: { scope: 'filtered', roles: ['super_admin', 'admin', 'provider', 'client'] },
+      path: 'audience',
+    },
+    {
       name: 'an explicit audience without recipients',
       audience: { scope: 'explicit' },
       path: 'audience.user_ids',

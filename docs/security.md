@@ -1729,7 +1729,7 @@ environment-backed quotas in items 2–5 are listed with their defaults in the
    under a per-actor lease. An
    audience that matches nobody is refused and costs nothing. The audience of a
    campaign or a broadcast is strict: an unknown or misplaced field, or a
-   `filtered` audience that names no role, organization or disabled status, is
+   `filtered` audience that selects every active account, is
    `400` before anything is resolved, so a misspelt filter cannot reach every
    account. The campaign row
    commits before the first outbox row, and the fan-out is queued in

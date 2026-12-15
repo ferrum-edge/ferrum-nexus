@@ -130,8 +130,8 @@ const ROLE_HINT =
 
 /** Why a filtered draft that narrows nothing cannot be sent. */
 const NARROW_HINT =
-  'Choose at least one role, an organization or disabled accounts. To reach every active ' +
-  'account, choose Everyone.';
+  'Choose some roles (not every one), an organization or disabled accounts. To reach every ' +
+  'active account, choose Everyone.';
 
 const SCOPES: ReadonlyArray<{
   value: MassEmailAudience['scope'];

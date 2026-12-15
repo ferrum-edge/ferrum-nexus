@@ -249,7 +249,7 @@ const massEmailAudience = z.discriminatedUnion('scope', [
     })
     .refine(audienceFilterNarrows, {
       message:
-        "A filtered audience needs at least one role, an organization or status 'disabled'; " +
+        "A filtered audience needs some roles (not all), an organization or status 'disabled'; " +
         "use scope 'all' for every active account",
     }),
   z.strictObject({

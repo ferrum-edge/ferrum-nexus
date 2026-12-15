@@ -345,7 +345,7 @@ export function createMassEmailService(deps: MassEmailServiceDeps): MassEmailSer
         // can reach "every active account" through a filter that names none.
         if (!audienceFilterNarrows(audience)) {
           throw validationFailed(
-            "A filtered audience needs at least one role, an organization or status 'disabled'; " +
+            "A filtered audience needs some roles (not all), an organization or status 'disabled'; " +
               "use scope 'all' for every active account",
           );
         }

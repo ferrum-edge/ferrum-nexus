@@ -7,7 +7,7 @@
  * order.
  */
 
-import type { RegistrableRole, Role } from './roles.js';
+import { ROLE_ORDER, type RegistrableRole, type Role } from './roles.js';
 import type { ApiAgents } from './agents.js';
 import type { ErrorCode } from './error-codes.js';
 import type {
@@ -1566,8 +1566,9 @@ export interface MassEmailAudienceAll {
 
 /**
  * Accounts matching every filter supplied. At least one must narrow the
- * audience ({@link audienceFilterNarrows}): a non-empty `roles`, an `org_id`,
- * or `status: 'disabled'`. Every active account is `scope: 'all'`.
+ * audience ({@link audienceFilterNarrows}): `roles` naming some but not every
+ * role, an `org_id`, or `status: 'disabled'`. Every active account is
+ * `scope: 'all'`.
  */
 export interface MassEmailAudienceFiltered {
   scope: 'filtered';
@@ -1586,18 +1587,17 @@ export interface MassEmailAudienceExplicit {
 
 /**
  * Whether a `filtered` audience selects fewer accounts than `scope: 'all'`:
- * it names a role, an organization, or the disabled accounts. One that does
- * not is refused, because it is `all` under another name and is far more
- * likely a request whose filter was dropped or never filled in.
+ * it names some roles (not none, not every one), an organization, or the
+ * disabled accounts. One that does not is refused, because it is `all` under
+ * another name and is far more likely a request whose filter was dropped or
+ * never filled in.
  */
 export function audienceFilterNarrows(
   audience: Pick<MassEmailAudienceFiltered, 'roles' | 'status' | 'org_id'>,
 ): boolean {
-  return (
-    (audience.roles?.length ?? 0) > 0 ||
-    audience.org_id !== undefined ||
-    audience.status === 'disabled'
-  );
+  const roles = new Set(audience.roles ?? []);
+  const rolesNarrow = roles.size > 0 && ROLE_ORDER.some((role) => !roles.has(role));
+  return rolesNarrow || audience.org_id !== undefined || audience.status === 'disabled';
 }
 
 /** `POST /api/admin/mass-email` */
