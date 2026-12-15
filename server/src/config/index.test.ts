@@ -252,7 +252,7 @@ describe('loadConfig', () => {
       'Desk <"ops\\"desk"@acme.example>',
       '"back\\\\slash"@acme.example',
       '""@acme.example',
-      '"desk ops".oncall@acme.example',
+      '"desk ops.oncall"@acme.example',
     ]) {
       it(`accepts ${value}`, () => {
         assert.equal(loadConfig(baseEnv({ NEXUS_EMAIL_FROM: value })).smtp.from, value);
@@ -275,6 +275,11 @@ describe('loadConfig', () => {
       'portal@0300.0.2.1',
       '. <portal@example.com>',
       'portal\ud800@example.com',
+      // Spellings mail software disagrees on, refused by Nexus's grammar (#889).
+      'a .b@acme.example',
+      'portal @ acme.example',
+      '"desk ops".oncall@acme.example',
+      '".ops"@acme.example',
     ]) {
       it(`rejects ${JSON.stringify(value)}`, () => {
         expectConfigError(baseEnv({ NEXUS_EMAIL_FROM: value }), 'NEXUS_EMAIL_FROM');
