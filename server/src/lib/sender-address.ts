@@ -10,8 +10,10 @@
  * then renders the message with **no** `From:` header and an empty envelope
  * sender (#789). An unterminated or garbled value (`Portal <not an address`)
  * parses to an "address" the relay refuses for every message. So the value is
- * parsed here as one RFC 5322 mailbox, Nodemailer's parse must then find the
- * same address, and the SMTP reverse path it becomes must fit SMTP's limits.
+ * parsed here as one RFC 5322 mailbox by a grammar of Nexus's own, so that no
+ * Nodemailer release can make Nexus accept a value that grammar refuses (#889),
+ * the SMTP reverse path it becomes must fit SMTP's limits, and Nodemailer's
+ * parse must then find the same address.
  * The transport then sends exactly what was validated: the canonical
  * {@link SenderAddress.address} as the `From:` mailbox and
  * {@link SenderAddress.envelope} as `MAIL FROM`, never Nodemailer's re-rendering
@@ -96,8 +98,8 @@ const MAX_HEADER_LINE_OCTETS = 998;
 /** Human-readable rule quoted by the config error, the settings 400 and the send refusal. */
 export const SENDER_ADDRESS_RULE =
   'must be a single email address, such as name@example.com or ' +
-  'Display Name <name@example.com> (quote a name that contains a comma: ' +
-  '"Acme, Inc." <name@example.com>)';
+  'Display Name <name@example.com>, with no space or comment around the @ or a dot ' +
+  'of the address (quote a name that contains a comma: "Acme, Inc." <name@example.com>)';
 
 /** A sender that passed {@link parseSenderAddress}. */
 export interface SenderAddress {
@@ -116,27 +118,39 @@ export interface SenderAddress {
   envelope: string;
 }
 
-type Token =
+type TokenBody =
   | { kind: 'atom'; text: string }
   | { kind: 'quoted'; text: string; raw: string }
   | { kind: 'literal'; raw: string }
   | { kind: 'special'; text: string };
+type Token = TokenBody & {
+  /** Whether whitespace or a comment (CFWS) separates the token from the one before it. */
+  afterCfws: boolean;
+};
 
 /**
  * Split a header value into RFC 5322 lexical tokens. Comments and folding
- * whitespace are dropped (they are CFWS); an unterminated quoted string,
- * comment or domain literal, a stray `)`, `]` or `\`, or whitespace other than
- * space and tab outside a quoted string or comment fails the whole value.
+ * whitespace are dropped (they are CFWS), and each token records whether any
+ * came before it; an unterminated quoted string, comment or domain literal, a
+ * stray `)`, `]` or `\`, or whitespace other than space and tab outside a
+ * quoted string or comment fails the whole value.
  * Every iteration consumes input or returns.
  */
 function tokenize(value: string): Token[] | null {
   const tokens: Token[] = [];
+  let afterCfws = false;
+  const push = (token: TokenBody): void => {
+    tokens.push({ ...token, afterCfws });
+    afterCfws = false;
+  };
   let i = 0;
   while (i < value.length) {
     const chr = value.charAt(i);
     if (chr === ' ' || chr === '\t') {
+      afterCfws = true;
       i += 1;
     } else if (chr === '(') {
+      afterCfws = true;
       let depth = 1;
       i += 1;
       while (i < value.length && depth > 0) {
@@ -167,19 +181,19 @@ function tokenize(value: string): Token[] | null {
         }
       }
       if (!closed) return null;
-      tokens.push({ kind: 'quoted', text, raw: value.slice(i, j) });
+      push({ kind: 'quoted', text, raw: value.slice(i, j) });
       i = j;
     } else if (chr === '[') {
       const end = value.indexOf(']', i);
       if (end === -1) return null;
       const raw = value.slice(i, end + 1);
       if (raw.slice(1, -1).includes('[') || raw.includes('\\')) return null;
-      tokens.push({ kind: 'literal', raw });
+      push({ kind: 'literal', raw });
       i = end + 1;
     } else if (chr === ')' || chr === ']' || chr === '\\' || OTHER_WHITESPACE.test(chr)) {
       return null;
     } else if ('<>@.,;:'.includes(chr)) {
-      tokens.push({ kind: 'special', text: chr });
+      push({ kind: 'special', text: chr });
       i += 1;
     } else {
       let j = i;
@@ -189,7 +203,7 @@ function tokenize(value: string): Token[] | null {
         j += 1;
       }
       if (j === i) return null;
-      tokens.push({ kind: 'atom', text: value.slice(i, j) });
+      push({ kind: 'atom', text: value.slice(i, j) });
       i = j;
     }
   }
@@ -489,28 +503,40 @@ export function refoldFromHeader(message: Buffer, sender: SenderAddress): Buffer
   return Buffer.concat([Buffer.from(lines.join('\r\n'), 'utf8'), message.subarray(headerEnd)]);
 }
 
+/** A mailbox read by Nexus's own grammar ({@link readSenderMailbox}). */
+export interface SenderMailbox {
+  /** The trimmed value that was read. */
+  value: string;
+  /** The local part in its canonical spelling. */
+  local: string;
+  /** The domain as written: a host name, or an address literal as written. */
+  domain: string;
+  /** The domain in plain DNS form: IDNA-encoded, or a literal in canonical spelling. */
+  ascii: string;
+}
+
 /**
- * Parse `raw` as exactly one RFC 5322 mailbox, `addr-spec` or
- * `[display-name] <addr-spec>`, on one line, with comments and whitespace
- * allowed where RFC 5322 allows them (a folded value, holding CR or LF, is
- * refused like any other control character): `name@example.com`,
- * `Display Name <name@example.com>`, `"Acme, Inc." <name@example.com>`,
- * `Acme "Production" <name@example.com>`, `name@example.com (Acme)`,
- * `"smtp sender"@example.com`, `name@[192.0.2.1]`. Returns `null` for anything
- * else: no address, more than one, a group, an unterminated bracket, quote or
- * comment, a control character, a sender SMTP cannot carry (see
- * {@link reversePathProblem}), or a value Nodemailer would read differently.
+ * Read `raw` as exactly one RFC 5322 mailbox by Nexus's own grammar alone,
+ * without Nodemailer: `addr-spec` or `[display-name] <addr-spec>`, on one line,
+ * that SMTP can carry. {@link parseSenderAddress} accepts nothing this refuses,
+ * so no Nodemailer release can make Nexus accept a sender this refuses
+ * (ferrum-nexus#889); Nodemailer must then read the same mailbox, as a second
+ * check.
  *
- * A UTF-8 local part is accepted (the transport requires a relay that offers
- * SMTPUTF8); a quoted local part may hold any UTF-8 (RFC 6531 §3.3) except
- * angle brackets, control characters and U+2028/U+2029, and is sent with only
- * `"` and `\` escaped; the domain may
- * be internationalised. Every SMTP limit is checked on
- * {@link SenderAddress.envelope}, the reverse path the transport sends, and
- * each physical `From:` line the transport writes, encoded and folded, must
- * fit 998 octets.
+ * Comments and whitespace may stand before and after the address, and between
+ * the words of a display name, but never inside the address: `a .b@example.com`,
+ * `name @ example.com`, `name(x)@example.com` and `name@example .com` are
+ * refused. RFC 5322 reads them as `a.b@example.com` and so on (CFWS around `@`
+ * in its current grammar, around the dots in its obsolete one, §4.4), but
+ * parsers disagree on them, and for an address an operator types they are
+ * almost always a typing error. The local part is what SMTP carries (RFC 5321
+ * §4.1.2): a dot-atom or one quoted string. An obsolete local part of several
+ * words with a quoted one (`"desk ops".oncall`, `x."a b"`, `"a"."b"`) is
+ * refused, since readers disagree on where it starts; write it as one quoted string
+ * (`"desk ops.oncall"`). Outside angle brackets, a quoted local part may not
+ * start with a dot (`".ops"@example.com`; `<".ops"@example.com>` is accepted).
  */
-export function parseSenderAddress(raw: string): SenderAddress | null {
+export function readSenderMailbox(raw: string): SenderMailbox | null {
   const value = raw.trim();
   if (value === '' || value.length > MAX_SENDER_VALUE_LENGTH) return null;
   if (CONTROL_CHARACTER.test(value) || LONE_SURROGATE.test(value)) return null;
@@ -530,22 +556,28 @@ export function parseSenderAddress(raw: string): SenderAddress | null {
     if (phrase.length > 0 && !isWord(phrase[0])) return null;
     if (!phrase.every((t) => isWord(t) || isSpecial(t, '.'))) return null;
   }
+  // The address is written in one piece: no whitespace or comment after its
+  // first token. One before it, or after its last, is outside the address.
+  if (spec.slice(1).some((token) => token.afterCfws)) return null;
 
   const at = spec.findIndex((token) => isSpecial(token, '@'));
   if (at === -1) return null;
-  // `word *("." word)`, each word an atom or a quoted string (RFC 5322 §4.4).
+  // RFC 5321's `Local-part`: a dot-atom or one quoted string, never an
+  // obsolete mix of the two such as `"desk ops".oncall` (RFC 5322 §4.4).
   const localTokens = spec.slice(0, at);
-  const words: LocalWord[] = [];
-  for (const [index, token] of localTokens.entries()) {
-    if (index % 2 === 1) {
-      if (!isSpecial(token, '.')) return null;
-    } else if (token.kind === 'atom' || token.kind === 'quoted') {
-      words.push({ text: token.text, quoted: token.kind === 'quoted' });
-    } else {
-      return null;
-    }
+  const [first] = localTokens;
+  let words: LocalWord[];
+  if (localTokens.length === 1 && first?.kind === 'quoted') {
+    // Outside angle brackets, a reader may take a local part that starts with
+    // a dot for the tail of one whose first words it read as a display name
+    // (Nodemailer 10.6.7 reads `".ops"@example.com` as no mailbox at all).
+    if (open === -1 && first.text.startsWith('.')) return null;
+    words = [{ text: first.text, quoted: true }];
+  } else {
+    const atoms = dotAtom(localTokens);
+    if (atoms === null) return null;
+    words = atoms.map((text) => ({ text, quoted: false }));
   }
-  if (localTokens.length % 2 === 0) return null;
   const local = canonicalFromWords(words);
   const domainTokens = spec.slice(at + 1);
   const [literal] = domainTokens;
@@ -559,11 +591,41 @@ export function parseSenderAddress(raw: string): SenderAddress | null {
   if (local === null || domain === null) return null;
   const ascii = asciiDomain(domain);
   if (ascii === null) return null;
-  const envelope = `${local}@${ascii}`;
   if (reversePathProblem(`${local}@${domain}`) !== null) return null;
+  return { value, local, domain, ascii };
+}
 
-  // Nodemailer renders the header and the envelope from its own parse, so it
-  // must find this one mailbox and nothing else.
+/**
+ * Parse `raw` as exactly one RFC 5322 mailbox, `addr-spec` or
+ * `[display-name] <addr-spec>`, on one line, with comments and whitespace
+ * allowed around the address and in the display name (a folded value, holding
+ * CR or LF, is refused like any other control character): `name@example.com`,
+ * `Display Name <name@example.com>`, `"Acme, Inc." <name@example.com>`,
+ * `Acme "Production" <name@example.com>`, `name@example.com (Acme)`,
+ * `"smtp sender"@example.com`, `name@[192.0.2.1]`. Returns `null` for anything
+ * {@link readSenderMailbox} refuses (no address, more than one, a group, an
+ * unterminated bracket, quote or comment, a control character, whitespace or a
+ * comment inside the address, a sender SMTP cannot carry: see
+ * {@link reversePathProblem}), and for a value Nodemailer would read
+ * differently.
+ *
+ * A UTF-8 local part is accepted (the transport requires a relay that offers
+ * SMTPUTF8); a quoted local part may hold any UTF-8 (RFC 6531 §3.3) except
+ * angle brackets, control characters and U+2028/U+2029, and is sent with only
+ * `"` and `\` escaped; the domain may
+ * be internationalised. Every SMTP limit is checked on
+ * {@link SenderAddress.envelope}, the reverse path the transport sends, and
+ * each physical `From:` line the transport writes, encoded and folded, must
+ * fit 998 octets.
+ */
+export function parseSenderAddress(raw: string): SenderAddress | null {
+  const mailbox = readSenderMailbox(raw);
+  if (mailbox === null) return null;
+  const { value, local, domain, ascii } = mailbox;
+  const envelope = `${local}@${ascii}`;
+
+  // A second check, never the only one: Nodemailer renders the name from its
+  // own parse, so it must find this one mailbox and nothing else.
   const rendered = addressparser(value);
   const [only] = rendered;
   if (rendered.length !== 1 || only === undefined || !('address' in only)) return null;

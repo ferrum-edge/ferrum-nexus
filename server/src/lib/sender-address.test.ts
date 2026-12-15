@@ -9,6 +9,7 @@ import addressparser from 'nodemailer/lib/addressparser';
 import {
   foldHeaderField,
   parseSenderAddress,
+  readSenderMailbox,
   refoldFromHeader,
   sameEnvelopeSender,
 } from './sender-address.js';
@@ -23,6 +24,116 @@ const UTF8_LOCAL_A_LABELS = `\u00e1@${[A_LABEL, A_LABEL, A_LABEL, A_LABEL].join(
 const QUOTED_PAIR_64 = `Desk <"x\\ ${'y'.repeat(60)}"@acme.example>`;
 /** A quoted local part whose U+00A0 lands where Nodemailer folds the From: field. */
 const NBSP_AT_FOLD = 'Portal <"ops\u00a0desk"@notifications.account-services.example-company.test>';
+
+/** Values the parser must refuse. */
+const REFUSED: readonly string[] = [
+  '',
+  '   ',
+  // The finding's two examples: no address at all, and an unterminated one.
+  'no-reply at nexus-audit dot test',
+  'Audit Portal <not an address',
+  'Audit Portal',
+  'Portal <no-reply@acme.example',
+  'no-reply@acme.example>',
+  'Portal <no reply@acme.example>',
+  'Portal <no-reply@acme.example> trailing',
+  'a@b@acme.example',
+  'no-reply@',
+  '@acme.example',
+  'a..b@acme.example',
+  '.a@acme.example',
+  'a@-acme.example',
+  'a@acme..example',
+  'one@acme.example, two@acme.example',
+  'Acme, Inc. <no-reply@acme.example>',
+  'Senders: one@acme.example;',
+  'no-reply@acme.example\r\nBcc: someone@else.example',
+  'Portal\n<no-reply@acme.example>',
+  `${'a'.repeat(65)}@acme.example`,
+  // 255 octets with a 63-octet local part and valid labels: only the path limit applies.
+  `${'a'.repeat(63)}@${'b'.repeat(63)}.${'c'.repeat(63)}.${'d'.repeat(58)}.test`,
+  // 63 characters, but 69 octets once IDNA-encoded.
+  `portal@${'\u00e9'.repeat(63)}.test`,
+  'portal@[999.0.2.1]',
+  'portal@[256.0.2.1]',
+  'portal@[0192.0.2.1]',
+  'portal@[IPv6:::ffff:192.000.002.256]',
+  'portal@[IPv6:not-an-address]',
+  'portal@[192.0.2.1',
+  // An IPv4 address needs brackets; the IDNA encoder would rewrite the octal
+  // and hexadecimal forms to a different spelling (RFC 5321 §4.1.3).
+  'portal@192.0.2.1',
+  'portal@0300.0.2.1',
+  'portal@0xc0.0.2.1',
+  'portal@3221225985',
+  'portal@example.123',
+  'Acme <portal@acme.example> <other@acme.example>',
+  'Acme <portal@acme.example',
+  'Acme (unterminated <portal@acme.example>',
+  // Whitespace or a comment inside the address (#889): RFC 5322 reads each as
+  // `a.b@acme.example` or `portal@acme.example`, but readers disagree, and
+  // Nodemailer 10.6.7 reads the local-part ones differently from 10.6.6.
+  'a .b@acme.example',
+  'a. b@acme.example',
+  'a . b@acme.example',
+  'a\t.b@acme.example',
+  'Desk <a .b@acme.example>',
+  'a(x).b@acme.example',
+  'a.(x)b@acme.example',
+  'a(x)b@acme.example',
+  'portal @ acme.example',
+  'portal@ acme.example',
+  'portal @acme.example',
+  'portal(x)@acme.example',
+  'portal@(x)acme.example',
+  'portal@acme .example',
+  'portal@acme. example',
+  'portal@acme(x).example',
+  'Desk <portal @ acme.example>',
+  'portal @ [192.0.2.1]',
+  '"a" .b@acme.example',
+  '"a". b@acme.example',
+  '"a"(x).b@acme.example',
+  // URL syntax the IDNA encoder would normalise away.
+  'portal@example.test/team',
+  'portal@example.test%2fteam',
+  'portal@example.test:25',
+  // A zone identifier is no SMTP address literal; nor is a general literal.
+  'portal@[IPv6:fe80::1%eth0]',
+  'portal@[tag:content]',
+  // An obsolete phrase starts with a word, never `.`.
+  '. <portal@acme.example>',
+  '.Acme <portal@acme.example>',
+  // Angle brackets, which Nodemailer alters in the header and refuses in MAIL FROM.
+  '"angle<team"@acme.example',
+  // Obsolete local parts of several words with a quoted one (RFC 5322 §4.4):
+  // readers disagree on where they start, and SMTP carries none (RFC 5321).
+  '"a b"."c d"@acme.example',
+  'x."a b"@acme.example',
+  '"a"."b"@acme.example',
+  'x."a"@acme.example',
+  'a.b."c"@acme.example',
+  '"a".b."c"@acme.example',
+  '"desk ops".oncall@acme.example',
+  'Desk <"desk ops".oncall@acme.example>',
+  '"a".b@acme.example',
+  '"a".b.c@acme.example',
+  '"A. Smith".alerts@acme.example',
+  '".ops".desk@acme.example',
+  // Outside angle brackets, a quoted local part that starts with a dot, which
+  // a reader may take for the tail of another (Nodemailer 10.6.7 reads no mailbox).
+  '".ops"@acme.example',
+  '".ops team"@acme.example',
+  '".a,b"@acme.example',
+  '"\\.ops"@acme.example',
+  '"."@acme.example',
+  '".."@acme.example',
+  '".ops"@acme.example (Desk)',
+  '(Desk) ".ops"@[192.0.2.1]',
+  // 65 octets once the quoted-pair is resolved.
+  `Desk <"x\\ ${'y'.repeat(61)}"@acme.example>`,
+  `a@${'b'.repeat(250)}.example`,
+];
 
 /** The header block's lines as sent, From: refolded the way the transport refolds it. */
 async function sentHeaderLines(value: string): Promise<string[]> {
@@ -107,10 +218,18 @@ describe('parseSenderAddress', () => {
     ['Desk <"ops\\"desk"@acme.example>', 'Desk', '"ops\\"desk"@acme.example'],
     ['"back\\\\slash"@acme.example', '', '"back\\\\slash"@acme.example'],
     ['""@acme.example', '', '""@acme.example'],
-    // Obsolete mixed local parts (RFC 5322 §4.4), in the spelling Nodemailer reads.
-    ['"desk ops".oncall@acme.example', '', '"desk ops.oncall"@acme.example'],
-    ['Desk <"desk ops".oncall@acme.example>', 'Desk', '"desk ops.oncall"@acme.example'],
-    ['"a".b@acme.example', '', 'a.b@acme.example'],
+    // One quoted string, as SMTP carries it.
+    ['"desk ops.oncall"@acme.example', '', '"desk ops.oncall"@acme.example'],
+    ['"A. Smith.alerts"@acme.example', '', '"A. Smith.alerts"@acme.example'],
+    // A quoted local part that starts with a dot, in angle brackets.
+    ['<".ops"@acme.example>', '', '".ops"@acme.example'],
+    ['Desk <".ops team"@acme.example>', 'Desk', '".ops team"@acme.example'],
+    ['Desk <"."@acme.example>', 'Desk', '"."@acme.example'],
+    // Comments and whitespace around the address, outside it.
+    ['(Acme) portal@acme.example', 'Acme', 'portal@acme.example'],
+    ['Desk <(x)portal@acme.example>', 'Desk', 'portal@acme.example'],
+    ['Desk <portal@acme.example(x)>', 'Desk', 'portal@acme.example'],
+    ['Desk < portal@acme.example >', 'Desk', 'portal@acme.example'],
     // The 320-character settings bound is the route's; the environment allows a header line.
     [`${'N'.repeat(400)} <portal@acme.example>`, 'N'.repeat(400), 'portal@acme.example'],
   ] as const) {
@@ -285,74 +404,17 @@ describe('parseSenderAddress', () => {
     assert.ok(parseSenderAddress('\u{1f600}@acme.example'));
   });
 
-  for (const value of [
-    '',
-    '   ',
-    // The finding's two examples: no address at all, and an unterminated one.
-    'no-reply at nexus-audit dot test',
-    'Audit Portal <not an address',
-    'Audit Portal',
-    'Portal <no-reply@acme.example',
-    'no-reply@acme.example>',
-    'Portal <no reply@acme.example>',
-    'Portal <no-reply@acme.example> trailing',
-    'a@b@acme.example',
-    'no-reply@',
-    '@acme.example',
-    'a..b@acme.example',
-    '.a@acme.example',
-    'a@-acme.example',
-    'a@acme..example',
-    'one@acme.example, two@acme.example',
-    'Acme, Inc. <no-reply@acme.example>',
-    'Senders: one@acme.example;',
-    'no-reply@acme.example\r\nBcc: someone@else.example',
-    'Portal\n<no-reply@acme.example>',
-    `${'a'.repeat(65)}@acme.example`,
-    // 255 octets with a 63-octet local part and valid labels: only the path limit applies.
-    `${'a'.repeat(63)}@${'b'.repeat(63)}.${'c'.repeat(63)}.${'d'.repeat(58)}.test`,
-    // 63 characters, but 69 octets once IDNA-encoded.
-    `portal@${'\u00e9'.repeat(63)}.test`,
-    'portal@[999.0.2.1]',
-    'portal@[256.0.2.1]',
-    'portal@[0192.0.2.1]',
-    'portal@[IPv6:::ffff:192.000.002.256]',
-    'portal@[IPv6:not-an-address]',
-    'portal@[192.0.2.1',
-    // An IPv4 address needs brackets; the IDNA encoder would rewrite the octal
-    // and hexadecimal forms to a different spelling (RFC 5321 §4.1.3).
-    'portal@192.0.2.1',
-    'portal@0300.0.2.1',
-    'portal@0xc0.0.2.1',
-    'portal@3221225985',
-    'portal@example.123',
-    'Acme <portal@acme.example> <other@acme.example>',
-    'Acme <portal@acme.example',
-    'Acme (unterminated <portal@acme.example>',
-    'a .b@acme.example',
-    // URL syntax the IDNA encoder would normalise away.
-    'portal@example.test/team',
-    'portal@example.test%2fteam',
-    'portal@example.test:25',
-    // A zone identifier is no SMTP address literal; nor is a general literal.
-    'portal@[IPv6:fe80::1%eth0]',
-    'portal@[tag:content]',
-    // An obsolete phrase starts with a word, never `.`.
-    '. <portal@acme.example>',
-    '.Acme <portal@acme.example>',
-    // Angle brackets, which Nodemailer alters in the header and refuses in MAIL FROM.
-    '"angle<team"@acme.example',
-    // Mixed local parts Nodemailer reads as a different mailbox.
-    '"a b"."c d"@acme.example',
-    'x."a b"@acme.example',
-    // 65 octets once the quoted-pair is resolved.
-    `Desk <"x\\ ${'y'.repeat(61)}"@acme.example>`,
-    `a@${'b'.repeat(250)}.example`,
-  ]) {
+  for (const value of REFUSED) {
     it(`refuses ${JSON.stringify(value.slice(0, 60))}`, () => {
       assert.equal(parseSenderAddress(value), null);
     });
   }
+
+  it("refuses each of those by Nexus's own grammar, whatever Nodemailer reads (#889)", () => {
+    for (const value of REFUSED) {
+      assert.equal(readSenderMailbox(value), null, JSON.stringify(value));
+    }
+  });
 
   it('renders each accepted sender as the same mailbox, in the header and the envelope', async () => {
     const renderer = nodemailer.createTransport({ streamTransport: true, buffer: true });
@@ -381,7 +443,8 @@ describe('parseSenderAddress', () => {
       'Desk <"ops\\"desk"@acme.example>',
       '"back\\\\slash"@acme.example',
       '""@acme.example',
-      '"desk ops".oncall@acme.example',
+      '"desk ops.oncall"@acme.example',
+      'Desk <".ops team"@acme.example>',
       'Portal <no-reply@exämple.de>',
       'Portal <pörtal@exämple.de>',
       'portal@[192.0.2.1]',

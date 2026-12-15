@@ -11,6 +11,13 @@ esbuild update changes a version, update its matching `esbuild@<version>` key as
 change. Grouped Dependabot updates may require this manual refresh because the allowlist is separate
 from the dependency manifest.
 
+`nodemailer` is pinned to an exact version in `server/package.json`. Nexus's own grammar decides
+which email senders are refused (`server/src/lib/sender-address.ts`), but the sender check still
+requires Nodemailer's address parser to read the same mailbox and takes the display name from its
+reading, so an update can refuse a sender that was accepted, or change the name it renders. Review
+the parser's changes in each update and keep `sender-address.test.ts` passing; a value it newly
+refuses needs a changelog entry.
+
 Both lockfiles are written by npm `10.9.7`, the npm that ships with the Node that `.nvmrc` pins
 (`22.22.2`). The `packageManager` field in `package.json` and `e2e/package.json` names it so that
 Dependabot updates the locks with npm 10 rather than its own newest npm, whose locks drop the
