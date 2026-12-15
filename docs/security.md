@@ -1727,7 +1727,11 @@ environment-backed quotas in items 2–5 are listed with their defaults in the
    the audience, and `NEXUS_MAX_MASS_EMAILS_PER_DAY` bounds campaigns per
    administrator per rolling 24 hours, counted from `admin.mass_email` rows
    under a per-actor lease. An
-   audience that matches nobody is refused and costs nothing. The campaign row
+   audience that matches nobody is refused and costs nothing. The audience of a
+   campaign or a broadcast is strict: an unknown or misplaced field, or a
+   `filtered` audience that names no role, organization or disabled status, is
+   `400` before anything is resolved, so a misspelt filter cannot reach every
+   account. The campaign row
    commits before the first outbox row, and the fan-out is queued in
    transactions of at most 200 recipients and about 4 MiB, so it never holds
    other writers — password-reset and verification enqueues among them — for

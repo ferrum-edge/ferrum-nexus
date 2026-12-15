@@ -1548,15 +1548,56 @@ export interface MassEmailRequest {
   idempotency_key?: string;
 }
 
-/** Who receives a mass email. */
-export interface MassEmailAudience {
-  /** `all` ignores the other filters. */
-  scope: 'all' | 'filtered' | 'explicit';
+/**
+ * Who receives a mass email or a god-mode broadcast.
+ *
+ * Each scope carries only its own fields, and the server refuses any other
+ * key with `400 VALIDATION_FAILED`: a send cannot be recalled, so a misspelt
+ * filter (`role`, `orgId`) or a filter under the wrong scope must not quietly
+ * widen the audience to every active account.
+ */
+export type MassEmailAudience =
+  MassEmailAudienceAll | MassEmailAudienceFiltered | MassEmailAudienceExplicit;
+
+/** Every active account. Takes no filters. */
+export interface MassEmailAudienceAll {
+  scope: 'all';
+}
+
+/**
+ * Accounts matching every filter supplied. At least one must narrow the
+ * audience ({@link audienceFilterNarrows}): a non-empty `roles`, an `org_id`,
+ * or `status: 'disabled'`. Every active account is `scope: 'all'`.
+ */
+export interface MassEmailAudienceFiltered {
+  scope: 'filtered';
+  /** Any of these roles; omitted (or empty) means every role. */
   roles?: Role[];
+  /** Default `active`. */
   status?: UserStatus;
   org_id?: Uuid;
-  /** Explicit recipients; used when `scope` is `explicit`. */
-  user_ids?: Uuid[];
+}
+
+/** The named accounts that are active; at least one. */
+export interface MassEmailAudienceExplicit {
+  scope: 'explicit';
+  user_ids: Uuid[];
+}
+
+/**
+ * Whether a `filtered` audience selects fewer accounts than `scope: 'all'`:
+ * it names a role, an organization, or the disabled accounts. One that does
+ * not is refused, because it is `all` under another name and is far more
+ * likely a request whose filter was dropped or never filled in.
+ */
+export function audienceFilterNarrows(
+  audience: Pick<MassEmailAudienceFiltered, 'roles' | 'status' | 'org_id'>,
+): boolean {
+  return (
+    (audience.roles?.length ?? 0) > 0 ||
+    audience.org_id !== undefined ||
+    audience.status === 'disabled'
+  );
 }
 
 /** `POST /api/admin/mass-email` */

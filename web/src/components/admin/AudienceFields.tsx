@@ -21,6 +21,7 @@
 
 import { useState, type ReactElement } from 'react';
 import {
+  audienceFilterNarrows,
   ELEVATED_ROLES,
   ROLE_LABELS,
   ROLE_ORDER,
@@ -86,9 +87,22 @@ export function audienceFrom(draft: AudienceDraft): MassEmailAudience {
   };
 }
 
-/** False while the draft cannot be sent — an explicit audience with nobody in it. */
+/**
+ * False while the draft cannot be sent: an explicit audience with nobody in
+ * it, or a filtered one that narrows nothing (the server refuses both).
+ */
 export function audienceReady(draft: AudienceDraft): boolean {
-  return draft.scope !== 'explicit' || draft.recipients.length > 0;
+  if (draft.scope === 'explicit') return draft.recipients.length > 0;
+  if (draft.scope === 'filtered') return filterNarrows(draft);
+  return true;
+}
+
+function filterNarrows(draft: AudienceDraft): boolean {
+  return audienceFilterNarrows({
+    roles: [...draft.roles],
+    status: draft.status,
+    ...(draft.orgId !== null ? { org_id: draft.orgId } : {}),
+  });
 }
 
 /** One line naming the audience, for the confirmation dialog. */
@@ -113,6 +127,11 @@ export function describeAudience(draft: AudienceDraft): string {
 const ROLE_HINT =
   'Leave every box clear to reach all roles. Administrators are two separate roles — a send ' +
   'aimed at Admin alone does not reach a super admin.';
+
+/** Why a filtered draft that narrows nothing cannot be sent. */
+const NARROW_HINT =
+  'Choose at least one role, an organization or disabled accounts. To reach every active ' +
+  'account, choose Everyone.';
 
 const SCOPES: ReadonlyArray<{
   value: MassEmailAudience['scope'];
@@ -332,6 +351,9 @@ export function AudienceFields({
             searchPlaceholder="Search organizations"
             emptyLabel="No organizations found."
           />
+          {filterNarrows(value) ? null : (
+            <p className="text-sm text-fg-muted md:col-span-2">{NARROW_HINT}</p>
+          )}
         </div>
       ) : null}
 

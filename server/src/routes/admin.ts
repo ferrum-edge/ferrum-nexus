@@ -28,6 +28,7 @@ import type { FastifyPluginAsync } from 'fastify';
 import { z } from 'zod';
 
 import {
+  audienceFilterNarrows,
   EMAIL_TEMPLATE_KEYS,
   LOGIN_POLICIES,
   MAX_BRANDING_FOOTER_LINKS,
@@ -230,17 +231,41 @@ const updateTemplateBody = z.object({
   body_text: z.string().min(1).max(100_000),
 });
 
-const massEmailBody = z.object({
+/**
+ * The audience of a mass email or a god-mode broadcast. Strict per scope: a
+ * send cannot be recalled, and a key zod stripped — a misspelt filter such as
+ * `role` or `orgId`, or a filter under `scope: 'all'` — used to leave an
+ * audience of every active account. A `filtered` audience must also narrow
+ * (`audienceFilterNarrows`); every active account is `scope: 'all'`.
+ */
+const massEmailAudience = z.discriminatedUnion('scope', [
+  z.strictObject({ scope: z.literal('all') }),
+  z
+    .strictObject({
+      scope: z.literal('filtered'),
+      roles: z.array(z.enum(ROLE_ORDER)).max(4).optional(),
+      status: z.enum(['active', 'disabled']).optional(),
+      org_id: z.string().trim().min(1).max(64).optional(),
+    })
+    .refine(audienceFilterNarrows, {
+      message:
+        "A filtered audience needs at least one role, an organization or status 'disabled'; " +
+        "use scope 'all' for every active account",
+    }),
+  z.strictObject({
+    scope: z.literal('explicit'),
+    user_ids: z
+      .array(z.string().trim().min(1).max(64))
+      .min(1, 'Select at least one recipient')
+      .max(5_000),
+  }),
+]);
+
+const massEmailBody = z.strictObject({
   subject: z.string().trim().min(1).max(300),
   body_html: z.string().max(100_000).optional(),
   body_text: z.string().max(100_000).optional(),
-  audience: z.object({
-    scope: z.enum(['all', 'filtered', 'explicit']),
-    roles: z.array(z.enum(ROLE_ORDER)).max(4).optional(),
-    status: z.enum(['active', 'disabled']).optional(),
-    org_id: z.string().trim().min(1).max(64).optional(),
-    user_ids: z.array(z.string().trim().min(1).max(64)).max(5_000).optional(),
-  }),
+  audience: massEmailAudience,
   idempotency_key: z.string().trim().min(8).max(128).optional(),
 });
 
@@ -318,16 +343,10 @@ const godDisableUserBody = z.object({
   revoke_grants: z.boolean().optional(),
 });
 
-const godBroadcastBody = z.object({
+const godBroadcastBody = z.strictObject({
   subject: z.string().trim().min(1).max(300),
   body: z.string().trim().min(1).max(20_000),
-  audience: z.object({
-    scope: z.enum(['all', 'filtered', 'explicit']),
-    roles: z.array(z.enum(ROLE_ORDER)).max(4).optional(),
-    status: z.enum(['active', 'disabled']).optional(),
-    org_id: z.string().trim().min(1).max(64).optional(),
-    user_ids: z.array(z.string().trim().min(1).max(64)).max(5_000).optional(),
-  }),
+  audience: massEmailAudience,
   send_email: z.boolean().optional(),
   idempotency_key: z.string().trim().min(8).max(128).optional(),
 });

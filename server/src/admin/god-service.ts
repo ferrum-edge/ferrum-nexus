@@ -578,6 +578,11 @@ export function createGodService(deps: GodServiceDeps): GodService {
       if (subject === '') throw validationFailed('A subject is required');
       if (body === '') throw validationFailed('A message body is required');
 
+      // Each scope carries only its own fields; the digest keeps the shape it
+      // had when every field was optional, so a retry across an upgrade keys
+      // the same outbox rows.
+      const filtered = input.audience.scope === 'filtered' ? input.audience : null;
+      const explicitIds = input.audience.scope === 'explicit' ? input.audience.user_ids : [];
       // Content and actor scope prevent unrelated campaigns sharing an outbox
       // key. An explicit batch permits intentionally repeating the same text;
       // legacy callers without one still get stable email retry behavior.
@@ -590,10 +595,10 @@ export function createGodService(deps: GodServiceDeps): GodService {
             body,
             audience: {
               scope: input.audience.scope,
-              roles: [...new Set(input.audience.roles ?? [])].sort(),
-              status: input.audience.status ?? null,
-              org_id: input.audience.org_id ?? null,
-              user_ids: [...new Set(input.audience.user_ids ?? [])].sort(),
+              roles: [...new Set(filtered?.roles ?? [])].sort(),
+              status: filtered?.status ?? null,
+              org_id: filtered?.org_id ?? null,
+              user_ids: [...new Set(explicitIds)].sort(),
             },
           }),
         )

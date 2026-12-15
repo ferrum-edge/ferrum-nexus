@@ -14,6 +14,22 @@ notes remain at their respective git tags.
   which that Edge labels `backend_error` (ferrum-edge/ferrum-edge#7645); it now accepts either
   token and still requires the `502`, the delivered private answer and an untouched canary
   ([#845](https://github.com/ferrum-edge/ferrum-nexus/issues/845)).
+- **A mass email or broadcast with a misspelt or misplaced audience field is refused, not sent to
+  everyone.** `POST /api/admin/mass-email` and `POST /api/admin/god/broadcast` dropped audience
+  keys they did not know, so `{ "scope": "filtered", "orgId": "…" }` (or `role` for `roles`)
+  resolved to every active account, and a filter under `scope: "all"` was ignored. Both bodies
+  and their audience are now strict: each scope takes only its own fields (`all` none; `filtered`
+  `roles`, `status`, `org_id`; `explicit` a non-empty `user_ids`), and anything else is
+  `400 VALIDATION_FAILED` naming the field, before anything is resolved, audited or queued. A
+  `filtered` audience must also narrow the send with a non-empty `roles`, an `org_id` or
+  `status: "disabled"`; one with no filter (or only `status: "active"`) is refused, and the
+  composer keeps **Send** unavailable until a filter is chosen
+  ([#887](https://github.com/ferrum-edge/ferrum-nexus/issues/887)).
+
+  **Upgrade note:** an API client that sent an audience with extra fields, or a `filtered`
+  audience meaning every active account, now gets `400`. Send only the fields of the chosen
+  scope, and use `{ "scope": "all" }` for every active account.
+
 - **The API catalog moves back to its last page when the page asked for no longer exists.** If the
   catalog shrank between pages (an API retired or unlisted), **Next page** could land past the
   end and show "No APIs found" with the count still above zero and no way back but a reload. It
