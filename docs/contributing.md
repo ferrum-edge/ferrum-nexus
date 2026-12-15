@@ -37,6 +37,13 @@ warns about each nested copy that has no root copy. To flatten one, push a lock 
 `main`'s and carries the bumped packages at the root, at Dependabot's versions, so `produce-locks`
 resolves the new manifests, then apply that commit's artifact.
 
+A `mongodb` driver update can change the client metadata the driver sends to the database in
+every connection handshake (documented under
+[MongoDB](operations.md#mongodb)). Check the driver's changelog for handshake changes, update that
+documentation, and keep values taken from the environment out of it as `env.agent` is
+(`server/src/db/adapters/mongodb/client-metadata.ts`). `client-metadata.test.ts` fails when the
+driver reads a new `env.agent` variable.
+
 ## Where things are documented
 
 | Question                                           | Document                                   |
