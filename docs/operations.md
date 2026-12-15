@@ -1122,9 +1122,16 @@ is unset or blank) and a non-blank **From address** setting
 (`smtp.from_address`) must each be exactly one RFC 5322 mailbox that SMTP can
 carry, such as `no-reply@example.com` or `Ferrum Nexus <no-reply@example.com>`
 (quote a display name with a comma: `"Acme, Inc." <no-reply@example.com>`).
-Comments, quoted local parts, internationalised domains (labels separated by
-`.` or by the ideographic and fullwidth full stops IDNA treats as `.`) and IPv4
-or `IPv6:` address literals are accepted. An IPv4 address must be in brackets
+Comments around the address or in the display name, quoted local parts,
+internationalised domains (labels separated by `.` or by the ideographic and
+fullwidth full stops IDNA treats as `.`) and IPv4 or `IPv6:` address literals
+are accepted. The address itself is written in one piece: whitespace or a
+comment around its `@` or one of its dots (`portal @ example.com`,
+`a .b@example.com`, `portal(x)@example.com`, `portal@example .com`) is refused,
+although RFC 5322 reads each without it, because mail software disagrees on
+such values. In an obsolete local part of several words (`"desk ops".oncall`),
+only the first word may be quoted. Whether Nexus accepts a value does not
+depend on the installed Nodemailer release. An IPv4 address must be in brackets
 (`portal@[192.0.2.1]`): a domain whose last label is a number, such as
 `portal@192.0.2.1` or `portal@0300.0.2.1`, is refused. Limits:
 
@@ -1166,7 +1173,10 @@ with no `From:` header.
 deployment's environment, and the From address under Administration → Settings
 → Email. Correct an invalid `NEXUS_EMAIL_FROM` (for example, put a folded value
 on one line, shorten or quote the display name, or choose another sender
-address) before you run the migration. A stored From address that is not valid does not stop the server,
+address) before you run the migration. **Before upgrading from 1.1.0**, check
+both the same way for whitespace or a comment around the address's `@` or a dot
+of its domain, which 1.1.0 accepted and later releases refuse: write
+`portal @ example.com` as `portal@example.com`. A stored From address that is not valid does not stop the server,
 and the outbox holds every message as `pending` without spending its retries.
 Once an SMTP host is configured, **Send test email** reports `Invalid SMTP
 sender` and the server logs the problem once; with no host it reports that SMTP

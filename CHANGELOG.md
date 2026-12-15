@@ -7,6 +7,25 @@ notes remain at their respective git tags.
 
 ## [Unreleased]
 
+### Changed
+
+- **An email sender with whitespace or a comment inside its address is refused, whatever
+  Nodemailer reads.** `NEXUS_EMAIL_FROM` and the stored From address are now checked by Nexus's
+  own grammar alone before Nodemailer's parser is consulted as a second check, so a Nodemailer
+  update can no longer make Nexus accept a sender it refused: Nodemailer 10.6.7 reads
+  `a .b@acme.example` as `a.b@acme.example`, which 10.6.6 and earlier read as another mailbox, and
+  with the old check a lock refresh would have started accepting it. The address must be written
+  in one piece: whitespace or a comment around its `@` or one of its dots (`portal @ example.com`,
+  `portal(x)@example.com`, `portal@example .com`) is refused, and in an obsolete local part of
+  several words only the first word may be quoted. Comments and whitespace around the address and
+  in the display name are still accepted. Nodemailer is updated to 10.6.7 and pinned to that exact
+  version ([#889](https://github.com/ferrum-edge/ferrum-nexus/issues/889)). **Upgrade note:**
+  1.1.0 accepted whitespace or a comment around the `@` and around a dot of the domain; check
+  `NEXUS_EMAIL_FROM` and the stored From address before upgrading, and write such a value without
+  them (`portal@example.com`). An invalid `NEXUS_EMAIL_FROM` stops startup and the migrate
+  command; an invalid stored From address holds mail until it is corrected
+  ([Email](docs/operations.md#email)).
+
 ### Fixed
 
 - The packaged public-only DNS-rebinding fixture (`e2e/public-only`) passes again on the pinned
