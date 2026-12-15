@@ -1981,6 +1981,29 @@ changed, so a migrate command interrupted part-way finishes when it is run
 again with the same release. A lock document in `schema_migrations_lock` keeps
 a second migrator out ([one migrator at a time](#schema-and-upgrades)).
 
+**Connection handshake metadata.** The `mongodb` driver sends client metadata
+in the handshake of every connection. The server writes it to its log (the
+`client metadata` entry for each accepted connection), and `$currentOp` and
+the profiler show it. Nexus's client sends:
+
+- `driver`: `nodejs` and the driver version.
+- `os`: type, name, architecture and kernel release.
+- `platform`: the Node.js version and byte order.
+- `application.name`, only when `NEXUS_DB_URL` sets `appName`.
+- `env`, when the process runs in AWS Lambda, Azure Functions, Google Cloud
+  Functions or Cloud Run, or Vercel: the platform's name, and the region,
+  memory and timeout from that platform's environment variables.
+- `env.container`: `runtime: docker` when `/.dockerenv` exists, and
+  `orchestrator: kubernetes` when `KUBERNETES_SERVICE_HOST` is set.
+
+From driver 7.10 the driver also sends `env.agent`, taken from the first of a
+list of environment variables that is set: `AI_AGENT`'s own value (lowercased,
+at most 64 bytes), or a fixed name for `CLAUDECODE`, `CURSOR_AGENT` and the
+others. Nexus has no use for those variables, so it removes them from its own
+process environment before it creates the client, and `env.agent` is never
+sent. The list is `DRIVER_AGENT_ENV_VARIABLES` in
+`server/src/db/adapters/mongodb/client-metadata.ts`.
+
 ### Transactions and contention retries
 
 Atomic writes run in `store.transaction`. Within one instance transactions run

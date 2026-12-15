@@ -57,7 +57,7 @@
 import { isDeepStrictEqual } from 'node:util';
 
 import {
-  MongoClient,
+  type MongoClient,
   type ClientSession,
   type Collection,
   type CollectionOptions,
@@ -220,6 +220,7 @@ import {
   MONGO_TRANSACTION_BUDGET_MS,
   transactionContentionError,
 } from '../transaction-retry.js';
+import { createMongoClient } from './client-metadata.js';
 
 const REGEX_SPECIAL_CHARACTERS = /[.*+?^${}()|[\]\\]/g;
 
@@ -4897,9 +4898,8 @@ export function createMongoStore(
   config: NexusConfig,
   migrations?: readonly MongoMigrationStep[],
 ): NexusStore {
-  const client = new MongoClient(config.db.url, {
-    ignoreUndefined: true,
-  });
+  // Without the environment-derived `env.agent` handshake field (#890).
+  const client = createMongoClient(config.db.url);
   const ctx: MongoContext = {
     client,
     db: client.db(),

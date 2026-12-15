@@ -36,6 +36,14 @@ notes remain at their respective git tags.
   which that Edge labels `backend_error` (ferrum-edge/ferrum-edge#7645); it now accepts either
   token and still requires the `502`, the delivered private answer and an untouched canary
   ([#845](https://github.com/ferrum-edge/ferrum-nexus/issues/845)).
+- **Nexus no longer sends an environment-derived `env.agent` field to MongoDB.** The `mongodb`
+  7.10 driver adds `env.agent` to the client metadata of every connection handshake, which the
+  database server logs, taking it from the first of a list of environment variables that is set
+  (`AI_AGENT`'s own value, or a fixed name for `CLAUDECODE`, `CURSOR_AGENT` and others). The driver
+  has no option to leave it out, so Nexus removes those variables from its own process environment
+  before it creates the MongoDB client. The handshake metadata Nexus sends is now documented under
+  [MongoDB](docs/operations.md#mongodb)
+  ([#890](https://github.com/ferrum-edge/ferrum-nexus/issues/890)).
 - **A mass email or broadcast with a misspelt or misplaced audience field is refused, not sent to
   everyone.** `POST /api/admin/mass-email` and `POST /api/admin/god/broadcast` dropped audience
   keys they did not know, so `{ "scope": "filtered", "orgId": "…" }` (or `role` for `roles`)
