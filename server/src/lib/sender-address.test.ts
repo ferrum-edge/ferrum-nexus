@@ -380,6 +380,30 @@ describe('parseSenderAddress', () => {
     assert.equal(parseSenderAddress('Acme Portal <portal@example.test>')?.name, 'Acme Portal');
   });
 
+  it('refuses a bare quoted local part that starts with a dot, which Nodemailer reads as no mailbox', () => {
+    // Nodemailer 10.6.7 reads such a local part, outside angle brackets, as
+    // the tail of one whose dot did not join it; 10.6.6 and earlier read the
+    // mailbox. Nexus's grammar accepts it, so this refusal is Nodemailer's
+    // second check alone, and the pinned version decides it (#889).
+    for (const value of [
+      '".ops"@acme.example',
+      '"."@acme.example',
+      '".."@acme.example',
+      '".ops"@acme.example (Desk)',
+      '(Desk) ".ops"@[192.0.2.1]',
+    ]) {
+      assert.ok(readSenderMailbox(value), value);
+      assert.equal(parseSenderAddress(value), null, value);
+    }
+    // In angle brackets it is read, and accepted.
+    assert.equal(parseSenderAddress('<".ops"@acme.example>')?.address, '".ops"@acme.example');
+    assert.equal(parseSenderAddress('Desk <"."@acme.example>')?.address, '"."@acme.example');
+    assert.equal(
+      parseSenderAddress('".ops".desk@acme.example')?.address,
+      '".ops.desk"@acme.example',
+    );
+  });
+
   it('refuses an unpaired UTF-16 surrogate, which UTF-8 would turn into U+FFFD', () => {
     assert.equal(parseSenderAddress('portal\ud800@acme.example'), null);
     assert.equal(parseSenderAddress('"Acme \udc00" <portal@acme.example>'), null);

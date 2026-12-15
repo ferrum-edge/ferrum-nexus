@@ -1143,7 +1143,10 @@ depend on the installed Nodemailer release. An IPv4 address must be in brackets
   octets.
 - A quoted local part may not contain angle brackets, control characters (tab
   included) or the line and paragraph separators U+2028 and U+2029. Other
-  UTF-8, Unicode spaces such as U+00A0 included, is kept as written.
+  UTF-8, Unicode spaces such as U+00A0 included, is kept as written. Without
+  angle brackets, a quoted local part that starts with a dot
+  (`".ops"@example.com`) is refused, because Nodemailer reads it as no
+  mailbox; write it in angle brackets: `<".ops"@example.com>`.
 - A UTF-8 local part, quoted or not, needs a relay that lists `SMTPUTF8` among
   its EHLO extensions; Nexus refuses to send it through one that does not. A relay may also refuse other
   valid but unusual senders, such as an empty quoted local part
@@ -1175,8 +1178,10 @@ deployment's environment, and the From address under Administration → Settings
 on one line, shorten or quote the display name, or choose another sender
 address) before you run the migration. **Before upgrading from 1.1.0**, check
 both the same way for whitespace or a comment around the address's `@` or a dot
-of its domain, which 1.1.0 accepted and later releases refuse: write
-`portal @ example.com` as `portal@example.com`. A stored From address that is not valid does not stop the server,
+of its domain, and for a quoted local part that starts with a dot outside angle
+brackets, which 1.1.0 accepted and later releases refuse: write
+`portal @ example.com` as `portal@example.com`, and `".ops"@example.com` as
+`<".ops"@example.com>`. A stored From address that is not valid does not stop the server,
 and the outbox holds every message as `pending` without spending its retries.
 Once an SMTP host is configured, **Send test email** reports `Invalid SMTP
 sender` and the server logs the problem once; with no host it reports that SMTP

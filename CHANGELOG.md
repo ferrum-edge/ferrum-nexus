@@ -19,10 +19,13 @@ notes remain at their respective git tags.
   `portal(x)@example.com`, `portal@example .com`) is refused, and in an obsolete local part of
   several words only the first word may be quoted. Comments and whitespace around the address and
   in the display name are still accepted. Nodemailer is updated to 10.6.7 and pinned to that exact
-  version ([#889](https://github.com/ferrum-edge/ferrum-nexus/issues/889)). **Upgrade note:**
-  1.1.0 accepted whitespace or a comment around the `@` and around a dot of the domain; check
-  `NEXUS_EMAIL_FROM` and the stored From address before upgrading, and write such a value without
-  them (`portal@example.com`). An invalid `NEXUS_EMAIL_FROM` stops startup and the migrate
+  version ([#889](https://github.com/ferrum-edge/ferrum-nexus/issues/889)). Nodemailer 10.6.7
+  reads a quoted local part that starts with a dot, outside angle brackets (`".ops"@example.com`),
+  as no mailbox, so such a sender is refused unless written in angle brackets
+  (`<".ops"@example.com>`). **Upgrade note:** 1.1.0 accepted whitespace or a comment around the
+  `@` and around a dot of the domain, and that bare quoted form; check `NEXUS_EMAIL_FROM` and the
+  stored From address before upgrading, and write such a value without them
+  (`portal@example.com`) or in angle brackets. An invalid `NEXUS_EMAIL_FROM` stops startup and the migrate
   command; an invalid stored From address holds mail until it is corrected
   ([Email](docs/operations.md#email)).
 
