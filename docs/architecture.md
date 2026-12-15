@@ -561,8 +561,10 @@ Plugin configs are closed key sets; a typo is a `400`. What Nexus sends:
 Plugins are created as `{ plugin_name, scope: 'proxy', proxy_id, enabled,
 config }` **and then associated**. A proxy-scoped config does not run until
 the proxy's own `plugins[]` lists `{ plugin_config_id }` for it. So every
-create is followed by an association write on the proxy, and every removal is
-preceded by a disassociation, both through `mutateProxy`.
+create is followed by an association step on the proxy, and every removal is
+preceded by a disassociation, both through `mutateProxy`. The association step
+writes only what is missing: Edge v1.1.0 already lists a proxy-scoped config
+when it creates it, so against it the step reads the proxy and writes nothing.
 
 **The portal owns configs by id, not by name.** `api_gateway_plugins` holds one
 row per `(api_id, role)` for the first-class roles (`auth`, `access_control`,
@@ -704,11 +706,17 @@ authorization (the holding account, not a reviewer) and the notice differ.
 ### 5.6 Publishing: a multi-write sequence with no transaction
 
 Edge has no cross-resource transaction. `publish` creates the proxy, then each
-plugin config, then associates them all in **one** `PUT /proxies/{id}`. If any
-step fails it **rolls back what it created** (plugin configs, then the proxy,
-which cascades association rows and any config the explicit deletes missed)
-and rethrows. Nexus rows are written last, so a failed publish leaves nothing
-on either side.
+plugin config, then associates them all in **one** step: a single
+`PUT /proxies/{id}` when the gateway has not already listed them, none when it
+has (Edge v1.1.0; see [below](#the-listen-path-is-written-last)). If any
+step fails it **rolls back what it created**, best effort, and rethrows: the
+proxy first (which cascades its configs, association rows and, for `routes`,
+the spec), then any config the cascade missed. Nexus rows are written last, so
+a failed publish leaves nothing on the Nexus side. If the proxy delete cannot
+be confirmed, the proxy stays on the gateway with whatever plugins it had by
+then (all of them once it has been cut over to its public path; before that it
+is still on its unguessable staging path), and `api.publish_rollback` records
+it with `withdrawn: false` (see the operations guide's repairs).
 
 ```
 apis row ─── proxy          name `nexus-<slug>`, listen_path `/<namespace>/<slug>`
@@ -742,14 +750,21 @@ is the final gateway call. `stagingListenPath()` mints
 `/<namespace>/.staging/<32 hex>` from 16 random bytes. A slug cannot start with
 `.`, so it never collides with a real path, and 128 bits make it unguessable.
 
-| #   | `docs_only`                                         | `routes`                                    |
-| --- | --------------------------------------------------- | ------------------------------------------- |
-| 1   | `POST /proxies` at the **staging** path             | `POST /api-specs` at the **staging** path   |
-| 2   | `POST /plugins/config` × N                          | `POST /plugins/config` × N                  |
-| 3   | `PUT /proxies/{id}` — the association write         | `PUT /proxies/{id}` — the association write |
-| 4   | `PUT /proxies/{id}` — **cutover** to `/<ns>/<slug>` | `PUT /api-specs/{id}` — **cutover**         |
+| #   | `docs_only`                                         | `routes`                                  |
+| --- | --------------------------------------------------- | ----------------------------------------- |
+| 1   | `POST /proxies` at the **staging** path             | `POST /api-specs` at the **staging** path |
+| 2   | `POST /plugins/config` × N                          | `POST /plugins/config` × N                |
+| 3   | `PUT /proxies/{id}` — **cutover** to `/<ns>/<slug>` | `PUT /api-specs/{id}` — **cutover**       |
 
-Step 4 is `cutOverToListenPath`. For a spec-owned proxy, the spec `PUT` moves
+Each config is attached to the proxy before the cutover. Edge v1.1.0, the
+pinned release, lists a proxy-scoped config in the proxy's `plugins[]` when it
+creates it, so Nexus's association step finds nothing to add and writes
+nothing: against it a publish makes exactly the writes above, and a `routes`
+publish never writes `PUT /proxies/{id}`. A gateway that does not associate on
+create gets one more write, `PUT /proxies/{id}` carrying the association list,
+between steps 2 and 3, still on the staging path.
+
+Step 3 is `cutOverToListenPath`. For a spec-owned proxy, the spec `PUT` moves
 `x-ferrum-proxy.listen_path` and regenerates the operation table under the new
 prefix (`servers[0].url` stays `/`). Moving only the proxy would leave the
 validator matching the staging path. Edge updates the proxy in place (same id,
@@ -1416,5 +1431,5 @@ are never interpreted as omission. Local presentation/reference budgets further 
 accepted input. The configured Edge namespace is the authorization boundary for this
 single-namespace portal. The service returns an allow-listed redacted DTO from `shared/`
 and has no store, gateway, network or source-file reader dependency. The shared v1 format
-is implemented in published `contracts-edge-1.0.1`. Preview cannot invoke publishing or
+is implemented in published `contracts-edge-1.1.0`. Preview cannot invoke publishing or
 install agent policy.

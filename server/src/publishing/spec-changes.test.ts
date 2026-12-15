@@ -1043,3 +1043,699 @@ describe('consumer-facing revision comparison', () => {
     assert.ok(counters.units <= MAX_SPEC_CHANGE_UNITS);
   });
 });
+
+describe('consumer-facing revision comparison: keywords one revision omits', () => {
+  /** A `POST /orders` whose required JSON request body has `schema`. */
+  function sent(schema: unknown): Document {
+    return document({
+      '/orders': {
+        post: {
+          requestBody: { required: true, content: { 'application/json': { schema } } },
+          responses: { '200': {} },
+        },
+      },
+    });
+  }
+
+  /** A `GET /orders` whose 200 JSON response has `schema`. */
+  function read(schema: unknown): Document {
+    return document({ '/orders': { get: { responses: { '200': jsonResponse(schema) } } } });
+  }
+
+  const SENT = 'POST /orders | request | application/json';
+  const READ = 'GET /orders | response | 200 application/json';
+  const choices = [{ enum: ['open'] }, { enum: ['closed'] }];
+  const text = { type: 'string' };
+
+  it('reads a new `anyOf` or `oneOf` as restricting a sent schema (#849)', () => {
+    for (const composition of ['anyOf', 'oneOf']) {
+      // `"draft"` was a valid body and no longer is.
+      const report = compareSpecRevisions(sent(text), sent({ ...text, [composition]: choices }));
+      assert.deepEqual(lines(report), [`breaking | schema_composition_changed | ${SENT} | `]);
+      assert.equal(report.counts.breaking, 1);
+      assert.equal(report.changes[0]?.from, `${composition} of 0`);
+      assert.equal(report.changes[0]?.to, `${composition} of 2`);
+      // Dropped from a sent schema, it accepts more.
+      assert.deepEqual(
+        lines(compareSpecRevisions(sent({ ...text, [composition]: choices }), sent(text))),
+        [`non_breaking | schema_composition_changed | ${SENT} | `],
+      );
+      // Dropped from a read one, the caller may now read any string.
+      assert.deepEqual(
+        lines(compareSpecRevisions(read({ ...text, [composition]: choices }), read(text))),
+        [`breaking | schema_composition_changed | ${READ} | `],
+      );
+      // Added to a read one, it sends less.
+      assert.deepEqual(
+        lines(compareSpecRevisions(read(text), read({ ...text, [composition]: choices }))),
+        [`non_breaking | schema_composition_changed | ${READ} | `],
+      );
+    }
+  });
+
+  it('calls any change to the number of `oneOf` entries breaking (#849)', () => {
+    const before = [text, { type: 'integer' }];
+    // `"pending"` matched the string entry only; now it matches two, which
+    // `oneOf` refuses.
+    const after = [...before, { enum: ['pending'] }];
+    for (const [from, to] of [
+      [before, after],
+      [after, before],
+    ]) {
+      assert.deepEqual(lines(compareSpecRevisions(sent({ oneOf: from }), sent({ oneOf: to }))), [
+        `breaking | schema_composition_changed | ${SENT} | `,
+      ]);
+      assert.deepEqual(lines(compareSpecRevisions(read({ oneOf: from }), read({ oneOf: to }))), [
+        `breaking | schema_composition_changed | ${READ} | `,
+      ]);
+    }
+  });
+
+  it('keeps the count rule for `anyOf` alternatives and `allOf` members (#849)', () => {
+    const before = { anyOf: [text, { type: 'integer' }] };
+    const after = { anyOf: [text, { type: 'integer' }, { type: 'boolean' }] };
+    // Another alternative accepts more.
+    assert.deepEqual(lines(compareSpecRevisions(sent(before), sent(after))), [
+      `non_breaking | schema_composition_changed | ${SENT} | `,
+    ]);
+    assert.deepEqual(lines(compareSpecRevisions(sent(after), sent(before))), [
+      `breaking | schema_composition_changed | ${SENT} | `,
+    ]);
+    // A new `allOf` restricts, as it always did.
+    assert.deepEqual(
+      lines(compareSpecRevisions(sent(text), sent({ ...text, allOf: [{ minLength: 1 }] }))),
+      [`breaking | schema_composition_changed | ${SENT} | `],
+    );
+    assert.deepEqual(
+      lines(
+        compareSpecRevisions(sent({ allOf: [text] }), sent({ allOf: [text, { minLength: 1 }] })),
+      ),
+      [`breaking | schema_composition_changed | ${SENT} | `],
+    );
+  });
+
+  it('compares array items against an omitted `items` as against any value (#850)', () => {
+    const untyped = { type: 'array' };
+    const strings = { type: 'array', items: { type: 'string' } };
+    // `[12]` was a valid body and no longer is, with or without `items: {}`.
+    for (const before of [untyped, { ...untyped, items: {} }]) {
+      const report = compareSpecRevisions(sent(before), sent(strings));
+      assert.deepEqual(lines(report), [`breaking | schema_type_changed | ${SENT} | []`]);
+      assert.equal(report.changes[0]?.from, 'any');
+      assert.equal(report.changes[0]?.to, 'string');
+    }
+    // A response that drops `items` may now send integers.
+    assert.deepEqual(lines(compareSpecRevisions(read(strings), read(untyped))), [
+      `breaking | schema_type_changed | ${READ} | []`,
+    ]);
+    // A sent schema that drops `items` accepts more.
+    assert.deepEqual(lines(compareSpecRevisions(sent(strings), sent(untyped))), [
+      `non_breaking | schema_type_changed | ${SENT} | []`,
+    ]);
+    // Omitted and empty are the same thing.
+    assert.deepEqual(
+      lines(compareSpecRevisions(sent(untyped), sent({ ...untyped, items: {} }))),
+      [],
+    );
+    // A schema that stops being a string reports that, not its new items too.
+    assert.deepEqual(lines(compareSpecRevisions(sent(text), sent(strings))), [
+      `breaking | schema_type_changed | ${SENT} | `,
+    ]);
+  });
+
+  it('reads `items` beside an untyped composition that may be an array (#850)', () => {
+    const either = {
+      properties: { id: { type: 'string' } },
+      anyOf: [{ type: 'object' }, { type: 'array' }],
+    };
+    assert.deepEqual(
+      lines(compareSpecRevisions(sent(either), sent({ ...either, items: { type: 'string' } }))),
+      [`breaking | schema_type_changed | ${SENT} | []`],
+    );
+  });
+
+  it('reports `items` added in two operations that share its schema (#850)', () => {
+    const twice = (items: Document | null): Document =>
+      document(
+        Object.fromEntries(
+          ['/a', '/b'].map((path) => [
+            path,
+            {
+              post: {
+                requestBody: {
+                  content: {
+                    'application/json': {
+                      schema: items ? { type: 'array', items } : { type: 'array' },
+                    },
+                  },
+                },
+                responses: { '200': {} },
+              },
+            },
+          ]),
+        ),
+        { schemas: { Name: { type: 'string' } } },
+      );
+    const report = compareSpecRevisions(twice(null), twice({ $ref: '#/components/schemas/Name' }));
+    assert.deepEqual(lines(report), [
+      'breaking | schema_type_changed | POST /a | request | application/json | []',
+      'breaking | schema_type_changed | POST /b | request | application/json | []',
+    ]);
+    assert.equal(report.counts.operations_changed, 2);
+  });
+
+  it('reads an omitted media type schema as any value, not as invalid', () => {
+    const at = 'POST /orders | parameter | query filter application/json';
+    const filtered = (media: Document): Document =>
+      document({
+        '/orders': {
+          post: {
+            parameters: [{ in: 'query', name: 'filter', content: { 'application/json': media } }],
+            responses: { '200': {} },
+          },
+        },
+      });
+    // Dropping the schema accepts more; dropping `{}` changes nothing.
+    assert.deepEqual(lines(compareSpecRevisions(filtered({ schema: text }), filtered({}))), [
+      `non_breaking | schema_type_changed | ${at} | `,
+    ]);
+    assert.deepEqual(lines(compareSpecRevisions(filtered({ schema: {} }), filtered({}))), []);
+    // The same for a request body's media type.
+    const body = (media: Document): Document =>
+      document({
+        '/orders': {
+          post: {
+            requestBody: { content: { 'application/json': media } },
+            responses: { '200': {} },
+          },
+        },
+      });
+    assert.deepEqual(lines(compareSpecRevisions(body({}), body({ schema: text }))), [
+      `breaking | schema_type_changed | ${SENT} | `,
+    ]);
+  });
+
+  it('follows a media type that is a reference', () => {
+    const at = 'POST /orders | parameter | query filter application/json';
+    const filtered = (media: unknown, type: string): Document =>
+      document(
+        {
+          '/orders': {
+            post: {
+              parameters: [{ in: 'query', name: 'filter', content: { 'application/json': media } }],
+              responses: { '200': {} },
+            },
+          },
+        },
+        { mediaTypes: { Filter: { schema: { type } } } },
+      );
+    const referenced = { $ref: '#/components/mediaTypes/Filter' };
+    assert.deepEqual(
+      lines(compareSpecRevisions(filtered(referenced, 'string'), filtered(referenced, 'integer'))),
+      [`breaking | schema_type_changed | ${at} | `],
+    );
+    assert.deepEqual(
+      lines(
+        compareSpecRevisions(
+          filtered({ schema: text }, 'integer'),
+          filtered(referenced, 'integer'),
+        ),
+      ),
+      [`breaking | schema_type_changed | ${at} | `],
+    );
+    // And when a parameter switches from `schema` to a referenced media type.
+    const direct = document(
+      {
+        '/orders': {
+          post: {
+            parameters: [{ in: 'query', name: 'filter', schema: text }],
+            responses: { '200': {} },
+          },
+        },
+      },
+      { mediaTypes: { Filter: { schema: { type: 'integer' } } } },
+    );
+    assert.deepEqual(lines(compareSpecRevisions(direct, filtered(referenced, 'integer'))), [
+      `breaking | media_type_added | ${at} | -`,
+      'breaking | schema_type_changed | POST /orders | parameter | query filter | ',
+    ]);
+  });
+
+  it('reads a media type by its own `schema`, and reports one it cannot read', () => {
+    for (const openapi of ['3.0.3', '3.1.0', '3.2.0']) {
+      const mediaTypes = {
+        Old: { schema: text },
+        Loop: { $ref: '#/components/mediaTypes/Again' },
+        Again: { $ref: '#/components/mediaTypes/Loop' },
+      };
+      const at = (media: unknown): Document => ({ 'application/json': media });
+      const versions = {
+        sent: (media: unknown): Document =>
+          document(
+            {
+              '/orders': {
+                post: { requestBody: { content: at(media) }, responses: { '200': {} } },
+              },
+            },
+            { mediaTypes },
+            { openapi },
+          ),
+        read: (media: unknown): Document =>
+          document(
+            {
+              '/orders': {
+                get: { responses: { '200': { description: 'OK', content: at(media) } } },
+              },
+            },
+            { mediaTypes },
+            { openapi },
+          ),
+      };
+      for (const [direction, build] of Object.entries(versions)) {
+        const place = direction === 'sent' ? SENT : READ;
+        const changes = (from: unknown, to: unknown): string[] =>
+          compareSpecRevisions(build(from), build(to)).changes.map(
+            (change) => `${line(change)} | ${change.from} -> ${change.to}`,
+          );
+        const label = `${openapi} ${direction}`;
+        const changed = (from: string, to: string): string[] => [
+          `breaking | schema_type_changed | ${place} |  | ${from} -> ${to}`,
+        ];
+        const integer = { type: 'integer' };
+        // The media type's own `schema` is what the gateway enforces and the
+        // portal shows, whatever a `$ref` beside it names.
+        for (const ref of ['#/components/mediaTypes/Old', '#/components/mediaTypes/Nope']) {
+          assert.deepEqual(
+            changes({ schema: text }, { $ref: ref, schema: integer }),
+            changed('string', 'integer'),
+            `${label} ${ref}`,
+          );
+          assert.deepEqual(
+            changes({ $ref: ref, schema: integer }, { schema: text }),
+            changed('integer', 'string'),
+            `${label} ${ref} reversed`,
+          );
+        }
+        // A reference with no `schema` beside it that cannot be followed
+        // (dangling, or a loop) is a change to something unknown: breaking.
+        for (const ref of ['#/components/mediaTypes/Nope', '#/components/mediaTypes/Loop']) {
+          assert.deepEqual(
+            changes({ schema: text }, { $ref: ref }),
+            changed('string', `$ref ${ref}`),
+            `${label} ${ref}`,
+          );
+          assert.deepEqual(
+            changes({ $ref: ref }, { schema: text }),
+            changed(`$ref ${ref}`, 'string'),
+            `${label} ${ref} reversed`,
+          );
+          assert.deepEqual(changes({ $ref: ref }, { $ref: ref }), [], `${label} ${ref} same`);
+        }
+        // A reference that can be followed still is.
+        assert.deepEqual(
+          changes({ $ref: '#/components/mediaTypes/Old' }, { schema: integer }),
+          changed('string', 'integer'),
+          `${label} followed`,
+        );
+        assert.deepEqual(
+          changes({ $ref: '#/components/mediaTypes/Old' }, { schema: text }),
+          [],
+          `${label} followed, same`,
+        );
+      }
+    }
+  });
+
+  it('reads the first `schema` along a media type reference chain', () => {
+    const body = (first: string, schemas: Document = {}, media?: unknown): Document =>
+      document(
+        {
+          '/orders': {
+            post: {
+              requestBody: {
+                content: {
+                  'application/json': media ?? { $ref: '#/components/mediaTypes/A' },
+                },
+              },
+              responses: { '200': {} },
+            },
+          },
+        },
+        {
+          mediaTypes: {
+            A: { $ref: '#/components/mediaTypes/B', schema: { type: first } },
+            B: { schema: text },
+          },
+          schemas,
+        },
+        { openapi: '3.2.0' },
+      );
+    const changes = (from: Document, to: Document): string[] =>
+      compareSpecRevisions(from, to).changes.map(
+        (change) => `${line(change)} | ${change.from} -> ${change.to}`,
+      );
+    // `A` carries its own schema: `B` beyond it is not what is enforced.
+    assert.deepEqual(changes(body('string'), body('integer')), [
+      `breaking | schema_type_changed | ${SENT} |  | string -> integer`,
+    ]);
+    assert.deepEqual(changes(body('string'), body('string')), []);
+    // A schema that could be read, now behind a reference that cannot, is
+    // reported even when both are written as the same `$ref`.
+    const order = { Order: { type: 'object' } };
+    assert.deepEqual(
+      changes(
+        body('string', order, { schema: { $ref: '#/components/schemas/Order' } }),
+        body('string', {}, { $ref: '#/components/schemas/Order' }),
+      ),
+      [`breaking | schema_type_changed | ${SENT} |  | object -> $ref #/components/schemas/Order`],
+    );
+  });
+
+  it('tells unreadable media types apart by their whole reference, and reads a chain once', () => {
+    const body = (media: unknown, mediaTypes: Document = {}): Document =>
+      document(
+        {
+          '/orders': {
+            post: {
+              requestBody: { content: { 'application/json': media } },
+              responses: { '200': {} },
+            },
+          },
+        },
+        { mediaTypes },
+        { openapi: '3.2.0' },
+      );
+    // Two dangling references whose descriptions are cut to the same text.
+    const prefix = `#/components/mediaTypes/${'x'.repeat(300)}`;
+    const report = compareSpecRevisions(body({ $ref: `${prefix}A` }), body({ $ref: `${prefix}B` }));
+    assert.deepEqual(lines(report), [`breaking | schema_type_changed | ${SENT} | `]);
+    // Thousands of references into one 32-hop chain read it once per side.
+    const mediaTypes: Document = {};
+    for (let index = 0; index < 31; index += 1) {
+      mediaTypes[`M${index}`] = { $ref: `#/components/mediaTypes/M${index + 1}` };
+    }
+    mediaTypes.M31 = { schema: text };
+    const operations = 2_000;
+    const build = (lastType: string): Document => {
+      const paths: Document = {};
+      for (let index = 0; index < operations; index += 1) {
+        const request =
+          index === operations - 1
+            ? { schema: { type: lastType } }
+            : { $ref: '#/components/mediaTypes/M0' };
+        paths[`/o${index}`] = {
+          post: {
+            requestBody: { content: { 'application/json': request } },
+            responses: {
+              '200': {
+                description: 'OK',
+                content: { 'application/json': { $ref: '#/components/mediaTypes/M0' } },
+              },
+            },
+          },
+        };
+      }
+      return document(paths, { mediaTypes }, { openapi: '3.2.0' });
+    };
+    const chained = compareSpecRevisions(build('string'), build('integer'));
+    assert.equal(chained.complete, true);
+    assert.deepEqual(lines(chained), [
+      `breaking | schema_type_changed | POST /o${operations - 1} | request | application/json | `,
+    ]);
+  });
+
+  it('does not report a parameter switch between two unreadable values written alike', () => {
+    const at = 'POST /orders | parameter | query filter';
+    const filtered = (parameter: Document): Document =>
+      document(
+        {
+          '/orders': {
+            post: {
+              parameters: [{ in: 'query', name: 'filter', ...parameter }],
+              responses: { '200': {} },
+            },
+          },
+        },
+        {},
+        { openapi: '3.2.0' },
+      );
+    const missing = { $ref: '#/components/schemas/Missing' };
+    assert.deepEqual(
+      lines(
+        compareSpecRevisions(
+          filtered({ schema: missing }),
+          filtered({ content: { 'application/json': missing } }),
+        ),
+      ),
+      [`breaking | media_type_added | ${at} application/json | -`],
+    );
+  });
+
+  it('reads a long media reference chain once per side, outside the budget', () => {
+    const links = 10_000;
+    const mediaTypes: Document = {};
+    for (let index = 0; index < links; index += 1) {
+      mediaTypes[`L${index}`] = { $ref: `#/components/mediaTypes/L${index + 1}` };
+    }
+    mediaTypes[`L${links}`] = { schema: text };
+    const build = (withRemoved: boolean): Document => {
+      const paths: Document = {};
+      for (let index = 0; index < 200; index += 1) {
+        paths[`/o${index}`] = {
+          post: {
+            requestBody: {
+              content: { 'application/json': { $ref: `#/components/mediaTypes/L${index}` } },
+            },
+            responses: { '200': {} },
+          },
+        };
+      }
+      if (withRemoved) paths['/gone'] = { get: { responses: { '200': {} } } };
+      return document(paths, { mediaTypes }, { openapi: '3.2.0' });
+    };
+    // The chain is read once per side, as the shared reference resolver
+    // reads one, so its 10,000 links do not spend the comparison's budget.
+    const report = compareSpecRevisions(build(true), build(false), { unitLimit: 5_000 });
+    assert.equal(report.complete, true);
+    assert.deepEqual(lines(report), [
+      'breaking | operation_removed | GET /gone | operation | - | -',
+    ]);
+  });
+
+  it('describes a long unreadable media reference as a short one is, cut', () => {
+    const body = (ref: string): Document =>
+      document(
+        {
+          '/orders': {
+            post: {
+              requestBody: { content: { 'application/json': { $ref: ref } } },
+              responses: { '200': {} },
+            },
+          },
+        },
+        {},
+        { openapi: '3.2.0' },
+      );
+    const long = `#/components/mediaTypes/${'x'.repeat(512 * 1024)}`;
+    const [change] = compareSpecRevisions(body(long), body(`${long}B`)).changes;
+    assert.equal(change?.from, `$ref ${long}`.slice(0, MAX_SPEC_CHANGE_TEXT - 1) + '…');
+    assert.equal(change?.to, change?.from);
+  });
+
+  it('reports a parameter that switches to a `content` it cannot read', () => {
+    const at = 'POST /orders | parameter | query filter';
+    const filtered = (parameter: Document): Document =>
+      document(
+        {
+          '/orders': {
+            post: {
+              parameters: [{ in: 'query', name: 'filter', ...parameter }],
+              responses: { '200': {} },
+            },
+          },
+        },
+        { mediaTypes: { Loop: { $ref: '#/components/mediaTypes/Loop' } } },
+        { openapi: '3.2.0' },
+      );
+    const changes = (from: Document, to: Document): string[] =>
+      compareSpecRevisions(filtered(from), filtered(to)).changes.map(
+        (change) => `${line(change)} | ${change.from} -> ${change.to}`,
+      );
+    const dangling = { content: { 'application/json': { $ref: '#/components/mediaTypes/Nope' } } };
+    assert.deepEqual(changes({ schema: text }, dangling), [
+      `breaking | media_type_added | ${at} application/json | - | null -> null`,
+      `breaking | schema_type_changed | ${at} |  | string -> $ref #/components/mediaTypes/Nope`,
+    ]);
+    assert.deepEqual(changes(dangling, { schema: text }), [
+      `breaking | media_type_removed | ${at} application/json | - | null -> null`,
+      `breaking | schema_type_changed | ${at} |  | $ref #/components/mediaTypes/Nope -> string`,
+    ]);
+    // `content` naming no media type (an invalid document) says nothing
+    // about the value: reported, not skipped.
+    assert.deepEqual(changes({ schema: text }, { content: {} }), [
+      `breaking | schema_type_changed | ${at} |  | string -> invalid`,
+    ]);
+    assert.deepEqual(changes({ content: {} }, { schema: text }), [
+      `breaking | schema_type_changed | ${at} |  | invalid -> string`,
+    ]);
+  });
+
+  it('pays for shared `content` parameters once, as for shared `schema` ones', () => {
+    const paths = 1_000;
+    const shared = 25;
+    const build = (form: 'schema' | 'content', last: string): Document => {
+      const items: Document = {};
+      for (let index = 0; index < paths; index += 1) {
+        const type = index === paths - 1 ? last : 'string';
+        const parameters = Array.from({ length: shared }, (_, position) => {
+          const schema = { type: position === 0 ? type : 'string' };
+          return {
+            in: 'query',
+            name: `p${position}`,
+            ...(form === 'schema' ? { schema } : { content: { 'application/json': { schema } } }),
+          };
+        });
+        items[`/p${index}`] = {
+          parameters,
+          get: { responses: { '200': {} } },
+          post: { responses: { '200': {} } },
+        };
+      }
+      return document(items);
+    };
+    const cost = (form: 'schema' | 'content'): { units: number; report: SpecChangeReport } => {
+      const counters = stats();
+      const report = compareSpecRevisions(build(form, 'string'), build(form, 'integer'), {
+        stats: counters,
+      });
+      return { units: counters.units, report };
+    };
+    const direct = cost('schema');
+    const content = cost('content');
+    // Two entry units and the schema unit for each distinct pair, the same
+    // single unit as a `schema` parameter at every later operation.
+    assert.ok(content.units <= direct.units + 2 * paths * shared, `${content.units}`);
+    assert.equal(content.report.complete, true);
+    assert.equal(content.report.counts.breaking, 1);
+    assert.equal(content.report.changes[0]?.operation?.path, `/p${paths - 1}`);
+  });
+
+  it('stops at one level below an omitted `items`, however long the chain it gains', () => {
+    const length = 3_000;
+    const schemas: Document = {};
+    for (let index = 0; index < length; index += 1) {
+      schemas[`A${index}`] =
+        index + 1 < length
+          ? { type: 'array', items: { $ref: `#/components/schemas/A${index + 1}` } }
+          : { type: 'array', items: { type: 'string' } };
+    }
+    const chained = (items: unknown): Document =>
+      document(
+        {
+          '/orders': {
+            post: {
+              requestBody: {
+                content: {
+                  'application/json': {
+                    schema: items === undefined ? { type: 'array' } : { type: 'array', items },
+                  },
+                },
+              },
+              responses: { '200': {} },
+            },
+          },
+        },
+        { schemas },
+      );
+    const report = compareSpecRevisionsSafely(
+      chained(undefined),
+      chained({ $ref: '#/components/schemas/A0' }),
+      (error) => {
+        throw error;
+      },
+    );
+    assert.equal(report.complete, true);
+    assert.deepEqual(lines(report), [`breaking | schema_type_changed | ${SENT} | []`]);
+  });
+
+  it('compares a parameter schema carried under `content` (#851)', () => {
+    const SCHEMAS = { Filter: { type: 'integer' } };
+    function filtered(parameter: Document, components: Document = {}): Document {
+      return document(
+        {
+          '/orders': {
+            post: {
+              parameters: [{ in: 'query', name: 'filter', required: true, ...parameter }],
+              responses: { '200': {} },
+            },
+          },
+        },
+        { schemas: components },
+      );
+    }
+    const json = (schema: unknown): Document => ({
+      content: { 'application/json': { schema } },
+    });
+    const at = 'POST /orders | parameter | query filter';
+
+    // Direct, as before.
+    assert.deepEqual(
+      lines(
+        compareSpecRevisions(filtered({ schema: text }), filtered({ schema: { type: 'integer' } })),
+      ),
+      [`breaking | schema_type_changed | ${at} | `],
+    );
+    // Under `content`: `?filter="abc"` was valid and no longer is.
+    const report = compareSpecRevisions(filtered(json(text)), filtered(json({ type: 'integer' })));
+    assert.deepEqual(lines(report), [`breaking | schema_type_changed | ${at} application/json | `]);
+    assert.equal(report.counts.operations_changed, 1);
+    // A widening under `content` is still non-breaking.
+    assert.deepEqual(
+      lines(
+        compareSpecRevisions(
+          filtered(json({ type: 'integer' })),
+          filtered(json({ type: 'number' })),
+        ),
+      ),
+      [`non_breaking | schema_type_changed | ${at} application/json | `],
+    );
+    // Under `content`, through a reference.
+    assert.deepEqual(
+      lines(
+        compareSpecRevisions(
+          filtered(json({ $ref: '#/components/schemas/Filter' }), { Filter: text }),
+          filtered(json({ $ref: '#/components/schemas/Filter' }), SCHEMAS),
+        ),
+      ),
+      ['breaking | schema_type_changed | (component) | parameter | #/components/schemas/Filter | '],
+    );
+    // A different media type: the old one is gone.
+    assert.deepEqual(
+      lines(
+        compareSpecRevisions(
+          filtered(json(text)),
+          filtered({ content: { 'text/plain': { schema: text } } }),
+        ),
+      ),
+      [
+        `breaking | media_type_removed | ${at} application/json | -`,
+        `non_breaking | media_type_added | ${at} text/plain | -`,
+      ],
+    );
+    // Switching between `schema` and `content` changes how the value is
+    // written in the request, both ways; the schemas are still compared.
+    assert.deepEqual(
+      lines(compareSpecRevisions(filtered({ schema: text }), filtered(json(text)))),
+      [`breaking | media_type_added | ${at} application/json | -`],
+    );
+    assert.deepEqual(
+      lines(compareSpecRevisions(filtered(json(text)), filtered({ schema: { type: 'integer' } }))),
+      [
+        `breaking | media_type_removed | ${at} application/json | -`,
+        `breaking | schema_type_changed | ${at} | `,
+      ],
+    );
+    // Unchanged content is no change.
+    assert.deepEqual(lines(compareSpecRevisions(filtered(json(text)), filtered(json(text)))), []);
+  });
+});

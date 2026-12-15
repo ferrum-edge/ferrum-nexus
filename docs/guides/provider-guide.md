@@ -197,7 +197,11 @@ The picker displays fixed protection: an enforcing tool governor with unselected
 tools denied, argument-only prompt shielding for SSNs, credit cards, API and AWS
 keys, and 60 tool calls per consumer per 60-second window. With local counters
 that budget applies per gateway process; the operator's Redis configuration
-shares it across processes and fails closed on Redis errors. Initialize and
+shares it across processes and fails closed on Redis errors. A call over the
+budget gets JSON-RPC error `-32015` (`MCP tool-call rate limit exceeded`); a call
+refused because Redis is unreachable gets `-32016`
+(`MCP tool-call rate limit unavailable`). Both arrive on HTTP 200 without
+calling your backend. Initialize and
 discovery calls do not spend this budget. The regular REST quota remains separate.
 These plugins are not free-form palette settings. Transcript sinks, remote
 approval webhooks and other AI operator configuration cannot be supplied here.
@@ -223,11 +227,13 @@ without interrupting the access it already gives. Denying it leaves the grant as
 A spec update that leaves a tool's
 definition alone (an `info.version` bump, another operation, an unreferenced schema)
 usually keeps its ID, so subsets carry. The exception is a tool whose definition Nexus
-cannot hash on its own (an external or unresolvable reference, or a very large document):
+cannot hash on its own (for example an anchor `$ref` such as `#inv`, a `$dynamicRef`, a schema property named `$id`, or a very large document):
 it is hashed with the whole document, so any change outside `info` rotates it. A bump of the document's `openapi` version rotates every
 tool. Grantees are told which tools changed, after a spec update or an edit in Settings,
 including the new name of a tool you renamed.
-Older requests and grants show tool IDs that no longer exist as expired.
+The same change removes the old IDs from every active grant's subset, so an active grant lists
+only tools that still exist (one left with none keeps its REST access). An older request, or a grant
+revoked before the change, still holds them; its tool summary counts them as expired exposures.
 
 APIs published before tool subsets must be republished once before accepting subsets.
 
@@ -368,6 +374,14 @@ For a document declaring `GET /invoices` and `GET /invoices/{id}`, published at
   make every operation answer `400`). Your stored document is unchanged, and
   `servers[0]` still names the upstream. Servers inside operation callbacks are
   left alone.
+- **Recursive schemas are fine.** The gateway refuses to expand a schema that
+  refers back to itself (a category tree, a threaded comment), even though
+  `routes` never validates a schema. So when your document has such a
+  reference cycle, the copy the gateway receives keeps only its paths and
+  methods; your stored document and the catalog keep everything. An API that
+  [offers AI agents](../agent-marketplace.md) needs the operation schemas, so a
+  document with a reference cycle cannot be offered to agents: the gateway
+  refuses it with `EDGE_REJECTED_SPEC` (`SchemaReferenceCycle`).
 - **Path `$ref`s must stay inside the document's path items.** At either
   level, a path whose `$ref` points anywhere other than `#/paths/`,
   `#/components/pathItems/` or `#/webhooks/` (including another file) is refused
@@ -460,8 +474,17 @@ is. The **Plugins** tab adds optional gateway behaviour you can switch on or off
 at any time without republishing.
 
 Each card is off until you choose **Turn on**. Saving writes the plugin to the
-gateway and attaches it to your proxy in one step, so it is live immediately.
-If the gateway refuses, nothing is saved.
+gateway and attaches it to your proxy in one step. If the gateway refuses,
+nothing is saved.
+
+**Saved is not the same as serving everywhere.** A gateway that runs as one
+process applies a saved plugin at once. A gateway with a separate control plane
+and data planes applies it on each data plane at that data plane's next
+configuration sync (Edge polls for changes every 30 seconds by default), so for
+that window calls are still handled as before, while the card already shows
+**On**. A fixed wait is not proof: a data plane that missed a sync is later
+still. Where the plugin's absence is unsafe, check it on every data plane before
+callers rely on it, as below for idempotency keys.
 
 | Plugin                   | What it does                                                                                        | What callers see                                                                   |
 | ------------------------ | --------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
@@ -492,6 +515,23 @@ Notes:
 - **Security headers → Strict-Transport-Security** sends
   `max-age=31536000; includeSubDomains`, pinning browsers to HTTPS for a year on
   your whole domain and every subdomain. Turn it on only when that is true.
+- **Confirm idempotency keys before clients rely on retries.** Until a data
+  plane has applied the plugin, an identical retry runs your backend a second
+  time, and the reply still looks like a normal `200`. On a control-plane
+  deployment, send a harmless request twice with the same new key to every
+  data plane (replica or pod), for each method (and path, if you set a trigger)
+  the change newly covers, and check the second reply carries
+  `X-Idempotent-Replayed: true` before telling clients they can retry safely.
+  Only calls first sent after that check are covered: a write sent before the
+  plugin applied left no record, so its retry runs again.
+- **Idempotency records are per gateway process** unless the operator runs
+  Redis-backed deduplication (the same Redis setting as synced quotas). With
+  several data planes and no Redis, each remembers only the calls it served, so
+  a retry that a load balancer sends to a different data plane runs again.
+  The gateway also binds each key to the caller's address as it sees it, so a
+  retry that arrives from a different address (for example, a client whose
+  outbound address changes between attempts) runs again too. Test retries along
+  the path your clients' traffic actually takes before calling them safe.
 - **Compression and idempotency keys work together.** The portal orders them so
   headers are final before the idempotency fingerprint is taken. If an operator
   has overridden the order in a conflicting way, the save says which priorities
@@ -547,7 +587,7 @@ caches it for 10.
 
 | Row               | What it is                                                              |
 | ----------------- | ----------------------------------------------------------------------- |
-| **Backend**       | Healthy, Failing, Recovering or Unknown, with the reason                |
+| **Backend**       | Healthy, Failing, Recovering, Unknown or Unavailable, with the reason   |
 | **Requests**      | Every call the gateway counted for this API                             |
 | **By status**     | The same total split into 2xx / 3xx / 4xx / 5xx                         |
 | **Turned away**   | `429` (rate limit), `401` (bad or missing credential), `403` (no grant) |
@@ -564,6 +604,9 @@ gateway.
 
 **Backend states:**
 
+- **Healthy**: the gateway's circuit breaker for the API is closed and no
+  health check has taken a target out of rotation; traffic is flowing to the
+  backend.
 - **Unknown**: there is nothing to report. Either the portal has no gateway
   proxy recorded for the API (for example after an administrator cleared a
   missing deployment's reference and the API awaits restoration), and the card
@@ -573,7 +616,8 @@ gateway.
   breaker once a request has reached it, which can be a while after you turn it
   on even if the API already had traffic. It never means the backend is down.
 - **Failing**: the circuit breaker has opened, or health checks removed a
-  target. The card says since when.
+  target. For a removed target the card also says since when; the gateway
+  reports no start time for an open breaker.
 - **Recovering**: the breaker is letting probe requests through.
 - **Unavailable**: the portal could not read the gateway's backend state at
   all. The card says why. It says nothing about your backend.
@@ -696,7 +740,8 @@ operations, changed operations, and changes to `info` or `servers`. Removed
 operations are the ones that break callers.
 
 Treat it as a prompt, not a verdict. It compares paths, methods and the shape of
-each operation, but does not read schemas or follow `$ref`s. A response that
+each operation, reading a path that is a Path Item `$ref` as the gateway does,
+but does not read schemas or follow other `$ref`s. A response that
 quietly drops a required field shows up at most as "changed", never as
 breaking.
 
@@ -931,7 +976,8 @@ or their credential belongs to a different identity than the grant. Check
 most often after an authentication change.
 
 **"A client gets 502/503."** That is your backend. Check **Backend** on the
-Overview tab: **Failing** confirms it and says since when. **Unknown** does not
+Overview tab: **Failing** confirms it (and, for a target health checks removed,
+says since when). **Unknown** does not
 clear your backend; it means the gateway has no breaker or health-check state
 to report for the API right now, or that the portal has no gateway proxy
 recorded for the API to measure. Check the backend is healthy and reachable

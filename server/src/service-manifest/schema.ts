@@ -63,7 +63,7 @@ const KEYWORDS = new Set([
  * Nexus presentation bound, narrower than v1, which leaves those strings
  * unbounded; every value Alloy writes for them is far shorter. The fields
  * Alloy's edge export writes into Edge resources carry Edge's own limits in
- * the pinned schema (`contracts-edge-1.0.1`, bounds added in
+ * the pinned schema (`contracts-edge-1.1.0`, bounds added in
  * `contracts-edge-0.9.21`, ferrum-contracts#74), and those
  * always win.
  */

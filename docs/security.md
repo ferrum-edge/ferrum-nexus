@@ -28,16 +28,16 @@ Related: [`architecture.md`](architecture.md) · [`operations.md`](operations.md
 
 ### Adversaries
 
-| Adversary                  | Assumed capability                         | Primary controls                                                                                                                                                        |
-| -------------------------- | ------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Anonymous internet         | Reach the portal; register if open         | Rate limiting, CAPTCHA, registration policy, bootstrap token, nothing readable beyond branding/health                                                                   |
-| Registered `client`        | A valid session                            | RBAC, row-level ownership checks, catalog visibility, credentials scoped to their own consumer, per-account budgets                                                     |
-| Registered `provider`      | A valid session; owns some APIs            | Ownership checks on every API mutation, public-upstream check, publishing quotas                                                                                        |
-| Malicious/careless `admin` | Broad portal authority                     | Audit log; only a `super_admin` may confer or remove admin power or change SMTP/CAPTCHA/gateway/single sign-on settings                                                 |
-| Cross-site attacker        | Can make a victim's browser issue requests | Session-bound CSRF double-submit; `SameSite=Lax`; `frame-ancestors 'none'`                                                                                              |
-| Network attacker           | Sees or modifies traffic                   | TLS at the proxy; `Secure` cookies; HSTS; Admin API over TLS or a private network                                                                                       |
-| Compromised database       | Reads every row                            | Passwords scrypt-hashed; session and email-link tokens stored as HMAC; settings secrets and queued single-use links AES-256-GCM under keys held only in the environment |
-| Identity provider          | Signs any claim it likes for its own users | Explicit trust per provider; subject-keyed links; linking only on a verified address on both sides; `super_admin` never from claims; allowed email domains              |
+| Adversary                  | Assumed capability                         | Primary controls                                                                                                                                                                                                                                          |
+| -------------------------- | ------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Anonymous internet         | Reach the portal; register if open         | Rate limiting, CAPTCHA, registration policy, bootstrap token; nothing readable beyond branding, health (`/api/health`, `/api/health/edge`) and the sign-in page's CAPTCHA and single sign-on configuration (`GET /api/auth/captcha`, `GET /api/auth/sso`) |
+| Registered `client`        | A valid session                            | RBAC, row-level ownership checks, catalog visibility, credentials scoped to their own consumer, per-account budgets                                                                                                                                       |
+| Registered `provider`      | A valid session; owns some APIs            | Ownership checks on every API mutation, public-upstream check, publishing quotas                                                                                                                                                                          |
+| Malicious/careless `admin` | Broad portal authority                     | Audit log; only a `super_admin` may confer or remove admin power or change SMTP/CAPTCHA/gateway/single sign-on settings                                                                                                                                   |
+| Cross-site attacker        | Can make a victim's browser issue requests | Session-bound CSRF double-submit; `SameSite=Lax`; `frame-ancestors 'none'`                                                                                                                                                                                |
+| Network attacker           | Sees or modifies traffic                   | TLS at the proxy; `Secure` cookies; HSTS; Admin API over TLS or a private network                                                                                                                                                                         |
+| Compromised database       | Reads every row                            | Passwords scrypt-hashed; session and email-link tokens stored as HMAC; settings secrets and queued single-use links AES-256-GCM under keys held only in the environment                                                                                   |
+| Identity provider          | Signs any claim it likes for its own users | Explicit trust per provider; subject-keyed links; linking only on a verified address on both sides; `super_admin` never from claims; allowed email domains                                                                                                |
 
 ### Boundaries
 
@@ -64,14 +64,18 @@ only lets a proxy point at a public destination
    `.internal` or `.home.arpa` are refused. The host is lower-cased with one
    trailing root label stripped first, so `API.INTERNAL.` is refused exactly
    like `api.internal`.
-2. **IP literals.** Refused: `0.0.0.0/8`, loopback, RFC 1918, carrier-grade
-   NAT, link-local, `192.0.0.0/16`, `198.18.0.0/15`, multicast and reserved
-   IPv4; IPv6 unique-local, link-local, site-local (`fec0::/10`) and multicast.
-   IPv4-mapped (`::ffff:0:0/96`), NAT64 (`64:ff9b::/96`) and 6to4 (`2002::/16`)
-   addresses are judged as the IPv4 address they carry, so `64:ff9b::a00:1` is
-   refused as `10.0.0.1`. The rest of `::/16` and of `64:ff9b::/32` (including
-   `64:ff9b:1::/48`) is refused outright. A literal is the destination, so no
-   lookup follows.
+2. **IP literals.** Refused (matching Ferrum Edge's `ferrum-private-reserved-v1`
+   classifier): `0.0.0.0/8`, loopback, RFC 1918, carrier-grade NAT, link-local,
+   non-global `192.0.0.0/24` (excluding globally reachable `192.0.0.9` and
+   `192.0.0.10`), `192.0.2.0/24`, `192.88.99.0/24`, `198.18.0.0/15`,
+   `198.51.100.0/24`, `203.0.113.0/24`, multicast and reserved IPv4; IPv6
+   `100::/64`, `100:0:0:1::/64`, non-global `2001::/23`, `2001:db8::/32`,
+   deprecated 6to4 (`2002::/16`), unique-local, link-local, site-local
+   (`fec0::/10`) and multicast. IPv4-mapped (`::ffff:0:0/96`) and NAT64
+   (`64:ff9b::/96`) addresses are judged as the IPv4 address they carry, so
+   `64:ff9b::a00:1` is refused as `10.0.0.1`. The rest of `::/16` and of
+   `64:ff9b::/32` (including `64:ff9b:1::/48`) is refused outright. A literal is
+   the destination, so no lookup follows.
 3. **Resolved addresses.** Any other name is resolved (A and AAAA, 5 s timeout,
    2 tries), and **every** answer must be public by the same rules. The lookup
    fails closed: an empty answer set, `SERVFAIL` or a timeout also refuses.
@@ -465,17 +469,20 @@ or `ES256`, is refused.
    `link_existing_accounts` is on, and it needs proof from **both sides**:
    - The ID token carries `email_verified: true`. That means the JSON boolean:
      the string `"true"` or an absent claim counts as "not verified".
-   - The portal holds a **recorded proof** of the account's current address,
-     in `user_email_proofs`. A proof is written only by an event that proves
-     control of the address and the local account:
+   - The portal holds a **recorded trusted proof** of the account's current address,
+     in `user_email_proofs`. Only a proof written by an event that proves
+     control of the address and the local account is trusted:
      - completing a password reset, which replaces the local password and
        terminates every session;
      - an identity provider asserting the verified address when it provisioned
        the account or linked it automatically. An explicit link records none.
 
-   Redeeming an email-verification link marks the mailbox verified, but does
-   not prove who controls the account's password. That proof cannot authorize
-   automatic or explicit SSO linking.
+   Redeeming an email-verification link marks the mailbox verified and also
+   records a proof (`method: verification_link`) when the address has no
+   trusted one, but that proof is not trusted: it does not prove who controls
+   the account's password. It cannot authorize automatic or explicit SSO
+   linking, and the account's next password reset is treated as its first
+   trusted proof.
 
    Nothing else counts. The policy in force does not, and `users.email_verified`
    does not. With `require_email_verification` off, a registration is marked
@@ -902,7 +909,9 @@ Route guards check the **role**; services check **row-level ownership**.
 | Portal settings: branding, registration policy            | —      | —        | ✓     | ✓           |
 | Email templates, mass email, SMTP test to own address     | —      | —        | ✓     | ✓           |
 | Read the audit log                                        | —      | —        | ✓     | ✓           |
+| Read single sign-on settings (never client secrets)       | —      | —        | ✓     | ✓           |
 | Portal settings: **SMTP, CAPTCHA and gateway URL**        | —      | —        | **—** | ✓           |
+| Change **single sign-on** settings (providers, mappings)  | —      | —        | **—** | ✓           |
 | SMTP test message to **another** address                  | —      | —        | **—** | ✓           |
 | Grant or revoke `admin` / `super_admin`                   | —      | —        | **—** | ✓           |
 | Disable or re-enable an `admin` or `super_admin`          | —      | —        | **—** | ✓           |
@@ -919,13 +928,16 @@ consumer and grants, so receiving it is acting as that identity. An
 administrator revokes instead, which hands them nothing
 ([§5](#5-show-once-credentials)).
 
-`smtp`, `captcha` and `gateway` are `super_admin`-only because each is an
-escalation path. The SMTP host receives every verification and reset link (an
-account takeover of every user); CAPTCHA settings can switch off the
-registration brake; the gateway origin tells every client where to send its
-gateway credentials. `PUT /api/admin/settings` answers `403 FORBIDDEN` when an
-`admin` sends any of these sections. The check lives in the settings service, so
-it holds however `updateSettings` is reached.
+`smtp`, `captcha` and `gateway`, and single sign-on settings, are
+`super_admin`-only because each is an escalation path. The SMTP host receives
+every verification and reset link (an account takeover of every user); CAPTCHA
+settings can switch off the registration brake; the gateway origin tells every
+client where to send its gateway credentials; single sign-on role mappings and
+`sync_roles` decide who becomes an `admin`. `PUT /api/admin/settings` answers
+`403 FORBIDDEN` when an `admin` sends an `smtp`, `captcha` or `gateway` section.
+The check lives in the settings service, so it holds however `updateSettings` is
+reached. `PUT /api/admin/sso` answers an `admin` `403 FORBIDDEN` too;
+`GET /api/admin/sso` is readable by any admin and never includes client secrets.
 
 The SMTP test sends straight through the relay, outside the outbox, so an
 `admin` may aim it only at their own address; another `to_email` is
@@ -1121,9 +1133,9 @@ Ambiguous cases are refused with `409 CONFLICT` before any gateway write (see
 `auth_plugin` swap whose only outgoing-flavour config carries operator
 settings. When a swap goes through beside an outgoing-flavour config the portal
 does not own, that config keeps accepting the old credentials, so the
-`api.update` row and the `PATCH` response record
-`existing_credentials_invalidated: false` and list the config ids under
-`outgoing_auth_configs_remaining`.
+`api.update` audit row (`api.retire` when the same `PATCH` retires the API)
+records `existing_credentials_invalidated: false`, and both that row and the
+`PATCH` response list the config ids under `outgoing_auth_configs_remaining`.
 
 **Compensation is in memory.** A gateway write that fails, including one Edge
 applied but never acknowledged, is undone before the error is returned
@@ -1323,7 +1335,11 @@ in `credential_metadata`.
 
 Only `POST /api/credentials`, `POST /api/credentials/:id/rotate` and
 `POST /api/apis/:id/test-consumer` ever return a secret. `/api` responses are
-`Cache-Control: no-store`, which keeps them out of shared caches.
+`Cache-Control: no-store` (`private, no-store` when they set a cookie), which
+keeps them out of shared caches. The one exception is `GET /api/branding`, which
+is public, sets no cookie and carries no secret, and may be served
+`Cache-Control: public, max-age=…` with an `ETag`
+([Branding abuse resistance](#branding-abuse-resistance)).
 
 **A secret is only ever returned to the credential's owner.** Issuing acts on
 the caller's own account and applications, and a test consumer's credential
@@ -1371,7 +1387,7 @@ of its secret, and deletes at that read's index with that read's consumer
 `ETag` as `If-Match`. No stored or remembered index ever chooses what is
 deleted. A secret on more than one entry, or a consumer that cannot be read, is
 refused with nothing sent. The secrets in that read stay inside the request.
-Edge `v0.9.21` and later (`v1.0.0` pins Edge `v1.0.1`) evaluates that `If-Match`
+Edge `v0.9.21` and later (`v1.1.0` pins Edge `v1.1.0`) evaluates that `If-Match`
 against the consumer's own `ETag` (ferrum-edge#7393) and refuses a consumer that
 changed since the read with `412`, deleting nothing. An older Edge refuses the
 header itself; Nexus treats that as a refusal and never sends the delete without
@@ -1528,7 +1544,7 @@ share counters. Every group answers `429 RATE_LIMITED`.
 | `POST /api/threads` / `POST /api/threads/:id/messages`                                                                                                                                  | 10/min / 30/min  | account  |
 | `GET /api/catalog/:slug/spec`, `…/changes`, `…/changes/:revisionId`, per route                                                                                                          | 60/min           | account  |
 | `/api/apis` mutations and the two spec-diff routes                                                                                                                                      | 30/min           | account  |
-| `GET /api/apis/:id/usage`                                                                                                                                                               | 30/min           | IP       |
+| `GET /api/apis/:id/usage`                                                                                                                                                               | 30/min           | account  |
 | `POST /api/access-requests` / `POST /api/access-requests/:id/cancel`                                                                                                                    | 10/min / 30/min  | account  |
 | `/api/applications` create, update, delete                                                                                                                                              | 30/min           | account  |
 | `/api/organizations` create and update                                                                                                                                                  | 30/min           | account  |
@@ -1741,7 +1757,9 @@ carries `Set-Cookie`; see
 
 Settings writes invalidate the cache before responding. An open founder seat
 (`bootstrap_required: true`) is read live (concurrent requests share one count
-query per instance), so no instance keeps advertising a seat another has filled.
+query per instance) and served `Cache-Control: no-store` without an `ETag`, so
+neither an instance nor a browser or shared cache keeps advertising a seat
+another has filled.
 A taken seat cannot reopen, so that answer is cached for 1 s.
 
 ### Access-request abuse resistance
@@ -1753,8 +1771,10 @@ row, an audit row and a provider notification.
 2. **A rolling 24-hour budget** —
    `NEXUS_MAX_ACCESS_REQUESTS_PER_USER_PER_DAY` (default 20, `0` disables),
    checked before any row is written, under a per-requester lease. It counts
-   the requester's `access.request` audit rows, which are append-only, so
-   cancelling a request or deleting an application does not refund it.
+   the requester's `access.request` and `access.tools_request` audit rows (a
+   request for more tools on a grant is charged like a request for access),
+   which are append-only, so cancelling a request or deleting an application
+   does not refund it.
 3. A `429` writes nothing.
 
 ### Consumer quotas are per gateway process

@@ -422,6 +422,9 @@ describe('auth_plugin swaps and the access they disrupt', () => {
     assert.deepEqual(response.json<UpdateApiResponse>().outgoing_auth_configs_remaining, [
       operatorId,
     ]);
+    // Only the audit row says `existing_credentials_invalidated`; the response
+    // shape is `UpdateApiResponse` (security.md, api.md).
+    assert.equal('existing_credentials_invalidated' in response.json<UpdateApiResponse>(), false);
     assert.ok(harness.edge.pluginConfigs.get(`nexus/${operatorId}`), 'the operator config stays');
 
     const update = (await harness.auditRows('api.update')).find((row) => row.target_id === api.id);

@@ -111,6 +111,7 @@ trust, not from an untrusted forwarded header.
 | `POST /api/access-requests`                                                    | 10               | account  |
 | `POST /api/access-requests/:id/cancel`                                         | 30               | account  |
 | `POST`, `PATCH`, `DELETE` on `/api/applications`, per route                    | 30               | account  |
+| `POST /api/organizations`, `PATCH /api/organizations/:id`, per route           | 30               | account  |
 | `POST /api/credentials`, `POST …/:id/rotate`, `DELETE …/:id`, per route        | 20               | account  |
 | `POST /api/notifications/read`                                                 | 60               | account  |
 | `POST /api/grants/:id/tool-requests`                                           | 10               | account  |
@@ -132,6 +133,13 @@ listed above is unlimited.
   `400 VALIDATION_FAILED` ("Request body is too large"). An OpenAPI document is
   additionally capped at 2 MiB and by structural limits (see
   [`POST /api/apis`](#post-apiapis)).
+- No string or object key in a request body, query or path may contain the
+  NUL character (U+0000): it answers `400 VALIDATION_FAILED`, the detail's
+  `path` naming the field (a key's U+0000 written `\u0000`), on every
+  database. The passwords that registration, sign-in, password reset and
+  `PATCH /api/users/me` only hash are exempt. An uploaded OpenAPI document with one
+  anywhere is refused the same way with `400 SPEC_INVALID` (`details.field`,
+  for example `info.title`).
 - All `/api` responses carry `cache-control: no-store` unless stated otherwise.
   Any response that sets or clears a cookie carries
   `cache-control: private, no-store` and `vary: Cookie` on every Fastify reply.
@@ -251,7 +259,9 @@ request arrived. See [`operations.md`](operations.md#9-health-checks).
 _public_ — aggregate liveness/readiness.
 
 **Status codes:** `200` for `ok` and `degraded`, `503` for `down`. Only a broken
-database makes the portal `down`. Any gateway problem — `edge.status` of
+database makes the portal `down`: one whose probe fails, or does not answer
+within `NEXUS_HEALTH_PROBE_TIMEOUT_MS` (a hung server or a network partition).
+Any gateway problem — `edge.status` of
 `"down"` (unreachable), `"not_ready"` (answering but unready) or `"degraded"`
 (not routing the portal's namespace) — leaves the portal `degraded` on a `200`, so a load
 balancer keeps it in rotation. Orphaned gateway references also degrade it (see
@@ -262,7 +272,7 @@ Example for an admin session:
 ```json
 {
   "status": "ok",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "uptime_seconds": 1284,
   "checked_at": "2026-08-31T09:12:44.117Z",
   "database": { "status": "ok", "latency_ms": 1, "error": null, "driver": "postgres" },
@@ -344,7 +354,9 @@ backend egress policy can still degrade this unknown pairing.
 
 Backend egress admission degrades the gateway when fresh sampled policy cannot establish
 the configured profile. An admin reads `edge.reason = "backend_egress_unverified"`, with a
-bounded `edge.error` that names an unsupported policy schema; everyone else reads the
+bounded `edge.error` that names an unsupported policy schema, or says the gateway rejected
+the Nexus admin credentials when it refused the policy read (`401`/`403`: check
+`FERRUM_ADMIN_JWT_SECRET`); everyone else reads the
 generic `"unspecified"`, because the egress posture is deployment topology. This is
 HTTP-200 degraded liveness, not mutation authorization: every backend
 write obtains its own authenticated namespace policy, including compensation. The
@@ -375,10 +387,10 @@ writes without changing that verdict. Egress policy schema 1 (Edge v0.9.12 and e
 `unsupported_egress_policy_schema`.
 See the
 [topology decision](operations.md#backend-egress-admission-and-the-public-only-guarantee).
-The published Edge v1.0.1 image and `contracts-edge-1.0.1` are pinned in
+The published Edge v1.1.0 image and `contracts-edge-1.1.0` are pinned in
 [`release/compatibility.env`](../release/compatibility.env) and
 [`contracts/ferrum-contracts/PIN`](../contracts/ferrum-contracts/PIN); see
-[upgrading to Edge v1.0.1](operations.md#upgrading-to-edge-v101).
+[upgrading to Edge v1.1.0](operations.md#upgrading-to-edge-v110).
 
 Whole-consumer metadata replacements pair complete server-only verification with
 the original strong row `If-Match`, using Edge's masked projection and hidden-type
@@ -682,7 +694,8 @@ and, when the cache is on, served with `Cache-Control: public, max-age=…` and 
 `ETag`; send `If-None-Match` to get `304 Not Modified`. It never sets cookies:
 a request carrying a session does not slide it here. A settings write clears
 the cache on the instance that handled it; other instances catch up within the
-TTL. `bootstrap_required: true` is never cached, so a founder seated on any
+TTL. `bootstrap_required: true` is never cached, by the server or downstream: that
+response is `Cache-Control: no-store` with no `ETag`, so a founder seated on any
 instance is reflected at once.
 
 ```json
@@ -1368,7 +1381,8 @@ _admin_ — single sign-on settings. Client secrets are never returned.
       "redirect_uri": "https://portal.example.com/api/auth/sso/corp/callback"
     }
   ],
-  "shadowed_provider_ids": []
+  "shadowed_provider_ids": [],
+  "revision": { "policy": "kq3V0oJ7pE1mH0bYc2Wl4g", "providers": "bF8xTt1u9rQ2Zs5dN6aVwA" }
 }
 ```
 
@@ -1379,6 +1393,11 @@ _admin_ — single sign-on settings. Client secrets are never returned.
 - `shadowed_provider_ids`: settings providers whose id an environment provider
   now also declares. The environment one is in force and is the one listed;
   the next `providers` save removes the stored one.
+- `revision`: opaque tokens for the stored settings shown, `policy` for
+  `policy`, `allowed_email_domains` and `deprovision_on_access_loss`, and
+  `providers` for the settings providers, their stored client secrets and
+  which ids the environment declares. Send them back as
+  `expected_revision` on `PUT`.
 - The fields are described in
   [`operations.md` §14](operations.md#configure-the-provider-in-nexus).
 
@@ -1399,6 +1418,12 @@ update of `policy`, `allowed_email_domains`, `deprovision_on_access_loss` and
   provider that holds a stored secret must send `client_secret` (or `null`),
   because the stored secret belongs to the previous client. Environment
   providers are never part of the list.
+- `expected_revision` (optional) `{ "policy"?: string, "providers"?: string }`:
+  the `revision` the edit was based on. If a part named here was changed by
+  another save since, the save is refused with `409 CONFLICT` (`details.part`)
+  and nothing is saved, so an out-of-date page cannot remove a provider someone
+  else added. The web console sends the part each card edits. A part left out
+  is not checked.
 - `role` in a mapping is `client`, `provider` or `admin`; `super_admin` is
   refused. `default_role` may be `null` (no match → no access).
 - Allowed domains, deployment-wide and per provider, are normalized
@@ -1424,8 +1449,9 @@ Errors: `400 VALIDATION_FAILED` for any of:
   their own to an enabled provider.
 
 Also `403 FORBIDDEN` (not a `super_admin`), `404 NOT_FOUND` (an `org_id`
-that does not exist) and `409 CONFLICT` (another save changed the settings
-after this one read them; reload and save again).
+that does not exist) and `409 CONFLICT`: another save changed a part named in
+`expected_revision` since that revision was read, or changed the settings while
+this save was in progress. Reload and save again.
 
 ### `POST /api/admin/settings/smtp-test`
 
@@ -1518,7 +1544,11 @@ Each rule below is a `400 VALIDATION_FAILED` and nothing is saved:
 
 A policy error's `details` carries `field`, `construct` and `setting`, never URL
 paths, query strings or tokens. Stored templates are revalidated before each
-send; a refused one logs a warning and queues nothing. See the
+send: one the link policy refuses is not used. The server logs `Stored email
+template refused by the link policy; sending the built-in template` at warn
+level and sends the built-in template instead, so verification and reset mail
+keep flowing. A rendered message that breaks the policy is logged and not
+queued. See the
 [template authoring rules](guides/admin-guide.md#placeholders).
 
 ### `DELETE /api/admin/email-templates/:key`
@@ -1739,7 +1769,10 @@ Registered under `/api/catalog`; _session_, reads only.
   docs and request access.
 - **`private` is enforced.** A caller who is not on one of the lists gets
   `404`, never `403`, and search results and `total` exclude it too. Such a
-  caller also cannot request access to it or attach a thread to it.
+  caller also cannot request access to it or attach a thread to it. The
+  provider routes under `/api/apis/:id` answer the same way: a caller who
+  neither owns a `private` API nor is an admin gets the `404 NOT_FOUND` an
+  unknown id gets, where a `public` or `internal` API answers `403 FORBIDDEN`.
 
 **None of this is data-plane authorization.** What stops an unapproved caller
 reaching the API is the `access_control` plugin on the gateway. A `private` API
@@ -1955,29 +1988,37 @@ A schema is _sent_ when it is a parameter's or a request body's, and _read_
 when it is a response's. A change is `breaking` when a caller written against
 the previous revision may fail against the new one:
 
-| Kind                                                                | Breaking when                                                                                   |
-| ------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
-| `operation_added`, `operation_deprecated`, `operation_undeprecated` | never                                                                                           |
-| `operation_removed`                                                 | always: requests to it may now fail                                                             |
-| `parameter_added`                                                   | the parameter is required (every `path` parameter is)                                           |
-| `parameter_removed`, `parameter_required`                           | always                                                                                          |
-| `parameter_optional`                                                | never                                                                                           |
-| `request_body_added`                                                | the body is required                                                                            |
-| `request_body_removed`, `request_body_required`                     | always                                                                                          |
-| `request_body_optional`, `response_added`, `media_type_added`       | never                                                                                           |
-| `response_removed`                                                  | the status is a `2xx` success                                                                   |
-| `media_type_removed`                                                | always                                                                                          |
-| `schema_type_changed`                                               | a sent schema accepts fewer types, or a read one more (`integer` to `number` widens)            |
-| `schema_property_added`                                             | a sent schema gains a required property                                                         |
-| `schema_property_removed`, `schema_property_optional`               | the schema is read                                                                              |
-| `schema_property_required`, `schema_enum_values_removed`            | the schema is sent                                                                              |
-| `schema_enum_values_added`                                          | the schema is read, or an enum now restricts a sent one                                         |
-| `schema_composition_changed`                                        | a sent schema accepts less (fewer `oneOf` or `anyOf` entries, more `allOf`), or a read one more |
+| Kind                                                                | Breaking when                                                                           |
+| ------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
+| `operation_added`, `operation_deprecated`, `operation_undeprecated` | never                                                                                   |
+| `operation_removed`                                                 | always: requests to it may now fail                                                     |
+| `parameter_added`                                                   | the parameter is required (every `path` parameter is)                                   |
+| `parameter_removed`, `parameter_required`                           | always                                                                                  |
+| `parameter_optional`                                                | never                                                                                   |
+| `request_body_added`                                                | the body is required                                                                    |
+| `request_body_removed`, `request_body_required`                     | always                                                                                  |
+| `request_body_optional`, `response_added`                           | never                                                                                   |
+| `response_removed`                                                  | the status is a `2xx` success                                                           |
+| `media_type_added`                                                  | a parameter switches from `schema` to `content`, which changes how its value is written |
+| `media_type_removed`                                                | always                                                                                  |
+| `schema_type_changed`                                               | a sent schema accepts fewer types, or a read one more (`integer` to `number` widens)    |
+| `schema_property_added`                                             | a sent schema gains a required property                                                 |
+| `schema_property_removed`, `schema_property_optional`               | the schema is read                                                                      |
+| `schema_property_required`, `schema_enum_values_removed`            | the schema is sent                                                                      |
+| `schema_enum_values_added`                                          | the schema is read, or an enum now restricts a sent one                                 |
+| `schema_composition_changed`                                        | a sent schema accepts less, or a read one more; see below                               |
 
 The comparison reads types (with `nullable`), properties, `required` (including
 names a schema requires without declaring them, as in
-`allOf: [{ $ref: … }, { required: [id] }]`), enums, `items` and
-`oneOf`/`anyOf`/`allOf` entries. It does not compare formats, patterns, numeric
+`allOf: [{ $ref: … }, { required: [id] }]`), enums, `items` (an omitted `items`,
+like a media type's omitted `schema`, counts as `{}`: any value) and `oneOf`/`anyOf`/`allOf` entries, and a
+parameter's schema whether it is written as `schema` or under `content`.
+`schema_composition_changed` is judged from the number of entries: a
+`oneOf`, `anyOf` or `allOf` that appears restricts the schema and one that
+disappears relaxes it; between two lists, more `anyOf` entries or fewer `allOf`
+entries accept more, and any change to the number of `oneOf` entries is
+`breaking`, since a new entry can also make a value match two entries, which
+`oneOf` refuses. The comparison does not compare formats, patterns, numeric
 bounds, examples or security requirements, and it cannot see how the API
 behaves, so an empty list means it found nothing, not that a change is safe.
 Some of what it does report needs reading with care:
@@ -1989,6 +2030,18 @@ Some of what it does report needs reading with care:
   its changes are reported under the first operation that reaches it only.
 - `oneOf`, `anyOf` and `allOf` entries are matched by position, so reordering
   them reads as changes to each.
+- Any change to the number of `oneOf` entries is `breaking`, so adding an entry
+  no existing value can match to a sent schema is reported although it only
+  accepts more.
+- A change inside one `oneOf` entry is classified as if the entry stood alone.
+  Restricting a read schema's entry can also make a value that matched two
+  entries match one, which the `oneOf` then accepts for the first time.
+- A media type is compared by its own `schema`, the one the gateway enforces
+  and the catalog shows; a `$ref` on the media type is followed only when it
+  has no `schema`, to the first object along it that has one. A media type
+  whose schema cannot be read on one side (a reference that cannot be
+  followed) is a `breaking` `schema_type_changed` from what one side is to what
+  the other is.
 - Only the seven JSON Schema type names count in a `type`, and only its first
   32 entries are read.
 - On an API with no gateway proxy, two revisions published at the same moment
@@ -2118,10 +2171,12 @@ and threads.
 `HttpMethod` is `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `HEAD`, `OPTIONS`,
 `TRACE` or `CONNECT`.
 
-**`CorsConfig`** is `allowed_origins` (1–64 whitespace-free entries of ≤ 255
-chars), `allow_credentials` (default `false`), optional `allowed_headers` (≤ 64
-header-name tokens of 1–128 chars) and optional `enforce_websocket_origins`
-(default `true`).
+**`CorsConfig`** is `allowed_origins` (1–64 entries, each ≤ 255 chars and
+≤ 512 UTF-8 bytes, accepting `*`, a wildcard subdomain such as `*.example.com`,
+or an exact `http(s)://host[:port]` origin without path, trailing slash, query,
+fragment, or userinfo), `allow_credentials` (default `false`), optional
+`allowed_headers` (≤ 64 header-name tokens of 1–128 chars) and optional
+`enforce_websocket_origins` (default `true`).
 
 - On input, `origins` is accepted as an alias for `allowed_origins`; sending
   both with different values is `400 VALIDATION_FAILED` naming both paths.
@@ -2132,18 +2187,21 @@ header-name tokens of 1–128 chars) and optional `enforce_websocket_origins`
   implicit `OPTIONS`), or Edge's seven standard methods when unrestricted.
 - Unless `enforce_websocket_origins` is `false`, the exact origins are mirrored
   onto the proxy's `allowed_ws_origins`, so Edge rejects WebSocket upgrades
-  from unlisted origins or without an `Origin` header. A `*` origin leaves the
-  gate empty, and sending `enforce_websocket_origins: true` with a wildcard is
-  `400 VALIDATION_FAILED`. `false` removes the gate (authentication and ACLs
-  still apply); removing CORS clears it. Older APIs pick this up the next time
-  their CORS policy is saved.
-- Nexus does not judge wildcard origins itself; the gateway does. With
-  `allow_credentials: true`, Edge refuses a `"*.suffix"` origin whose suffix is
-  a single label, a public suffix, or has a Public Suffix List rule beneath it
-  (`*.com`, `*.co.uk`, `*.github.io`, and from Edge v0.9.21 `*.amba.host`), so
-  such a policy fails when it is written to the gateway. Use exact origins or a
-  registrable-domain wildcard such as `"*.example.com"`, or leave credentials
-  off.
+  from unlisted origins or without an `Origin` header. When
+  `enforce_websocket_origins` is omitted, a `*` origin or a list containing
+  only wildcard patterns (`*.example.com`) mirrors no literal WebSocket origins
+  and leaves the gate empty; pass `enforce_websocket_origins: true` to require
+  exact HTTP(S) origins (sending `enforce_websocket_origins: true` with any
+  wildcard is `400 VALIDATION_FAILED`). `false` removes the gate (authentication
+  and ACLs still apply); removing CORS clears it. Older APIs pick this up the
+  next time their CORS policy is saved.
+- Nexus validates wildcard origin syntax (`*.example.com`), while the gateway
+  enforces public-suffix and credentials rules. With `allow_credentials: true`,
+  Edge refuses a `"*.suffix"` origin whose suffix is a single label, a public
+  suffix, or has a Public Suffix List rule beneath it (`*.com`, `*.co.uk`,
+  `*.github.io`, and from Edge v0.9.21 `*.amba.host`), so such a policy fails
+  when it is written to the gateway. Use exact origins or a registrable-domain
+  wildcard such as `"*.example.com"`, or leave credentials off.
 
 **`routes` mode and the document Edge receives.** Nexus sends Edge a copy with
 root `servers` set to `/` and every nested `servers` removed (path items,
@@ -2740,13 +2798,14 @@ settings, owned plugins, associations, route matchers and specification ownershi
 match. Recovery checks a rebuilt staging deployment before moving it onto the public path. Mere
 existence, or an incomplete original-id staging proxy, never counts as restored.
 
-| Status           | Meaning                                                                                                                                                                                        |
-| ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `200`            | rebuilt — or the stored proxy was live after all and the flag was simply cleared (`rebuilt: false` in the audit row)                                                                           |
-| `403 FORBIDDEN`  | not the owner or an admin                                                                                                                                                                      |
-| `404 NOT_FOUND`  | no such API                                                                                                                                                                                    |
-| `409 CONFLICT`   | a live proxy already exists; no stored spec revision; another restore is in flight; or the API's settings or current spec changed during the build (retry). Also `409 EDGE_NAMESPACE_UNSERVED` |
-| `502 EDGE_ERROR` | the gateway refused or was unreachable. An unreachable gateway is never read as a deleted proxy; the row is unchanged                                                                          |
+| Status                 | Meaning                                                                                                                                                                                                               |
+| ---------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `200`                  | rebuilt — or the stored proxy was live after all and the flag was simply cleared (`rebuilt: false` in the audit row)                                                                                                  |
+| `403 FORBIDDEN`        | not the owner or an admin                                                                                                                                                                                             |
+| `404 NOT_FOUND`        | no such API                                                                                                                                                                                                           |
+| `409 CONFLICT`         | a live proxy already exists; no stored spec revision; another restore is in flight; or the API's settings or current spec changed during the build (retry). Also `409 EDGE_NAMESPACE_UNSERVED`                        |
+| `502 EDGE_ERROR`       | the gateway answered with an error (a refused spec is `400 EDGE_REJECTED_SPEC`)                                                                                                                                       |
+| `502 EDGE_UNAVAILABLE` | the gateway was unreachable. Unreachable when the stored proxy is read, it is never taken for a deleted proxy and the row is unchanged; after the proxy is confirmed missing, the API stays flagged `repair_required` |
 
 Audit rows: `api.gateway_restore_start` (before the first gateway call; if it
 fails, nothing is built), `api.gateway_restore` with the new proxy id, and on
@@ -3081,8 +3140,8 @@ A tool ID persists across spec revisions, rollbacks and agents edits only while 
 method, path, name and `definition_hash` are unchanged, so explicit subsets carry across
 whitespace and `info` edits, and usually across changes to other operations or
 unreferenced components. The exception is a tool whose hash falls back to the whole
-document (an unresolvable or external reference, or a document past the hashing work
-or depth budget): any change outside `info` re-ids it, and its subset holders must ask
+document (for example an anchor `$ref`, a `$dynamicRef`, a schema property named `$id`,
+or a document past the hashing work or depth budget): any change outside `info` re-ids it, and its subset holders must ask
 for it again. Only the budget fallback is recorded, as `tool_hash_fallback: true` in the
 audit row that commits the change. Any
 definition change, description-only edits included, mints a new ID, as do rename,

@@ -66,6 +66,8 @@ import { isDeepStrictEqual } from 'node:util';
 import { jwtVerify } from 'jose';
 import { FERRUM_PROVISIONED_BY_HEADER } from '@ferrum-nexus/shared';
 
+import { isExactHttpOrigin, isValidCorsOrigin } from '../publishing/cors-origins.js';
+
 import {
   CONSUMER_KEYS,
   EDGE_MAX_ACL_GROUPS,
@@ -376,6 +378,13 @@ export interface MockFerrumEdge {
    * issues no tag. `reset()` restores `true`.
    */
   setConsumerTagIssued(issued: boolean): void;
+  /**
+   * Whether `POST /plugins/config` for a proxy-scoped config also appends its
+   * association to that proxy's `plugins[]`, as Edge v1.1.0 does in the same
+   * transaction (ferrum-edge #4611). Off by default, so most tests see the
+   * association written by Nexus itself. `reset()` turns it off.
+   */
+  setAssociateOnCreate(associate: boolean): void;
   /**
    * The `deployment-v1-` token Edge v0.9.12 would have issued for the namespace's
    * current state (its `deployment_snapshot.v1` MAC domain). Well-formed, but
@@ -964,6 +973,14 @@ function validateProxySettings(body: Record<string, unknown>): string | null {
     if (!Array.isArray(origins) || origins.some((origin) => typeof origin !== 'string')) {
       return 'allowed_ws_origins must be an array of strings';
     }
+    for (const [index, origin] of origins.entries()) {
+      if (origin.trim() === '*') {
+        return `allowed_ws_origins[${index}] is '*': wildcards are not permitted`;
+      }
+      if (!isExactHttpOrigin(origin)) {
+        return `allowed_ws_origins[${index}] must be a literal origin (scheme://host[:port])`;
+      }
+    }
   }
 
   return null;
@@ -1150,6 +1167,11 @@ function validatePluginConfig(pluginName: string, config: unknown): string | nul
     }
     if (origins.length > MAX_CORS_ORIGINS) {
       return `cors: 'allowed_origins' accepts at most ${MAX_CORS_ORIGINS} entries`;
+    }
+    for (const [index, origin] of origins.entries()) {
+      if (typeof origin === 'string' && !isValidCorsOrigin(origin)) {
+        return `\`cors.allowed_origins[${index}]\`: invalid origin ${JSON.stringify(origin)}`;
+      }
     }
     if (config.preflight_continue !== undefined && config.unmatched_preflights !== undefined) {
       return "cors: 'preflight_continue' and 'unmatched_preflights' are mutually exclusive";
@@ -1681,6 +1703,7 @@ export function createMockFerrumEdge(options: MockFerrumEdgeOptions): MockFerrum
   let egressPolicyDate: string | null | undefined;
   let deploymentSnapshotTooLarge = false;
   let consumerTagIssued = true;
+  let associateOnCreate = false;
   /**
    * Responses whose acknowledgement is being dropped, keyed by the response
    * object the handler will eventually write to.
@@ -1876,7 +1899,7 @@ export function createMockFerrumEdge(options: MockFerrumEdgeOptions): MockFerrum
     return {
       gateway: {
         mode: 'database',
-        ferrum_version: '1.0.1',
+        ferrum_version: '1.1.0',
         uptime_seconds: MOCK_GATEWAY_UPTIME_SECONDS,
         total_requests: totalRequests,
         proxy_count: proxies.size,
@@ -2695,6 +2718,69 @@ export function createMockFerrumEdge(options: MockFerrumEdgeOptions): MockFerrum
   }
 
   /**
+   * Edge's importer dereferences every operation's parameter, request body
+   * and response schemas and refuses re-entering a reference it is already
+   * expanding (`SchemaReferenceCycle`, `422`; Edge `docs/api_specs.md`,
+   * "Cycles fail on re-entry"), whatever `x-ferrum-validate` says. Returns
+   * the cycle as Edge words it, or `null`.
+   */
+  function schemaReferenceCycle(document: Record<string, unknown>): string | null {
+    const pointer = (ref: string): unknown => {
+      let node: unknown = document;
+      for (const raw of ref.slice(2).split('/')) {
+        if (!isRecord(node) && !Array.isArray(node)) return undefined;
+        const segment = decodeURIComponent(raw).replace(/~1/g, '/').replace(/~0/g, '~');
+        node = (node as Record<string, unknown>)[segment];
+      }
+      return node;
+    };
+    const expanding: string[] = [];
+    const expand = (node: unknown): string | null => {
+      if (Array.isArray(node)) {
+        for (const child of node) {
+          const found = expand(child);
+          if (found) return found;
+        }
+        return null;
+      }
+      if (!isRecord(node)) return null;
+      const ref = node.$ref;
+      if (typeof ref === 'string' && ref.startsWith('#/')) {
+        if (expanding.includes(ref))
+          return [...expanding.slice(expanding.indexOf(ref)), ref].join(' -> ');
+        expanding.push(ref);
+        const found = expand(pointer(ref));
+        expanding.pop();
+        if (found) return found;
+      }
+      for (const [key, child] of Object.entries(node)) {
+        if (key === '$ref') continue;
+        const found = expand(child);
+        if (found) return found;
+      }
+      return null;
+    };
+    const paths = isRecord(document.paths) ? document.paths : {};
+    for (const entry of Object.values(paths)) {
+      if (!isRecord(entry)) continue;
+      const target = typeof entry.$ref === 'string' ? pointer(entry.$ref) : undefined;
+      const item = isRecord(target) ? { ...target, ...entry } : entry;
+      for (const [key, operation] of Object.entries(item)) {
+        if (!(OPENAPI_METHOD_KEYS as readonly string[]).includes(key) || !isRecord(operation)) {
+          continue;
+        }
+        const found =
+          expand(item.parameters) ??
+          expand(operation.parameters) ??
+          expand(operation.requestBody) ??
+          expand(operation.responses);
+        if (found) return found;
+      }
+    }
+    return null;
+  }
+
+  /**
    * The structural checks `POST` and `PUT /api-specs` share, returning the
    * `x-ferrum-proxy` body once the document passes.
    */
@@ -2860,6 +2946,10 @@ export function createMockFerrumEdge(options: MockFerrumEdgeOptions): MockFerrum
     }
     const settingsProblem = validateProxySettings(proxy);
     if (settingsProblem) return parseError('MalformedExtension', settingsProblem);
+    const cycle = schemaReferenceCycle(body);
+    if (cycle) {
+      return parseError('SchemaReferenceCycle', `schema reference cycle detected: ${cycle}`, 422);
+    }
     return { proxy, plugins: embedded as Record<string, unknown>[] };
   }
 
@@ -3388,6 +3478,16 @@ export function createMockFerrumEdge(options: MockFerrumEdgeOptions): MockFerrum
           updated_at: nowIso(),
         };
         pluginConfigs.set(key(namespace, String(config.id)), config);
+        const owner =
+          associateOnCreate && body.scope === 'proxy' && typeof body.proxy_id === 'string'
+            ? proxies.get(key(namespace, body.proxy_id))
+            : undefined;
+        if (owner) {
+          const listed = (owner.plugins as { plugin_config_id: string }[] | undefined) ?? [];
+          if (!listed.some((entry) => entry.plugin_config_id === config.id)) {
+            owner.plugins = [...listed, { plugin_config_id: String(config.id) }];
+          }
+        }
         return send(res, 201, config);
       }
       return fail(res, 405, 'Method not allowed');
@@ -3995,6 +4095,9 @@ export function createMockFerrumEdge(options: MockFerrumEdgeOptions): MockFerrum
     setConsumerTagIssued(issued): void {
       consumerTagIssued = issued;
     },
+    setAssociateOnCreate(associate): void {
+      associateOnCreate = associate;
+    },
     previousReleaseDeploymentTag(namespace): string {
       const current = deploymentSnapshot(namespace);
       return deploymentTag('deployment_snapshot.v1', namespace, current.evidence);
@@ -4028,6 +4131,7 @@ export function createMockFerrumEdge(options: MockFerrumEdgeOptions): MockFerrum
       egressPolicyDate = undefined;
       deploymentSnapshotTooLarge = false;
       consumerTagIssued = true;
+      associateOnCreate = false;
       consumers.clear();
       proxies.clear();
       upstreams.clear();

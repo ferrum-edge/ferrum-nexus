@@ -1,12 +1,12 @@
 # Public-only DNS rebinding fixture
 
-This fixture runs against published Edge `v1.0.1`, source
-`a2974b9f1594de32fec3722612f899946486a8ab`, through the multi-architecture image
-`ferrumedge/ferrum-edge:v1.0.1@sha256:c86003cf66cf4906e9c9753f6570525c9b5a477b32eeebdf313a1821e9bce631`
+This fixture runs against published Edge `v1.1.0`, source
+`2835498fa6b0f270ea3e1110553fed55e2fc3c0c`, through the multi-architecture image
+`ferrumedge/ferrum-edge:v1.1.0@sha256:e1ca062a74e6f5839d5970ee25f6ad1107f93377f4ecc8e49bbc13c6beaf2e09`
 that the compatibility record pins. Canonical
-`contracts-edge-1.0.1` at `fe3d0661d5262fb920fe44c481b73f1bd1c5df7d` is adopted
+`contracts-edge-1.1.0` at `d773575ae688a5c66f5a0b36949c52700d8a871c` is adopted
 byte-for-byte. See
-[upgrading to Edge v1.0.1](../../docs/operations.md#upgrading-to-edge-v101). It needs a
+[upgrading to Edge v1.1.0](../../docs/operations.md#upgrading-to-edge-v110). It needs a
 packaged Nexus image and runs on demand; it is not part of the required CI checks. The
 fixture exercises the local data-plane profile, one of the two pairings Nexus grants
 the public-only guarantee; for the other, an attested control plane, see
@@ -47,9 +47,13 @@ docker compose -f e2e/public-only/docker-compose.yml down -v
 
 The probe first asserts, as the founding admin, that health reports
 `public_egress_guaranteed: true`. After the rebind it requires Edge's coarse egress
-refusal, HTTP `502` with `X-Gateway-Error: connection_failure`, while the controlled
-DNS server has counted a private answer delivered to Edge and the canary has counted
-nothing.
+refusal, HTTP `502`, while the controlled DNS server has counted a private answer
+delivered to Edge and the canary has counted nothing. Those counters are the
+guarantee; the refusal's `X-Gateway-Error` token only labels it. The pinned Edge
+v1.1.0 sends `backend_error`, while Edge's error classification documents
+`connection_failure` for this refusal
+([ferrum-edge/ferrum-edge#7645](https://github.com/ferrum-edge/ferrum-edge/issues/7645)),
+so the probe accepts either until a pinned Edge settles it.
 
 **Negative control.** Run the same stack once more, on a fresh project and volume,
 with the enforcement turned off. The probe then requires the private canary to

@@ -29,8 +29,8 @@ row before calling Edge.
 
 The [releases page](https://github.com/ferrum-edge/ferrum-nexus/releases) lists every release,
 and the [release notes](docs/release-notes.md) give each one's supported Ferrum Edge release,
-upgrade steps and known limitations. `v1.0.0` pairs with Ferrum Edge `v1.0.1`
-(`contracts-edge-1.0.1`), pinned in [`release/compatibility.env`](release/compatibility.env).
+upgrade steps and known limitations. `v1.1.0` pairs with Ferrum Edge `v1.1.0`
+(`contracts-edge-1.1.0`), pinned in [`release/compatibility.env`](release/compatibility.env).
 
 **Versioning.** Nexus follows [semantic versioning](https://semver.org/). From `1.0.0` onward,
 an incompatible change to the documented `/api` surface or to configuration ships only in a new
@@ -319,7 +319,7 @@ The Compose example runs Nexus, PostgreSQL and Ferrum Edge. The
 digest, the same image CI tests for that checkout. The Nexus image is built from
 your checkout, so check out a published release tag from the
 [releases page](https://github.com/ferrum-edge/ferrum-nexus/releases) first
-(for example, `git checkout --detach v1.0.0`).
+(for example, `git checkout --detach v1.1.0`).
 
 The four secrets and the Edge image are required. Keep the secrets stable for
 the life of the stack: store them in a secret manager instead of generating new

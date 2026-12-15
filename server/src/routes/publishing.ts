@@ -25,7 +25,6 @@ import {
   MAX_CORS_ORIGINS,
   MAX_RATE_LIMIT_REQUESTS,
   MAX_RATE_LIMIT_WINDOW_SECONDS,
-  MAX_SPEC_BYTES,
   MAX_UPSTREAM_URL_LENGTH,
   SPEC_ENFORCEMENT_LEVELS,
   type ApiUsageResponse,
@@ -58,6 +57,11 @@ import { userOrIpKey } from '../middleware/rate-limit-keys.js';
 import { parseOrThrow } from '../middleware/error-handler.js';
 import { parsePluginConfig, pluginTriggerSchema } from '../plugins/schema.js';
 import type { ApiPluginsService } from '../plugins/service.js';
+import {
+  isExactHttpOrigin,
+  isValidCorsOrigin,
+  MAX_CORS_ORIGIN_BYTES,
+} from '../publishing/cors-origins.js';
 import type { ApiViewersService } from '../publishing/viewers.js';
 import type { PublishingService } from '../publishing/service.js';
 import type { UsageService } from '../usage/service.js';
@@ -69,8 +73,6 @@ import {
   toBoolean,
 } from './common.js';
 
-const HTTP_ORIGIN = /^https?:\/\/[^*\s/]+$/;
-
 /** Services this route plugin needs. */
 export interface PublishingRoutesOptions {
   publishing: PublishingService;
@@ -79,8 +81,18 @@ export interface PublishingRoutesOptions {
   apiViewers: ApiViewersService;
 }
 
-/** Character ceiling on an uploaded document; the byte check lives in `oas.ts`. */
-const specField = z.string().min(1).max(MAX_SPEC_BYTES);
+/**
+ * An uploaded document. Its size is checked in bytes, by `parseOpenApiSpec`
+ * in `oas.ts`, which answers `SPEC_INVALID` naming the `MAX_SPEC_BYTES` limit.
+ *
+ * No `.max()` here (ferrum-nexus#812): zod counts UTF-16 code units, so a
+ * character ceiling at the byte constant answered an ASCII document one byte
+ * over 2 MiB with `VALIDATION_FAILED` ("characters") instead of the documented
+ * `SPEC_INVALID`. A document never has more characters than UTF-8 bytes, so the
+ * byte check refuses everything the ceiling did; the 4 MiB request body limit
+ * still bounds what reaches it.
+ */
+const specField = z.string().min(1);
 
 /**
  * The route config every **mutating** route here shares.
@@ -134,7 +146,18 @@ const rateLimitSchema = z
  * {@link parseOrThrow}.
  */
 const corsOriginListSchema = z
-  .array(z.string().trim().min(1).max(255).regex(/^\S+$/, 'An origin cannot contain whitespace'))
+  .array(
+    z
+      .string()
+      .trim()
+      .min(1)
+      .max(255)
+      .regex(/^\S+$/, 'An origin cannot contain whitespace')
+      .refine(
+        (origin) => Buffer.byteLength(origin, 'utf8') <= MAX_CORS_ORIGIN_BYTES,
+        `An origin cannot exceed ${MAX_CORS_ORIGIN_BYTES} UTF-8 bytes`,
+      ),
+  )
   .min(1, 'allowed_origins (or the origins alias) must list at least one origin')
   .max(
     MAX_CORS_ORIGINS,
@@ -180,15 +203,32 @@ const corsSchema = z
       return;
     }
     const resolved = canonical ?? alias;
-    if (
-      value.enforce_websocket_origins &&
-      resolved !== undefined &&
-      !resolved.every((origin) => HTTP_ORIGIN.test(origin))
-    ) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        message: 'WebSocket origin enforcement requires exact HTTP(S) origins without wildcards',
-      });
+    if (resolved === undefined) return;
+
+    const field = canonical !== undefined ? 'allowed_origins' : 'origins';
+    if (value.enforce_websocket_origins === true) {
+      for (const [index, origin] of resolved.entries()) {
+        if (!isExactHttpOrigin(origin)) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: [field, index],
+            message:
+              'WebSocket origin enforcement requires exact HTTP(S) origins without wildcards',
+          });
+        }
+      }
+      return;
+    }
+
+    for (const [index, origin] of resolved.entries()) {
+      if (!isValidCorsOrigin(origin)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: [field, index],
+          message:
+            'Each origin must be an exact HTTP(S) origin (scheme://host[:port]), a wildcard subdomain (*.example.com), or *',
+        });
+      }
     }
   });
 

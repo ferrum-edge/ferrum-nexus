@@ -464,12 +464,17 @@ export function notEmptyError(tables: readonly string[]): NexusError {
   );
 }
 
-/** The refusal when another migrator holds the migration lock. */
-export function schemaBusyError(backend: string, detail = ''): NexusError {
+/**
+ * The refusal when another migrator holds the migration lock. `detail` qualifies the lock
+ * (for example " (taken <time>)"); `hint` is a whole sentence of extra recovery advice,
+ * placed after the standard advice.
+ */
+export function schemaBusyError(backend: string, detail = '', hint = ''): NexusError {
   return new NexusError(
     'CONFLICT',
     `Another Nexus instance holds the ${backend} schema migration lock${detail}, so nothing ` +
       `was changed. Wait for it to finish, then run the command (or start the server) again. ` +
+      (hint === '' ? '' : `${hint} `) +
       `See ${SCHEMA_POLICY_DOC}.`,
     { reason: 'schema_lock_held' },
   );

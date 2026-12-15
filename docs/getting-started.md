@@ -99,7 +99,7 @@ Nexus is a front end for a gateway, so the gateway comes first.
 
 Clone Nexus, check out a published release tag from the
 [releases page](https://github.com/ferrum-edge/ferrum-nexus/releases) (replace
-`v1.0.0` below with the release you want to install), and load the
+`v1.1.0` below with the release you want to install), and load the
 [compatibility record](../release/compatibility.env). The record names the
 exact Edge image this release was tested with, the same one the
 [Compose example](operations.md#compose) uses:
@@ -107,7 +107,7 @@ exact Edge image this release was tested with, the same one the
 ```bash
 git clone https://github.com/ferrum-edge/ferrum-nexus.git
 cd ferrum-nexus
-git checkout --detach v1.0.0
+git checkout --detach v1.1.0
 set -a
 . ./release/compatibility.env
 set +a

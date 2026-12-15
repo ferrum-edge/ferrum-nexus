@@ -11,7 +11,7 @@ import { attestedControlPlanePolicy } from './edge-egress-attestation-fixtures.j
 import { publicEgressPolicy } from './mock-ferrum-edge.js';
 import type { DataPlaneEgressAttestation } from '../ferrum-admin/egress-policy.js';
 import type { NexusError } from '../lib/errors.js';
-import { NEXUS_VERSION, OPAQUE_ERROR } from '../routes/health.js';
+import { ADMIN_CREDENTIALS_REJECTED, NEXUS_VERSION, OPAQUE_ERROR } from '../routes/health.js';
 import { buildTestApp, type TestApp, type TestSession } from './helpers.js';
 
 const HEALTHCHECK_TIMEOUT = /HEALTHCHECK[^\n]*--timeout=(\d+)s/;
@@ -22,6 +22,7 @@ const EXPECTED_DATA_PLANES_UNSET = /NEXUS_EXPECTED_DATA_PLANES is not set/;
 const FEWER_DISTINCT_DATA_PLANES =
   /fewer distinct data planes \(node_id\) are connected to the control plane than NEXUS_EXPECTED_DATA_PLANES/;
 const UNSUPPORTED_EGRESS_SCHEMA = /backend egress policy schema this portal does not read/;
+const ADMIN_JWT_SECRET = /FERRUM_ADMIN_JWT_SECRET/;
 
 describe('health probe deadline', () => {
   it('bounds a hung version lookup and preserves normal admin deadlines', async (t) => {
@@ -105,6 +106,132 @@ describe('health probe deadline', () => {
       assert.ok(5_000 < Number(timeout[1]) * 1_000, 'maximum probe budget needs headroom');
     });
   }
+});
+
+describe('database probe deadline', () => {
+  // ferrum-nexus#816: a database that stops answering without closing its
+  // connections used to hold `/api/health` open until the caller gave up.
+  for (const cacheMs of ['0', '5000']) {
+    it(
+      `answers 503 at the probe deadline while the database hangs (cache ${cacheMs} ms)`,
+      { timeout: 10_000 },
+      async (t) => {
+        const harness = await buildTestApp({
+          env: { NEXUS_HEALTH_PROBE_TIMEOUT_MS: '200', NEXUS_HEALTH_CACHE_MS: cacheMs },
+        });
+        t.after(() => harness.close());
+        const original = harness.store.healthCheck.bind(harness.store);
+        let calls = 0;
+        let answer: (() => void) | undefined;
+        harness.store.healthCheck = () => {
+          calls += 1;
+          return new Promise((resolve) => {
+            answer = () => resolve({ ok: true, latencyMs: 1, error: null });
+          });
+        };
+        t.after(() => {
+          harness.store.healthCheck = original;
+          answer?.();
+        });
+
+        const started = Date.now();
+        const response = await harness.app.inject({ method: 'GET', url: '/api/health' });
+        const elapsed = Date.now() - started;
+        assert.equal(response.statusCode, 503, response.body);
+        const body = response.json<AppHealth>();
+        assert.equal(body.status, 'down');
+        assert.equal(body.database.status, 'down');
+        assert.equal(body.database.error, OPAQUE_ERROR, 'the timeout text stays in the log');
+        assert.ok(elapsed >= 150, `${elapsed} ms`);
+        assert.ok(elapsed < 2_000, `${elapsed} ms`);
+
+        if (cacheMs === '0') {
+          // Later and concurrent probes wait on the same unanswered query
+          // instead of taking another pool connection each.
+          const again = await Promise.all(
+            [1, 2, 3].map(() => harness.app.inject({ method: 'GET', url: '/api/health' })),
+          );
+          for (const response of again) assert.equal(response.statusCode, 503, response.body);
+          assert.equal(calls, 1, 'the hung query is not re-issued');
+
+          // A query unanswered for a minute is given up on: one connection that
+          // stalled for good cannot pin the verdict at `down`.
+          const now = performance.now();
+          t.mock.method(performance, 'now', () => now + 61_000);
+          const later = await harness.app.inject({ method: 'GET', url: '/api/health' });
+          assert.equal(later.statusCode, 503, later.body);
+          assert.equal(calls, 2, 'a fresh query replaces the abandoned one');
+          t.mock.restoreAll();
+
+          // Once it answers, the next probe asks afresh and sees a healthy database.
+          harness.store.healthCheck = original;
+          answer?.();
+          await delay(0);
+          const recovered = await harness.app.inject({ method: 'GET', url: '/api/health' });
+          assert.notEqual(recovered.statusCode, 503, recovered.body);
+          assert.equal(recovered.json<AppHealth>().database.status, 'ok');
+        }
+      },
+    );
+  }
+
+  it('keeps the deadline when the wall clock steps back', { timeout: 10_000 }, async (t) => {
+    const harness = await buildTestApp({
+      env: { NEXUS_HEALTH_PROBE_TIMEOUT_MS: '200', NEXUS_HEALTH_CACHE_MS: '0' },
+    });
+    t.after(() => harness.close());
+    const original = harness.store.healthCheck.bind(harness.store);
+    t.after(() => {
+      harness.store.healthCheck = original;
+    });
+    harness.store.healthCheck = () => new Promise<never>(() => {});
+    assert.equal((await harness.app.inject({ method: 'GET', url: '/api/health' })).statusCode, 503);
+    // An NTP correction moves the wall clock 30 s back while the query hangs.
+    const now = Date.now();
+    t.mock.method(Date, 'now', () => now - 30_000);
+    const started = performance.now();
+    const response = await harness.app.inject({ method: 'GET', url: '/api/health' });
+    assert.equal(response.statusCode, 503, response.body);
+    assert.ok(performance.now() - started < 150, 'the overdue query is not given more time');
+  });
+
+  it(
+    'never reads a database slower than the deadline as healthy',
+    { timeout: 10_000 },
+    async (t) => {
+      const harness = await buildTestApp({
+        env: { NEXUS_HEALTH_PROBE_TIMEOUT_MS: '200', NEXUS_HEALTH_CACHE_MS: '0' },
+      });
+      t.after(() => harness.close());
+      const original = harness.store.healthCheck.bind(harness.store);
+      t.after(() => {
+        harness.store.healthCheck = original;
+      });
+      let calls = 0;
+      // Every query answers, but only after 500 ms: well past the deadline.
+      harness.store.healthCheck = async () => {
+        calls += 1;
+        await delay(500);
+        return { ok: true, latencyMs: 500, error: null };
+      };
+      const probe = async (): Promise<[number, number]> => {
+        const started = Date.now();
+        const response = await harness.app.inject({ method: 'GET', url: '/api/health' });
+        return [response.statusCode, Date.now() - started];
+      };
+
+      assert.equal((await probe())[0], 503);
+      // A probe that joins the overdue query fails at once rather than giving
+      // it a fresh deadline it might meet.
+      const [joined, joinedMs] = await probe();
+      assert.equal(joined, 503);
+      assert.ok(joinedMs < 150, `${joinedMs} ms`);
+      assert.equal(calls, 1);
+      // Its late answer is not taken as healthy either, nor is the next query's.
+      await delay(400);
+      for (let index = 0; index < 2; index += 1) assert.equal((await probe())[0], 503);
+    },
+  );
 });
 
 describe('health endpoints', () => {
@@ -203,6 +330,21 @@ describe('health endpoints', () => {
     );
     assert.ok(!detailed.body.includes('policy-secret-canary'));
     assert.ok(!anonymous.body.includes('policy-secret-canary'));
+  });
+
+  it('reports a public-only gateway as guaranteed under the private opt-out too (#822)', async (t) => {
+    // docs/operations.md: the guarantee is the gateway's; the opt-out neither
+    // creates it nor hides it.
+    const optedOut = await buildTestApp({ env: { NEXUS_ALLOW_PRIVATE_UPSTREAMS: 'true' } });
+    t.after(() => optedOut.close());
+    const admin = await optedOut.registerUser();
+    const health = await optedOut.authed(admin, { method: 'GET', url: '/api/health/edge' });
+    assert.equal(health.json<EdgeHealth>().status, 'ok');
+    assert.equal(health.json<EdgeHealth>().public_egress_guaranteed, true);
+    assert.deepEqual(await optedOut.edgeClient.assertBackendEgress(), {
+      egress_profile: 'public-guaranteed',
+      enforcement_scope: 'local-data-plane',
+    });
   });
 
   it('grants the public egress guarantee only to a local public-only data plane', async (t) => {
@@ -348,6 +490,42 @@ describe('health endpoints', () => {
       assert.equal(anonymous.json<EdgeHealth>().reason, 'unspecified');
       assert.equal(anonymous.json<EdgeHealth>().error, null);
     }
+  });
+
+  it('names rejected admin credentials, not the egress pairing, to admins (#841)', async (t) => {
+    // Nexus and the gateway disagree on FERRUM_ADMIN_JWT_SECRET. Like Edge
+    // v1.1.0, the gateway still answers `/health` (its minimal tier) and
+    // refuses every Admin API call with 401, the egress-policy read included.
+    const gateway = createHttpServer((request, response) => {
+      response.setHeader('content-type', 'application/json');
+      if (request.url === '/health') {
+        response.end(JSON.stringify({ status: 'ok', ready: true }));
+        return;
+      }
+      response.statusCode = 401;
+      response.end(JSON.stringify({ error: 'Invalid token signature' }));
+    });
+    t.after(async () => {
+      gateway.closeAllConnections();
+      await new Promise<void>((resolve) => gateway.close(() => resolve()));
+    });
+    await new Promise<void>((resolve) => gateway.listen(0, '127.0.0.1', resolve));
+    const address = gateway.address();
+    assert.ok(address && typeof address !== 'string');
+    const portal = await buildTestApp({
+      env: { FERRUM_ADMIN_URL: `http://127.0.0.1:${address.port}` },
+    });
+    t.after(() => portal.close());
+    const operator = await portal.registerUser();
+    const detailed = await portal.authed(operator, { method: 'GET', url: '/api/health/edge' });
+    assert.equal(detailed.statusCode, 200, detailed.body);
+    const health = detailed.json<EdgeHealth>();
+    assert.equal(health.status, 'degraded');
+    assert.equal(health.error, ADMIN_CREDENTIALS_REJECTED);
+    assert.match(health.error ?? '', ADMIN_JWT_SECRET);
+    const anonymous = await portal.app.inject({ method: 'GET', url: '/api/health/edge' });
+    assert.equal(anonymous.json<EdgeHealth>().reason, 'unspecified');
+    assert.equal(anonymous.json<EdgeHealth>().error, null);
   });
 
   it('names an unsupported policy schema to admins and keeps refusing writes', async (t) => {

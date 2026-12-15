@@ -1,4 +1,4 @@
-# Published Edge v1.0.1 baseline; load its digest from release/compatibility.env.
+# Published Edge v1.1.0 baseline; load its digest from release/compatibility.env.
 # Supply the packaged Nexus image as NEXUS_IMAGE; this fixture runs on demand, outside CI.
 # Separate from ../docker-compose.yml, which deliberately permits private upstreams.
 name: ferrum-nexus-public-only
@@ -14,14 +14,14 @@ services:
         ipv4_address: 11.203.0.10
 
   ferrum-edge-init:
-    image: alpine:3@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
+    image: alpine:3@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
     command: ['chown', '65532:65532', '/data']
     volumes:
       - ferrumdata:/data
     networks: [private]
 
   ferrum-edge:
-    image: ${FERRUM_EDGE_IMAGE:?supply a qualified Edge v1.0.1 image index digest}
+    image: ${FERRUM_EDGE_IMAGE:?supply a qualified Edge v1.1.0 image index digest}
     command: ['run', '-m', 'database']
     environment:
       FERRUM_MODE: database

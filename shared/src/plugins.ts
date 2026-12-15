@@ -192,6 +192,15 @@ export interface ProviderPluginDescriptor {
   /** What consumers of the API will see or have to do once this is on. */
   consumer_recipe?: string;
   /**
+   * What the provider should confirm on the serving gateway before callers
+   * rely on this plugin. A save is acknowledged once the gateway's admin API
+   * stores it, but a gateway with separate control and data planes applies it
+   * on each data plane only at that data plane's next configuration sync, so
+   * for a plugin whose absence is unsafe (a retried write running twice) this
+   * says how to check it is in force.
+   */
+  rollout_check?: string;
+  /**
    * Whether Edge accepts a per-instance execution `trigger` on this plugin.
    *
    * Edge refuses one on a plugin that publishes contextless
@@ -232,7 +241,7 @@ const HEADER_VALUE_PATTERN = '[\\t\\u0020-\\u007E]*';
 /**
  * Header names Edge rejects for `correlation_id.header_name`.
  *
- * An exact copy of Edge's closed `RESERVED_HEADER_NAMES` set at `v1.0.1`
+ * An exact copy of Edge's closed `RESERVED_HEADER_NAMES` set at `v1.1.0`
  * (verified against vendored `vocabularies/reserved-header-names.json`),
  * lowercased in Edge's own order (`src/plugins/correlation_id.rs`).
  * {@link isGatewayOwnedConsumerHeader} covers the separate `x-consumer-*`
@@ -699,7 +708,7 @@ export const PROVIDER_PLUGINS: readonly ProviderPluginDescriptor[] = [
         item_pattern: '\\S(?:.*\\S)?',
         item_max_length: 200,
         // Edge's own default list (`default_blocked_patterns` in
-        // `src/plugins/bot_detection.rs`, verified at Edge v1.0.1),
+        // `src/plugins/bot_detection.rs`, verified at Edge v1.1.0),
         // so a config saved without the key opens showing what Edge enforces,
         // and an untouched save does not narrow it.
         default: [
@@ -838,6 +847,15 @@ export const PROVIDER_PLUGINS: readonly ProviderPluginDescriptor[] = [
       'Send a unique key per logical operation and keep that key when retrying the same request. ' +
       'A pending operation, an uncertain outcome, or a different request using the same key ' +
       'returns 409 Conflict while its record remains active. Do not switch keys to bypass it.',
+    rollout_check:
+      'Saving does not make this active everywhere at once. A gateway with separate control and ' +
+      'data planes applies it on each data plane at its next configuration sync, and until then ' +
+      'an identical retry runs again. Before telling clients to rely on retries, send a ' +
+      'harmless request of each method (and path, with a trigger) you just covered twice with ' +
+      'the same new key to every data plane, and check that the second reply carries ' +
+      'X-Idempotent-Replayed: true. Only calls first sent after that check ' +
+      'are covered. Unless your operator runs Redis-backed deduplication, each data plane ' +
+      'remembers only the calls it served, so a retry that reaches another one runs again.',
     supports_trigger: true,
     fields: [
       {

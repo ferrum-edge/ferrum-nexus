@@ -5,6 +5,7 @@ import type { LightMyRequestResponse } from 'fastify';
 
 import {
   aclGroupForApi,
+  MAX_SPEC_BYTES,
   MAX_SPEC_DEPTH,
   MAX_API_SLUG_LENGTH,
   slugify,
@@ -40,6 +41,7 @@ import {
 } from './mock-ferrum-edge.js';
 
 const TRAILING_BRACE = /}\s*$/;
+const CATEGORY_CHILDREN = /Category[\s\S]*children/;
 const SERVERS_0_URL_NESTING = /servers\[0\]\.url|nesting limit/;
 const UNKNOWN_FIELD_UPSTREAM_URL = /unknown field upstream_url/;
 const X_API_KEY = /X-API-Key/;
@@ -752,6 +754,7 @@ describe('publishing', () => {
     it('rejects invalid custom headers and wildcard WebSocket enforcement', async () => {
       for (const cors of [
         { allowed_origins: ['*'], enforce_websocket_origins: true },
+        { allowed_origins: ['*.example.com'], enforce_websocket_origins: true },
         { allowed_origins: ['https://app.example.com'], allowed_headers: ['bad header'] },
         { allowed_origins: ['https://app.example.com'], enforce_websocket_origins: 'true' },
       ]) {
@@ -761,7 +764,98 @@ describe('publishing', () => {
           payload: publishPayload({ slug: 'invalid-cors', cors }),
         });
         assert.equal(response.statusCode, 400, response.body);
+        assert.equal(errorCode(response.body), 'VALIDATION_FAILED');
       }
+    });
+
+    it('rejects malformed CORS origins whether enforce_websocket_origins is true, false, or omitted', async () => {
+      const malformedOrigins = [
+        'chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+        'ws://app.example.com',
+        'wss://app.example.com',
+        'https://app.example.com/',
+        'https://app.example.com/v1',
+        'https://app.example.com/a/..',
+        'https://app.example.com?x=1',
+        'https://app.example.com#frag',
+        'https://user@app.example.com',
+        'https://user:pass@app.example.com',
+        'https://@app.example.com',
+        'https://app.example.com:',
+        'https://app.example.com:99999',
+        'https://app.example.com:abc',
+        'https://*.example.com',
+        '*example.com',
+        '*.127.0.0.1',
+        `https://${'中'.repeat(200)}.cn`,
+        `*.${'中'.repeat(200)}.cn`,
+      ];
+      for (const origin of malformedOrigins) {
+        for (const enforce of [undefined, true, false] as const) {
+          const cors =
+            enforce === undefined
+              ? { allowed_origins: [origin] }
+              : { allowed_origins: [origin], enforce_websocket_origins: enforce };
+          const response = await harness.authed(provider, {
+            method: 'POST',
+            url: '/api/apis',
+            payload: publishPayload({ slug: 'malformed-cors-origin', cors }),
+          });
+          assert.equal(
+            response.statusCode,
+            400,
+            `${origin} (enforce=${String(enforce)}): ${response.body}`,
+          );
+          assert.equal(errorCode(response.body), 'VALIDATION_FAILED');
+        }
+      }
+    });
+
+    it('accepts wildcard subdomain CORS origins when enforce_websocket_origins is omitted or false', async () => {
+      const created = await harness.authed(provider, {
+        method: 'POST',
+        url: '/api/apis',
+        payload: publishPayload({
+          slug: 'ws-wildcard-sub',
+          cors: {
+            allowed_origins: ['https://app.example.com', '*.example.com'],
+            allow_credentials: false,
+          },
+        }),
+      });
+      assert.equal(created.statusCode, 201, created.body);
+      const api = created.json<PublishApiResponse>().api;
+      const proxyId = String(api.ferrum_proxy_id);
+      assert.deepEqual(storedProxy(harness, proxyId).allowed_ws_origins, [
+        'https://app.example.com',
+      ]);
+
+      const patched = await harness.authed(provider, {
+        method: 'PATCH',
+        url: `/api/apis/${api.id}`,
+        payload: {
+          cors: {
+            allowed_origins: ['*.example.com'],
+            allow_credentials: false,
+            enforce_websocket_origins: false,
+          },
+        },
+      });
+      assert.equal(patched.statusCode, 200, patched.body);
+      assert.deepEqual(storedProxy(harness, proxyId).allowed_ws_origins, []);
+
+      const rejectedPatch = await harness.authed(provider, {
+        method: 'PATCH',
+        url: `/api/apis/${api.id}`,
+        payload: {
+          cors: {
+            allowed_origins: ['https://app.example.com?x=1'],
+            allow_credentials: false,
+          },
+        },
+      });
+      assert.equal(rejectedPatch.statusCode, 400, rejectedPatch.body);
+      assert.equal(errorCode(rejectedPatch.body), 'VALIDATION_FAILED');
     });
 
     it('leaves the WS origin check off for a wildcard CORS policy', async () => {
@@ -3402,6 +3496,98 @@ describe('publishing', () => {
       assert.deepEqual(associatedIds(harness, proxyId), writtenIds(harness, proxyId));
     });
 
+    it('publishes and converts a document with a recursive schema at routes (#856)', async () => {
+      // Valid OpenAPI: a category tree. Edge refuses to expand the cycle
+      // even though `routes` validates no schema, so only the routes go.
+      const tree = (version: string, extraPath = false): string =>
+        JSON.stringify({
+          openapi: '3.0.3',
+          info: { title: 'Catalog Tree', version },
+          servers: [{ url: 'https://billing.example.com:8443/v2' }],
+          paths: {
+            '/categories': {
+              get: {
+                responses: {
+                  '200': {
+                    description: 'The category tree',
+                    content: {
+                      'application/json': { schema: { $ref: '#/components/schemas/Category' } },
+                    },
+                  },
+                },
+              },
+            },
+            ...(extraPath
+              ? {
+                  '/categories/{id}': { delete: { responses: { '204': { description: 'Gone' } } } },
+                }
+              : {}),
+          },
+          components: {
+            schemas: {
+              Category: {
+                type: 'object',
+                properties: {
+                  name: { type: 'string' },
+                  children: { type: 'array', items: { $ref: '#/components/schemas/Category' } },
+                },
+              },
+            },
+          },
+        });
+
+      const published = await harness.authed(provider, {
+        method: 'POST',
+        url: '/api/apis',
+        payload: publishPayload({
+          slug: 'tree-routes',
+          spec: tree('1.0.0'),
+          spec_enforcement: 'routes',
+        }),
+      });
+      assert.equal(published.statusCode, 201, published.body);
+      const api = published.json<PublishApiResponse>().api;
+      const proxyId = String(api.ferrum_proxy_id);
+      const submitted = submittedDocument(proxyId);
+      assert.equal(submitted.components, undefined);
+      assert.deepEqual(operationLabels(proxyId), ['GET /nexus/tree-routes/categories']);
+
+      // The catalog still serves the whole document, recursion included.
+      const catalog = await harness.authed(provider, {
+        method: 'GET',
+        url: '/api/catalog/tree-routes/spec',
+      });
+      assert.equal(catalog.statusCode, 200, catalog.body);
+      assert.match(catalog.body, CATEGORY_CHILDREN);
+
+      // A spec update regenerates the routes from the new revision.
+      const updated = await harness.authed(provider, {
+        method: 'PUT',
+        url: `/api/apis/${api.id}/spec`,
+        payload: { spec: tree('1.1.0', true) },
+      });
+      assert.equal(updated.statusCode, 200, updated.body);
+      assert.deepEqual(operationLabels(proxyId), [
+        'DELETE /nexus/tree-routes/categories/{id}',
+        'GET /nexus/tree-routes/categories',
+      ]);
+
+      // Published at docs_only, the same document converts to routes.
+      const docsOnly = await harness.authed(provider, {
+        method: 'POST',
+        url: '/api/apis',
+        payload: publishPayload({ slug: 'tree-docs', spec: tree('1.0.0') }),
+      });
+      assert.equal(docsOnly.statusCode, 201, docsOnly.body);
+      const converted = await harness.authed(provider, {
+        method: 'PATCH',
+        url: `/api/apis/${docsOnly.json<PublishApiResponse>().api.id}`,
+        payload: { spec_enforcement: 'routes' },
+      });
+      assert.equal(converted.statusCode, 200, converted.body);
+      assert.equal(converted.json<UpdateApiResponse>().api.spec_enforcement, 'routes');
+    });
+
     it('strips Ferrum extensions the provider wrote into their own document', async () => {
       // A document is input, not configuration. One shipping its own
       // `x-ferrum-proxy` would otherwise repoint the backend, and
@@ -4602,6 +4788,52 @@ describe('publishing', () => {
     beforeEach(() => {
       harness.edge.reset();
     });
+
+    // docs/architecture.md, "Staged cutover": the publish write sequence. Edge
+    // v1.1.0 lists a proxy-scoped config in the proxy's `plugins[]` when it is
+    // created, so the association write finds nothing to add and is skipped; a
+    // gateway that does not still gets it, before the cutover (#828).
+    for (const associateOnCreate of [true, false]) {
+      it(`makes exactly the documented writes when the gateway ${associateOnCreate ? 'associates on create' : 'does not associate on create'} (#828)`, async () => {
+        harness.edge.setAssociateOnCreate(associateOnCreate);
+        const association = associateOnCreate ? [] : ['PUT /proxies/{id}'];
+        const plugins = ['POST /plugins/config', 'POST /plugins/config', 'POST /plugins/config'];
+        const expected = {
+          docs_only: ['POST /proxies', ...plugins, ...association, 'PUT /proxies/{id}'],
+          routes: ['POST /api-specs', ...plugins, ...association, 'PUT /api-specs/{id}'],
+        };
+        for (const level of ['docs_only', 'routes'] as const) {
+          const from = harness.edge.requests.length;
+          const response = await harness.authed(provider, {
+            method: 'POST',
+            url: '/api/apis',
+            payload: publishPayload({
+              slug: `stage-table-${associateOnCreate ? 'a' : 'b'}-${level.replace('_', '-')}`,
+              spec_enforcement: level,
+              rate_limit: { limit: 60, window_seconds: 60 },
+            }),
+          });
+          assert.equal(response.statusCode, 201, response.body);
+          const proxyId = String(response.json<PublishApiResponse>().api.ferrum_proxy_id);
+          const writes = harness.edge.requests
+            .slice(from)
+            .filter((request) => request.method !== 'GET')
+            .map((request) =>
+              `${request.method} ${request.path}`
+                .replace(proxyId, '{id}')
+                .replace(/^PUT \/api-specs\/[^/]+$/, 'PUT /api-specs/{id}'),
+            );
+          assert.deepEqual(writes, expected[level], level);
+          assert.equal(
+            harness.edge
+              .effectivePluginsForProxy(proxyId)
+              .some((plugin) => plugin.plugin_name === 'rate_limiting'),
+            true,
+            `${level}: the rate limit runs`,
+          );
+        }
+      });
+    }
 
     it('publishes a docs_only API on a staging path and moves it last', async () => {
       const response = await harness.authed(provider, {
@@ -5887,5 +6119,107 @@ describe('publishing rate limit', () => {
       const response = await harness.authed(first, { method: 'GET', url: '/api/apis' });
       assert.equal(response.statusCode, 200, response.body);
     }
+  });
+});
+
+/**
+ * The 2 MiB document limit is a UTF-8 byte limit, refused with `SPEC_INVALID`
+ * naming it (ferrum-nexus#812). The request schema used to carry a character
+ * ceiling at the same constant, so an ASCII document one byte over got
+ * `VALIDATION_FAILED` ("characters") instead.
+ */
+describe('the 2 MiB OpenAPI document limit', () => {
+  let harness: TestApp;
+  let provider: TestSession;
+  let apiId: string;
+
+  /** `SAMPLE_SPEC_YAML` padded with a trailing comment to exactly `bytes` UTF-8 bytes. */
+  function asciiSpecOf(bytes: number): string {
+    const head = `${SAMPLE_SPEC_YAML.trimEnd()}\n# `;
+    const spec = head + 'x'.repeat(bytes - Buffer.byteLength(head, 'utf8'));
+    assert.equal(Buffer.byteLength(spec, 'utf8'), bytes);
+    assert.equal(spec.length, bytes, 'ASCII: one character per byte');
+    return spec;
+  }
+
+  function assertSizeRefusal(response: LightMyRequestResponse, bytes: number): void {
+    assert.equal(response.statusCode, 400, response.body);
+    const body = response.json<ApiErrorBody>();
+    assert.equal(body.error.code, 'SPEC_INVALID', response.body);
+    assert.deepEqual(body.error.details, { bytes, limit: MAX_SPEC_BYTES });
+  }
+
+  before(async () => {
+    harness = await buildTestApp();
+    await harness.registerUser({ email: 'spec-size-founder@example.test' });
+    provider = await harness.registerUser({
+      email: 'spec-size-provider@example.test',
+      role: 'provider',
+    });
+    const published = await harness.authed(provider, {
+      method: 'POST',
+      url: '/api/apis',
+      payload: {
+        name: 'Spec size',
+        slug: 'spec-size',
+        spec: SAMPLE_SPEC_YAML,
+        auth_plugin: 'key_auth',
+        requestable: true,
+        visibility: 'public',
+      },
+    });
+    assert.equal(published.statusCode, 201, published.body);
+    apiId = published.json<PublishApiResponse>().api.id;
+  });
+
+  after(async () => {
+    await harness.close();
+  });
+
+  it('refuses an ASCII document one byte over with SPEC_INVALID on publish, replace and diff', async () => {
+    const over = MAX_SPEC_BYTES + 1;
+    const spec = asciiSpecOf(over);
+
+    const publish = await harness.authed(provider, {
+      method: 'POST',
+      url: '/api/apis',
+      payload: {
+        name: 'Too big',
+        slug: 'spec-size-over',
+        spec,
+        auth_plugin: 'key_auth',
+        requestable: true,
+        visibility: 'public',
+      },
+    });
+    assertSizeRefusal(publish, over);
+    assert.equal(harness.edge.proxyByName('nexus-spec-size-over'), undefined);
+
+    const replace = await harness.authed(provider, {
+      method: 'PUT',
+      url: `/api/apis/${apiId}/spec`,
+      payload: { spec },
+    });
+    assertSizeRefusal(replace, over);
+
+    const diff = await harness.authed(provider, {
+      method: 'POST',
+      url: `/api/apis/${apiId}/spec/diff`,
+      payload: { spec },
+    });
+    assertSizeRefusal(diff, over);
+  });
+
+  it('refuses a multi-byte document under 2 MiB characters but over 2 MiB bytes the same way', async () => {
+    const head = `${SAMPLE_SPEC_YAML.trimEnd()}\n# `;
+    const spec = head + '\u00e9'.repeat(1_200_000);
+    const bytes = Buffer.byteLength(spec, 'utf8');
+    assert.ok(spec.length < MAX_SPEC_BYTES && bytes > MAX_SPEC_BYTES);
+    const replace = await harness.authed(provider, {
+      method: 'PUT',
+      url: `/api/apis/${apiId}/spec`,
+      payload: { spec },
+    });
+    assertSizeRefusal(replace, bytes);
   });
 });

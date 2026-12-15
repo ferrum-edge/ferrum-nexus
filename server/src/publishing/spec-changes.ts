@@ -78,6 +78,7 @@
  */
 
 import {
+  MAX_OPENAPI_REF_HOPS,
   MAX_OPENAPI_REF_LENGTH,
   MAX_SPEC_CHANGE_TEXT,
   MAX_SPEC_CHANGE_UNITS,
@@ -281,6 +282,19 @@ function typesOf(schema: Record<string, unknown>, stats?: SpecChangeStats): stri
   return [...types].sort();
 }
 
+/**
+ * Whether a schema may describe an array as far as its own `type` says: it has
+ * none, or one that names `array`. Read from `type` as written, not inferred
+ * from `properties`, since a schema with properties may still allow arrays
+ * through a composition.
+ */
+function mayBeArray(schema: Record<string, unknown>): boolean {
+  const written = own(schema, 'type');
+  if (typeof written === 'string') return written === 'array';
+  if (Array.isArray(written)) return written.slice(0, MAX_TYPE_ENTRIES).includes('array');
+  return true;
+}
+
 /** Whether every type of `from` is allowed by `to`; an integer is a number. */
 function covers(to: readonly string[], from: readonly string[]): boolean {
   if (to.length === 0) return true;
@@ -353,10 +367,13 @@ function childPath(path: string, name: string): string {
  * is not memoised, since a shorter prefix may reach the same node legally;
  * each such walk is paid for. Every pointer followed is charged to `charge`
  * with its length. `null` means the chain cannot be followed.
+ *
+ * The provider review (`spec-diff.ts`) reads Path Items through this too, so
+ * the two comparisons agree on which operations a document declares.
  */
-type PathItemReader = (path: string) => AgentPathItem | null;
+export type PathItemReader = (path: string) => AgentPathItem | null;
 
-function createPathItemReader(
+export function createPathItemReader(
   document: Record<string, unknown>,
   charge: (pointerCodeUnits: number) => void,
 ): PathItemReader {
@@ -596,6 +613,33 @@ export function compareSpecRevisions(
     location: string;
   }[] = [];
 
+  /** Stand-ins for an omitted schema; see {@link withOmitted}. */
+  const omittedSchemas = new WeakSet<Record<string, unknown>>();
+
+  /**
+   * `left` and `right`, with an empty stand-in for the one that is omitted
+   * when only one is: an omitted `items` or media type `schema` lets the
+   * value be anything, as `{}` does. A stand-in is made for each pair, so two
+   * places that gain the same schema each report it; and nothing below a
+   * stand-in is compared one-sided again (see `compareResolved`), so the
+   * present side's nested arrays, which may be a chain of references as long
+   * as the document, are summed up by the change at this level.
+   */
+  const withOmitted = (left: unknown, right: unknown): [unknown, unknown] => {
+    if ((left === undefined) === (right === undefined)) return [left, right];
+    const omitted: Record<string, unknown> = {};
+    omittedSchemas.add(omitted);
+    return [left ?? omitted, right ?? omitted];
+  };
+
+  // Parameter pairs whose `content` was compared, so a shared parameter costs
+  // its content once and a unit at every later operation, as one written with
+  // `schema` does.
+  const comparedParameterContent = new WeakMap<
+    Record<string, unknown>,
+    WeakSet<Record<string, unknown>>
+  >();
+
   /** Mark a pair compared, answering whether it already was. */
   const alreadyCompared = (
     left: Record<string, unknown>,
@@ -632,7 +676,13 @@ export function compareSpecRevisions(
   /** A schema that is not an object: an OpenAPI 3.1 boolean schema, or junk. */
   const describeValue = (value: unknown): string => {
     const ref = refOf(value);
-    if (ref !== null) return clipSpecText(`$ref ${ref}`);
+    // Cut before it is joined, so a long reference costs no more than a short
+    // one; the text is the same.
+    if (ref !== null) {
+      return clipSpecText(
+        `$ref ${ref.length > MAX_SPEC_CHANGE_TEXT ? ref.slice(0, MAX_SPEC_CHANGE_TEXT) : ref}`,
+      );
+    }
     if (typeof value === 'boolean') return value ? 'any' : 'nothing';
     if (isRecord(value)) return describeTypes(typesOf(value, stats));
     return 'invalid';
@@ -786,15 +836,36 @@ export function compareSpecRevisions(
 
     compareEnums(left, right, place, path, direction);
 
+    /**
+     * Which way a change in the number of a composition's entries goes. A
+     * keyword that is absent (or empty) constrains nothing, so introducing any
+     * of the three accepts less and dropping it accepts more, whatever the
+     * entry count would suggest. Between two non-empty lists, more `anyOf`
+     * alternatives accept more and more `allOf` members accept less. A
+     * `oneOf` can go either way: a new entry can admit new values and also
+     * make a value that matched one entry match two, which `oneOf` refuses;
+     * a removed one can do the reverse. So any change to its count is
+     * `breaking`.
+     */
+    const compositionSeverity = (
+      composition: (typeof COMPOSITIONS)[number],
+      from: readonly unknown[],
+      to: readonly unknown[],
+    ): SpecChangeSeverity => {
+      if (from.length === 0) return narrowing;
+      if (to.length === 0) return widening;
+      if (composition === 'oneOf') return 'breaking';
+      const accepts = composition === 'allOf' ? to.length < from.length : to.length > from.length;
+      return accepts ? widening : narrowing;
+    };
+
     for (const composition of COMPOSITIONS) {
       const from = ownArray(left, composition) ?? [];
       const to = ownArray(right, composition) ?? [];
       if (from.length === 0 && to.length === 0) continue;
       spend(1);
       if (from.length !== to.length) {
-        // More alternatives accept more; more `allOf` members accept less.
-        const accepts = composition === 'allOf' ? to.length < from.length : to.length > from.length;
-        record(place, 'schema_composition_changed', accepts ? widening : narrowing, {
+        record(place, 'schema_composition_changed', compositionSeverity(composition, from, to), {
           schemaPath: path,
           from: `${composition} of ${from.length}`,
           to: `${composition} of ${to.length}`,
@@ -816,6 +887,17 @@ export function compareSpecRevisions(
     const toItems = own(right, 'items');
     if (fromItems !== undefined && toItems !== undefined) {
       compareSchema(fromItems, toItems, place, `${path}[]`, direction);
+    } else if (
+      (fromItems !== undefined || toItems !== undefined) &&
+      !omittedSchemas.has(left) &&
+      !omittedSchemas.has(right) &&
+      mayBeArray(left) &&
+      mayBeArray(right)
+    ) {
+      // `{ type: array }` to `{ type: array, items: { type: string } }` is
+      // compared as `items: {}` to `items: { type: string }`.
+      const [fromSchema, toSchema] = withOmitted(fromItems, toItems);
+      compareSchema(fromSchema, toSchema, place, `${path}[]`, direction);
     }
 
     // Read whether or not there are properties: `required` may name members
@@ -939,6 +1021,130 @@ export function compareSpecRevisions(
 
   /* ── Operations ────────────────────────────────────────────────────── */
 
+  // What each Media Type Object along a side's reference chains carries:
+  // the schema read and the lookups taken to reach it, or `null` for a chain
+  // that breaks or loops. Each object is read once, however many references
+  // reach it.
+  type MediaChain = { read: { schema: unknown }; hops: number } | null;
+  const mediaChains = {
+    before: new WeakMap<object, MediaChain>(),
+    after: new WeakMap<object, MediaChain>(),
+  };
+
+  /**
+   * The schema a Media Type Object carries: its own `schema` when it has one,
+   * which is what the gateway enforces and the portal renders, and only when
+   * it has none, for one that is a reference (OpenAPI 3.2), the `schema` of
+   * the first object along its `$ref` chain that has one. `{ schema:
+   * undefined }` when the schema is omitted; `null` when the media type is not
+   * an object or its chain cannot be followed (dangling, a loop, or longer
+   * than {@link MAX_OPENAPI_REF_HOPS} lookups from it).
+   */
+  const mediaSchemaOf = (side: 'before' | 'after', media: unknown): { schema: unknown } | null => {
+    if (!isRecord(media)) return null;
+    const chains = mediaChains[side];
+    const document = side === 'before' ? before : after;
+    const path: Record<string, unknown>[] = [];
+    const onPath = new Set<object>();
+    let node: unknown = media;
+    let tail: MediaChain;
+    for (;;) {
+      if (!isRecord(node) || onPath.has(node)) {
+        tail = null;
+        break;
+      }
+      const known = chains.get(node);
+      if (known !== undefined) {
+        tail = known;
+        break;
+      }
+      const schema = own(node, 'schema');
+      const ref = refOf(node);
+      if (schema !== undefined || ref === null) {
+        tail = { read: { schema }, hops: 0 };
+        chains.set(node, tail);
+        break;
+      }
+      onPath.add(node);
+      path.push(node);
+      // Not charged to the budget: like the shared reference resolver, each
+      // object is read once per side, however many references reach it, so
+      // this work grows with the document alone.
+      node = resolveOpenApiPointer(document, ref);
+    }
+    for (let index = path.length - 1; index >= 0; index -= 1) {
+      tail = tail === null ? null : { read: tail.read, hops: tail.hops + 1 };
+      chains.set(path[index]!, tail);
+    }
+    const chain = chains.get(media) ?? null;
+    return chain !== null && chain.hops <= MAX_OPENAPI_REF_HOPS ? chain.read : null;
+  };
+
+  const samePairs = new WeakMap<object, WeakMap<object, boolean>>();
+
+  /**
+   * Whether two values that cannot be read are written the same: the same
+   * reference, compared whole (a description of it is cut), or the same
+   * description of what they are.
+   */
+  const sameUnreadable = (left: unknown, right: unknown): boolean => {
+    const leftRef = refOf(left);
+    const rightRef = refOf(right);
+    if (leftRef === null && rightRef === null) return describeValue(left) === describeValue(right);
+    if (leftRef === null || rightRef === null) return false;
+    // Two long references are compared once per pair of objects, however
+    // many operations reach them.
+    const byRight = isRecord(left) ? samePairs.get(left) : undefined;
+    const known = isRecord(right) ? byRight?.get(right) : undefined;
+    if (known !== undefined) return known;
+    const same = leftRef === rightRef;
+    if (isRecord(left) && isRecord(right)) {
+      let pairs = samePairs.get(left);
+      if (pairs === undefined) {
+        pairs = new WeakMap();
+        samePairs.set(left, pairs);
+      }
+      pairs.set(right, same);
+    }
+    return same;
+  };
+
+  /** Whether a parameter's own `schema` can be read. */
+  const schemaReadable = (refs: OpenApiRefResolver, schema: unknown): boolean =>
+    typeof schema === 'boolean' || (isRecord(schema) && resolveSchema(refs, schema) !== null);
+
+  /**
+   * Record a change where one side's schema cannot be read, or neither can:
+   * `breaking`, with what each side is, as {@link compareSchema} reports a
+   * reference it cannot follow. A readable side against an unreadable one is
+   * always recorded, even when the two read alike; two unreadable ones only
+   * when they are not written the same (`same`).
+   */
+  const recordUnreadable = (
+    place: Place,
+    fromText: () => string,
+    toText: () => string,
+    same: boolean,
+  ): void => {
+    if (same) return;
+    record(place, 'schema_type_changed', 'breaking', {
+      schemaPath: '',
+      from: fromText(),
+      to: toText(),
+    });
+  };
+
+  /** What a readable schema is: its reference's target, when it has one. */
+  const describeSchema = (refs: OpenApiRefResolver, schema: unknown): string =>
+    describeValue(resolveSchema(refs, schema) ?? schema);
+
+  /** What a media type's schema is, for a change that cannot compare it. */
+  const describeMedia = (
+    refs: OpenApiRefResolver,
+    media: unknown,
+    read: { schema: unknown } | null,
+  ): string => (read === null ? describeValue(media) : describeSchema(refs, read.schema ?? {}));
+
   const compareContent = (
     left: Record<string, unknown> | null,
     right: Record<string, unknown> | null,
@@ -956,15 +1162,102 @@ export function compareSpecRevisions(
         record(mediaPlace, 'media_type_added', 'non_breaking');
         continue;
       }
-      const previous = from.get(media);
-      if (isRecord(previous) && isRecord(value)) {
-        compareSchema(own(previous, 'schema'), own(value, 'schema'), mediaPlace, '', direction);
+      const earlier = from.get(media);
+      const previous = mediaSchemaOf('before', earlier);
+      const current = mediaSchemaOf('after', value);
+      if (previous !== null && current !== null) {
+        const [fromSchema, toSchema] = withOmitted(previous.schema, current.schema);
+        compareSchema(fromSchema, toSchema, mediaPlace, '', direction);
+      } else {
+        recordUnreadable(
+          mediaPlace,
+          () => describeMedia(beforeRefs, earlier, previous),
+          () => describeMedia(afterRefs, value, current),
+          previous === null && current === null && sameUnreadable(earlier, value),
+        );
       }
     }
     for (const media of from.keys()) {
       if (!to.has(media)) {
         record({ ...place, location: at(media) }, 'media_type_removed', 'breaking');
       }
+    }
+  };
+
+  /**
+   * The value of one parameter both revisions have. A parameter carries its
+   * schema either directly (`schema`) or as the one entry of `content`, which
+   * also says how the value is serialized (`?filter={"a":1}` for
+   * `application/json`). Content is compared as a request body's is, under
+   * the parameter's location (`query filter application/json`). Switching
+   * between the two changes the serialization a caller must use, so the
+   * media type that appears or disappears is `breaking`, and the schemas on
+   * either side are still compared.
+   */
+  const compareParameterValue = (
+    previous: Record<string, unknown>,
+    parameter: Record<string, unknown>,
+    place: Place,
+  ): void => {
+    const fromContent = ownRecord(previous, 'content');
+    const toContent = ownRecord(parameter, 'content');
+    if (fromContent === null && toContent === null) {
+      compareSchema(own(previous, 'schema'), own(parameter, 'schema'), place, '', 'parameter');
+      return;
+    }
+    let compared = comparedParameterContent.get(previous);
+    if (compared?.has(parameter)) {
+      spend(1);
+      return;
+    }
+    if (!compared) {
+      compared = new WeakSet();
+      comparedParameterContent.set(previous, compared);
+    }
+    compared.add(parameter);
+    if (fromContent !== null && toContent !== null) {
+      compareContent(previous, parameter, place, place.location, 'parameter');
+      return;
+    }
+    const content = entriesOf(fromContent ?? toContent);
+    const removed = fromContent !== null;
+    const written = removed ? own(parameter, 'schema') : own(previous, 'schema');
+    const writtenRefs = removed ? afterRefs : beforeRefs;
+    const schemaText = (): string => describeSchema(writtenRefs, written);
+    const writtenReadable = schemaReadable(writtenRefs, written);
+    spend(content.size + 1);
+    if (content.size === 0) {
+      // `content` with no media type says nothing about the value: an invalid
+      // document, reported as the schema it replaces or is replaced by.
+      const contentText = (): string => describeValue(undefined);
+      const [fromText, toText] = removed ? [contentText, schemaText] : [schemaText, contentText];
+      recordUnreadable(
+        place,
+        fromText,
+        toText,
+        !writtenReadable && sameUnreadable(undefined, written),
+      );
+      return;
+    }
+    for (const [media, value] of content) {
+      const mediaPlace: Place = { ...place, location: `${place.location} ${media}` };
+      record(mediaPlace, removed ? 'media_type_removed' : 'media_type_added', 'breaking');
+      const read = mediaSchemaOf(removed ? 'before' : 'after', value);
+      if (read === null) {
+        const mediaText = (): string => describeValue(value);
+        const [fromText, toText] = removed ? [mediaText, schemaText] : [schemaText, mediaText];
+        recordUnreadable(
+          place,
+          fromText,
+          toText,
+          !writtenReadable && sameUnreadable(value, written),
+        );
+        continue;
+      }
+      const [fromSchema, toSchema] = removed
+        ? withOmitted(read.schema, written)
+        : withOmitted(written, read.schema);
+      compareSchema(fromSchema, toSchema, place, '', 'parameter');
     }
   };
 
@@ -1010,7 +1303,7 @@ export function compareSpecRevisions(
       const isRequired = requiredOf(parameter);
       if (!wasRequired && isRequired) record(place, 'parameter_required', 'breaking');
       else if (wasRequired && !isRequired) record(place, 'parameter_optional', 'non_breaking');
-      compareSchema(own(previous, 'schema'), own(parameter, 'schema'), place, '', 'parameter');
+      compareParameterValue(previous, parameter, place);
     }
     for (const [key, parameter] of from) {
       if (!to.has(key)) record(placeOf(parameter), 'parameter_removed', 'breaking');

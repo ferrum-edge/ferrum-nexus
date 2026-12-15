@@ -9,7 +9,279 @@ notes remain at their respective git tags.
 
 ### Fixed
 
-- **The email sender must be one valid mailbox** (#789). Admin → Settings →
+- The packaged public-only DNS-rebinding fixture (`e2e/public-only`) passes again on the pinned
+  Edge v1.1.0. It required the egress refusal to carry `X-Gateway-Error: connection_failure`,
+  which that Edge labels `backend_error` (ferrum-edge/ferrum-edge#7645); it now accepts either
+  token and still requires the `502`, the delivered private answer and an untouched canary
+  ([#845](https://github.com/ferrum-edge/ferrum-nexus/issues/845)).
+- **The API catalog moves back to its last page when the page asked for no longer exists.** If the
+  catalog shrank between pages (an API retired or unlisted), **Next page** could land past the
+  end and show "No APIs found" with the count still above zero and no way back but a reload. It
+  now asks for the last page that still exists, showing the loading state meanwhile; an empty
+  catalog still says nothing is published
+  ([#852](https://github.com/ferrum-edge/ferrum-nexus/issues/852)).
+- **Turning an API's AI agents off restores its `routes` gate on the MCP endpoint.** With agents
+  on, the gateway's route validator exempts `/<namespace>/<slug>/mcp` so the MCP gateway can claim
+  it. Turning agents off rebuilt the validator from the live one and kept that exemption, so with
+  no MCP gateway left, requests of any method to that path reached the backend although the spec
+  does not declare it (and, once the API was opened with `requestable: false`, without a grant).
+  An agents-off rebuild now drops the exemption, and the path answers `400` like any other
+  undeclared route. An API already in that state is corrected by its next gateway rebuild, for
+  example turning agents on and off again.
+- The admin audit log's **Action** filter suggests `access.approve`, an action the portal records.
+  It suggested `access_request.approve`, which matches nothing, so the suggested filter found no
+  approvals ([#853](https://github.com/ferrum-edge/ferrum-nexus/issues/853)).
+
+- The registration form's **Account type** hint now says administrator roles are granted by a
+  super admin. It said "an existing admin", but only a super admin can grant or remove `admin`
+  ([#844](https://github.com/ferrum-edge/ferrum-nexus/issues/844)).
+- **An OpenAPI document over 2 MiB is refused with `SPEC_INVALID`, as documented.**
+  The request schema also capped the document at 2,097,152 _characters_, so an
+  ordinary ASCII document one byte over the limit got `400 VALIDATION_FAILED`
+  (`too_big`, "characters") on publish, spec replace and spec diff. The
+  character cap is gone; the byte check answers `400 SPEC_INVALID` with
+  `details: { bytes, limit }` for every document over 2 MiB of UTF-8
+  ([#812](https://github.com/ferrum-edge/ferrum-nexus/issues/812)).
+- **Messaging a provider about an API with a long name sends.** The dialog suggests the subject
+  "Question about <API name>", which for a name of 186 characters or more exceeded the
+  200-character subject limit and was refused with `400 VALIDATION_FAILED`, also when the field
+  was cleared. The suggestion is now cut to fit without splitting a character, and a typed subject
+  over the limit is flagged before sending
+  ([#854](https://github.com/ferrum-edge/ferrum-nexus/issues/854)).
+
+- **Security model corrections.** `docs/security.md` now matches the product (behaviour
+  unchanged): the capability matrix lists single sign-on settings (readable by any admin,
+  changeable only by a super admin) ([#830](https://github.com/ferrum-edge/ferrum-nexus/issues/830));
+  `existing_credentials_invalidated: false` after an auth swap is in the `api.update` (or
+  `api.retire`) audit row, not the `PATCH` response ([#831](https://github.com/ferrum-edge/ferrum-nexus/issues/831));
+  `GET /api/branding` is the one `/api` response that may be publicly cacheable
+  ([#833](https://github.com/ferrum-edge/ferrum-nexus/issues/833)); the daily access-request
+  budget counts tool requests too ([#834](https://github.com/ferrum-edge/ferrum-nexus/issues/834));
+  and redeeming a verification link records an untrusted `verification_link` proof
+  ([#842](https://github.com/ferrum-edge/ferrum-nexus/issues/842)).
+- `GET /api/branding` no longer lets browsers and shared caches hold an open founder seat. While
+  `bootstrap_required` is `true` the response is `Cache-Control: no-store` with no `ETag` (and
+  `If-None-Match` never answers `304`), so the sign-in page stops offering the bootstrap
+  registration as soon as any instance seats the founder, as the API reference says. A
+  bootstrapped portal's branding is still served `public, max-age=…` with an `ETag`
+  ([#838](https://github.com/ferrum-edge/ferrum-nexus/issues/838)).
+- A provider's **Settings** tab shows an API's rate-limit window when it is not one of the
+  presets. An API may set any window from 1 to 86,400 seconds, but the **Window** select offered
+  only per second, minute and hour, so a window such as 90 seconds or a day showed blank and could
+  not be picked again. The saved window is now listed, labelled ("per 90 seconds", "per day"), and
+  kept by unrelated saves ([#855](https://github.com/ferrum-edge/ferrum-nexus/issues/855)).
+
+- The Plugins tab and the provider guide no longer say a saved plugin is "live
+  immediately". On a gateway with separate control and data planes each data
+  plane applies the change at its next configuration sync, so the tab, the save
+  confirmation and the guide now say so, and the **Idempotency keys** card and
+  guide explain how to confirm on every data plane that a retry is replayed
+  before clients rely on it (#807).
+
+- **A stale single sign-on page no longer undoes another save.**
+  `PUT /api/admin/sso` replaces the whole provider list, and the only conflict
+  check caught two saves overlapping inside the server, so a page loaded before
+  a colleague (or another tab) added a provider removed it on save, with its
+  links. `GET /api/admin/sso` now returns a `revision` per part (`policy`,
+  `providers`); the web console sends the part each card edits back as
+  `expected_revision`, and a part another save changed since is refused with
+  `409 CONFLICT`. API clients that omit it keep today's unconditional save
+  ([#818](https://github.com/ferrum-edge/ferrum-nexus/issues/818)).
+- **A NUL character (U+0000) in a request is a `400`, the same on every database.** No request
+  schema refused it, so on PostgreSQL (which cannot store it in text) nearly every endpoint that
+  passed a caller's string to the database answered `500 INTERNAL`, unauthenticated registration
+  included; on MongoDB every `q=` search did; and MySQL stored it. Every validated request body,
+  query and path now refuses it with `400 VALIDATION_FAILED` naming the field (the passwords
+  sign-in, registration, reset and profile changes only hash excepted), and an uploaded OpenAPI document containing it anywhere with
+  `400 SPEC_INVALID`. A driver refusal of an unstorable character that gets past those checks is
+  also answered `400`, not `500`
+  ([#857](https://github.com/ferrum-edge/ferrum-nexus/issues/857)).
+
+- **`/api/health` answers `503` while the database hangs.** A database that
+  stopped answering without closing its connections (a hung or paused server,
+  a network partition that drops packets) held every `/api/health` request
+  until the caller gave up, with no `503` and no log line. The database probe
+  now has the same deadline as the gateway's, `NEXUS_HEALTH_PROBE_TIMEOUT_MS`
+  (default 1.5 s): past it the portal reports `database.status: "down"`, answers
+  `503` and logs `Database health check failed`. A probe that arrives while the
+  hung query is still outstanding (for up to a minute) waits on it instead of
+  sending another ([#816](https://github.com/ferrum-edge/ferrum-nexus/issues/816)).
+- A boolean environment variable with an unrecognised value is now refused with
+  "`<NAME>` must be one of 1, true, yes, on, 0, false, no, off" instead of "must be true or
+  false", which named only two of the eight accepted spellings
+  ([#846](https://github.com/ferrum-edge/ferrum-nexus/issues/846)).
+- **The consumer revision summary no longer misses three kinds of breaking change.** A `oneOf` or
+  `anyOf` added to a request schema now counts as restricting it (it counted as zero alternatives
+  becoming two, a widening), and any change to the number of `oneOf` entries is `breaking`
+  ([#849](https://github.com/ferrum-edge/ferrum-nexus/issues/849)); an `items` schema one revision
+  omits is compared as `items: {}`, so adding `items: { type: string }` to an array is reported
+  ([#850](https://github.com/ferrum-edge/ferrum-nexus/issues/850)); and a parameter written with
+  `content` instead of `schema` has its schema compared, with a switch between the two reported as
+  `breaking` ([#851](https://github.com/ferrum-edge/ferrum-nexus/issues/851)). A media type is
+  compared by its own `schema`, the one the gateway enforces; one whose schema cannot be read (a
+  `$ref` that cannot be followed and no `schema` beside it) is reported as a `breaking` change
+  instead of being skipped.
+- **Operations guide corrections.** The outbox section lists the `address-released` and
+  `recipient-address-changed` values a `failed` row can carry (nothing was sent, and re-driving
+  fails the same way), and the re-drive runbook leaves them out
+  ([#839](https://github.com/ferrum-edge/ferrum-nexus/issues/839)). The quota sync-mode runbook
+  now shows the `PUT` that writes a plugin config back, with the `expected_proxy_ids` parameter
+  Edge v1.1.0 requires on every plugin-config `PUT` or `DELETE`
+  ([#840](https://github.com/ferrum-edge/ferrum-nexus/issues/840)).
+- **Operations guide and API reference corrections.** Behaviour is unchanged;
+  the docs now match it, and new tests pin the claims the test suite can
+  exercise:
+  - a stored email template the link policy refuses is replaced by the built-in
+    template, not dropped (`docs/api.md`,
+    [#815](https://github.com/ferrum-edge/ferrum-nexus/issues/815));
+  - the single sign-on field table's defaults apply to `NEXUS_OIDC_PROVIDERS`
+    only; `PUT /api/admin/sso` takes every field
+    ([#817](https://github.com/ferrum-edge/ferrum-nexus/issues/817));
+  - a credential rotation's append is unconditional; only its delete carries
+    `If-Match` ([#819](https://github.com/ferrum-edge/ferrum-nexus/issues/819));
+  - `FERRUM_RATE_LIMIT_REDIS_URL` is validated whenever it is set, in `local`
+    mode too ([#821](https://github.com/ferrum-edge/ferrum-nexus/issues/821));
+  - under `NEXUS_ALLOW_PRIVATE_UPSTREAMS=true` a gateway that guarantees
+    public-only egress is still reported as guaranteed
+    ([#822](https://github.com/ferrum-edge/ferrum-nexus/issues/822));
+  - a stranded proxy from a failed publish blocks a retry of the same slug until
+    an operator deletes it
+    ([#824](https://github.com/ferrum-edge/ferrum-nexus/issues/824));
+  - `restore-gateway` against an unreachable gateway answers
+    `502 EDGE_UNAVAILABLE` ([#825](https://github.com/ferrum-edge/ferrum-nexus/issues/825));
+  - node-postgres verifies the server certificate for `sslmode=require`; how to
+    trust a private CA ([#826](https://github.com/ferrum-edge/ferrum-nexus/issues/826));
+  - the key-replacement runbook no longer describes a startup refusal v1 does
+    not have ([#827](https://github.com/ferrum-edge/ferrum-nexus/issues/827)).
+- **An OpenAPI document with a recursive schema can be enforced at `routes`.** The gateway's
+  importer refuses a schema reference cycle (`SchemaReferenceCycle`) even though `routes` checks
+  only paths and methods, so publishing such a document at `routes`, or switching it there, failed
+  with `400 EDGE_REJECTED_SPEC`. Nexus now gives the gateway only the paths and methods of a
+  document with a reference cycle; documents without one are submitted exactly as before, and the
+  stored revision and catalog keep the whole document. Agents still need the schemas, so a
+  recursive document cannot be offered to agents (documented in known limitations)
+  ([#856](https://github.com/ferrum-edge/ferrum-nexus/issues/856)).
+- The provider's revision review and rollback comparison now read a path that is
+  a Path Item `$ref` through its reference chain, as the gateway and the upload
+  checks do. Removing a referenced Path Item is listed as a removed operation
+  instead of "the same paths, methods and operations", and replacing an inline
+  Path Item with an equivalent reference is no longer listed as a removal. A
+  path whose reference cannot be followed makes the comparison incomplete
+  (#806).
+- **Single sign-on deprovisioning is deployment-wide.** `docs/known-limitations.md` described
+  `deprovision_on_access_loss` as a per-provider setting. It is one deployment-wide setting that
+  applies to every provider; a provider entry carrying the key is refused
+  ([#835](https://github.com/ferrum-edge/ferrum-nexus/issues/835)).
+- **Provider guide corrections.** The Usage card's backend states now list all
+  five (Healthy and Unavailable were each missing from one place), and only a
+  target removed by health checking shows a start time
+  ([#813](https://github.com/ferrum-edge/ferrum-nexus/issues/813)). A renamed,
+  redefined or removed agent tool is pruned from every active grant's subset;
+  only an older request or a revoked grant still counts it as expired
+  ([#814](https://github.com/ferrum-edge/ferrum-nexus/issues/814)).
+- **An approval blocked by another instance's consumer lease fails after one
+  wait and records nothing it did not write.** When another Nexus instance held
+  the grantee's consumer lease, an approval (or a tool-subset approval) waited
+  the documented 30 s and failed before writing anything, then treated the
+  failure as "the ACL group may have landed": its compensation waited out the
+  same lease again, so the `409` arrived after about 60 s, and the log and the
+  `access.approve_rollback` audit row reported a group that was never sent as
+  possibly applied and orphaned. A lease that could not be taken now counts as
+  refused before the write: the `409` comes after one wait, nothing is
+  compensated, and the request goes back to `pending`
+  ([#823](https://github.com/ferrum-edge/ferrum-nexus/issues/823)).
+- **`.env.example` no longer says `NEXUS_PUBLIC_URL` is used for CORS.** Nexus serves the web
+  app and `/api` from one origin and sets no CORS headers; the variable builds absolute links
+  ([#836](https://github.com/ferrum-edge/ferrum-nexus/issues/836)).
+- `captcha.secret_set` in `GET /api/admin/settings` now reads `false` when the stored CAPTCHA
+  secret cannot be decrypted with the current `NEXUS_SECRET_KEY`, as `smtp.password_set` already
+  does, so the post-restore key check in the operations guide fails with the wrong key and the
+  settings page prompts for the secret to be re-entered. The server logs a warning at startup,
+  and while CAPTCHA is on sign-in and registration still fail closed and log why (at most once a
+  minute). A provider change that would keep such a secret is still refused
+  ([#832](https://github.com/ferrum-edge/ferrum-nexus/issues/832)).
+- **Client guide: the first password reset revokes API credentials.** The guide said credentials
+  "normally keep working" after a reset and described revocation only for unverified or
+  re-addressed accounts. The first reset of any account revokes them, including one that verified
+  its address at registration, because a registration verification link is not a trusted proof.
+  The behaviour is unchanged; the guide now says so, and a test pins it
+  ([#810](https://github.com/ferrum-edge/ferrum-nexus/issues/810)).
+- **Agent tool documentation corrections.** The agent marketplace page and provider guide now
+  name JSON-RPC `-32016` (`MCP tool-call rate limit unavailable`), the fail-closed refusal of a
+  `tools/call` while the Redis behind the tool budget is unreachable, beside the over-budget
+  `-32015` ([#837](https://github.com/ferrum-edge/ferrum-nexus/issues/837)). The provider guide
+  and `api.md` no longer give an external or unresolvable reference as the example of a tool
+  hashed with the whole document, since Edge refuses such specs; they give an anchor `$ref`, a
+  `$dynamicRef` or a schema property named `$id`
+  ([#843](https://github.com/ferrum-edge/ferrum-nexus/issues/843)).
+- **Architecture and security doc corrections.** The publish write sequence in
+  `docs/architecture.md` no longer lists a separate association `PUT`: against
+  Edge v1.1.0 the configs are associated when created, so a publish is three
+  steps and a `routes` publish never writes `PUT /proxies/{id}`
+  ([#828](https://github.com/ferrum-edge/ferrum-nexus/issues/828)). The
+  threat model in `docs/security.md` now names every route an anonymous caller
+  can read, including the CAPTCHA and single sign-on configuration
+  ([#829](https://github.com/ferrum-edge/ferrum-nexus/issues/829)).
+- **A sender written with a leading-zero IPv4 literal is sent in plain decimal
+  everywhere.** With `NEXUS_EMAIL_FROM=portal@[192.000.002.001]` (or the same
+  value in **Admin → Settings → Email**) only `MAIL FROM` carried
+  `[192.0.2.1]`; the `From:` header and the `Message-ID` kept
+  `[192.000.002.001]`, which mail software such as mailpit cannot parse. The
+  header and the `Message-ID` now use the same canonical literal as the
+  envelope, as the operations guide says
+  ([#820](https://github.com/ferrum-edge/ferrum-nexus/issues/820)).
+- With a `FERRUM_ADMIN_JWT_SECRET` that does not match the gateway's, admin health
+  (`GET /api/health`, `/api/health/edge`) now says the gateway rejected the Nexus admin
+  credentials and names the variable to check, instead of blaming the backend egress pairing
+  ("check the configured pairing"). `edge.reason` is unchanged, and anonymous callers still read
+  only `unspecified` ([#841](https://github.com/ferrum-edge/ferrum-nexus/issues/841)).
+- **A private API's provider routes no longer confirm that it exists.** Another
+  provider calling `GET`, `PATCH` or `DELETE /api/apis/:id`, or a route under
+  it (`/spec`, `/usage`, `/viewers`, `/revisions`, `/plugins` and the rest),
+  for someone else's `private` API got `403 FORBIDDEN`, while an unknown id got
+  `404 NOT_FOUND`. It now gets the same `404` as an unknown id, as the catalog
+  already answers; `public` and `internal` APIs keep the `403`
+  ([#811](https://github.com/ferrum-edge/ferrum-nexus/issues/811)).
+- The MongoDB refusal for a held schema migration lock now reads in order: "… holds the MongoDB
+  schema migration lock (taken …), so nothing was changed. Wait for it to finish, then run the
+  command (or start the server) again. If no migrator is running (one crashed), clear the lock
+  with the migrate command and --force-unlock." The `--force-unlock` advice was spliced into the
+  middle of the sentence before
+  ([#847](https://github.com/ferrum-edge/ferrum-nexus/issues/847)).
+
+## [1.1.0] - 2026-12-07
+
+`v1.1.0` is a minor release of Ferrum Nexus on the 1.x line, paired with
+published Ferrum Edge `v1.1.0`
+([release](https://github.com/ferrum-edge/ferrum-edge/releases/tag/v1.1.0),
+source `2835498fa6b0f270ea3e1110553fed55e2fc3c0c`, image
+`ferrumedge/ferrum-edge:v1.1.0@sha256:e1ca062a74e6f5839d5970ee25f6ad1107f93377f4ecc8e49bbc13c6beaf2e09`)
+and signed contract release `contracts-edge-1.1.0`
+(`d773575ae688a5c66f5a0b36949c52700d8a871c`). It adds no schema migrations. From `v1.0.0` on
+Edge `v1.0.1`, back up Nexus and Edge together, upgrade Edge in place (control
+plane first, then every data plane in the same window), run the migrate
+command and start Nexus; see
+[Upgrading to Edge v1.1.0](docs/operations.md#upgrading-to-edge-v110).
+
+### Changed
+
+- **Requires Ferrum Edge `v1.1.0`.** Pinned Ferrum Edge `v1.1.0`
+  (`2835498fa6b0f270ea3e1110553fed55e2fc3c0c`) in `release/compatibility.env`
+  and re-vendored `contracts/ferrum-contracts/` from `contracts-edge-1.1.0`
+  (`d773575ae688a5c66f5a0b36949c52700d8a871c`, 156 pinned files). The contracts change only their
+  Edge provenance, `edge_release` and description text: no schema major,
+  vocabulary value or wire shape changes, and Edge's Admin API is unchanged
+  from `v1.0.1`. Edge `v1.1.0` refuses a request that repeats a configured
+  query credential; the `key_auth` and `jwt_auth` configs Nexus writes read
+  their credential from a header, so the APIs it publishes are unaffected.
+- Pushing a `v*` release tag now runs the **Release** workflow, which verifies
+  the tag against the manifests, lockfile and compatibility record and a green
+  `CI` run on `main`, runs the build, test and verbatim quickstart checks, and
+  publishes the GitHub Release from this changelog (#784).
+
+### Fixed
+
+- **The email sender must be one valid mailbox**. Admin → Settings →
   Email accepted any text as the From address. A value with no address in it
   was sent with no `From:` header and an empty envelope sender, and **Send
   test email** still reported success. The settings API now refuses a From
@@ -23,12 +295,30 @@ notes remain at their respective git tags.
   when the relay does not offer `SMTPUTF8`, instead of being sent without it.
   The `From:` header is folded only at spaces and tabs, so a Unicode space such
   as U+00A0 in a quoted local part no longer starts a malformed continuation
-  line.
+  line (#789, #792).
 
   **Upgrade note:** check `NEXUS_EMAIL_FROM` and the stored From address before
   upgrading. See
   [Email](docs/operations.md#email) in the
   operations guide.
+
+- **Public-upstream IP classifier matches Ferrum Edge.** Aligned Nexus's IPv4
+  and IPv6 egress checks with Ferrum Edge's `ferrum-private-reserved-v1`
+  classifier: narrowed `192.0.0.0/16` blocking to non-global `192.0.0.0/24`
+  (admitting globally reachable `192.0.0.9` and `192.0.0.10`) plus
+  `192.0.2.0/24`, and refused `192.88.99.0/24`, `198.51.100.0/24`,
+  `203.0.113.0/24`, `100::/64`, `100:0:0:1::/64`, `2001:db8::/32`, deprecated
+  6to4 (`2002::/16`), and non-global `2001::/23` (while admitting global
+  exceptions) (#797, #803).
+- **CORS and WebSocket origin validation matches Ferrum Edge.** Publishing
+  routes and WebSocket origin mirroring now validate exact
+  `http(s)://host[:port]` origins, wildcard subdomains (`*.example.com`), and
+  Edge's 512 UTF-8 byte per-origin ceiling up front, returning
+  `400 VALIDATION_FAILED` for malformed or oversized origins instead of failing
+  at the gateway with `502 EDGE_ERROR` (#798, #803).
+- The server test suite passes on Debian-based Linux images, where the H1
+  admin transport test's fixture bound `::1` while the client dialled
+  `127.0.0.1` (#788, #791; test-only).
 
 ### Documentation
 
@@ -54,8 +344,28 @@ notes remain at their respective git tags.
   providers wait for the administrator's recovery after a suspected
   GitForgeOps prune, gives the repair path (administrator's repair, then
   restore), says which credentials survive, and states that the portal
-  namespace must stay in GitForgeOps `shared` mode (#790; GitForgeOps side:
-  ferrum-edge/ferrum-edge-git-forge-ops#808).
+  namespace must stay in GitForgeOps `shared` mode (#790, #795; GitForgeOps
+  side: ferrum-edge/ferrum-edge-git-forge-ops#808).
+- The README "Docker" recipe and `docs/operations.md` §3 "Single container"
+  state that the gateway must run with `FERRUM_BACKEND_ALLOW_IPS=public` (or
+  Nexus with `NEXUS_ALLOW_PRIVATE_UPSTREAMS=true`), put Nexus and the gateway
+  on a shared Docker network, and set `FERRUM_GATEWAY_PUBLIC_URL`, so a
+  publish no longer fails with `502 EDGE_ERROR` `backend_egress_unverified`
+  (#785, #793).
+- The getting-started namespace-mismatch walkthrough shows `active: null`,
+  which a namespace-scoped portal token always sees, and how to read the
+  gateway's `FERRUM_NAMESPACE` with `docker inspect` (#786, #794).
+- The README, getting-started guide and CONTRIBUTING list Python 3 and `make`
+  (or Visual Studio Build Tools on Windows) as `npm install` prerequisites,
+  give an install without build tools, and state the glibc floor of the
+  SQLite prebuilds (#787, #796).
+- `docs/api.md` documents the rate-limit entries for
+  `POST /api/organizations` and `PATCH /api/organizations/:id` and clarifies
+  `CorsConfig` origin syntax, the 512 UTF-8 byte ceiling, wildcard-only
+  WebSocket mirroring behavior, and Nexus vs. Edge wildcard validation
+  boundaries; `docs/security.md` updates `GET /api/apis/:id/usage` rate-limit
+  keying from IP to account and aligns the documented refused IP literal ranges
+  with `ferrum-private-reserved-v1` (#797, #798, #799, #803).
 
 ## [1.0.0] - 2026-12-04
 

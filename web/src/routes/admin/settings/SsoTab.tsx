@@ -13,7 +13,7 @@
  * one only when typed.
  */
 
-import { useState, type ReactElement, type ReactNode } from 'react';
+import { useRef, useState, type ReactElement, type ReactNode } from 'react';
 import {
   LOGIN_POLICIES,
   SSO_MAPPABLE_ROLES,
@@ -195,16 +195,49 @@ function PolicyCard({ settings }: { settings: SsoAdminSettingsResponse }): React
   const [policy, setPolicy] = useState<LoginPolicy>(settings.policy);
   const [domains, setDomains] = useState(settings.allowed_email_domains.join('\n'));
   const [deprovision, setDeprovision] = useState(settings.deprovision_on_access_loss);
+  // The settings these fields were loaded from: a save another page made since
+  // is refused rather than overwritten (#818). A refetch of `settings` must not
+  // move it, or the check would pass for fields it never showed.
+  const [base, setBase] = useState(settings.revision.policy);
   const breakGlass = settings.break_glass_local_login;
 
+  // The fields as they are now, for a save's success handler, which runs
+  // with the values of the render that started it.
+  const latest = useRef({ policy, domains, deprovision });
+  latest.current = { policy, domains, deprovision };
+
   const save = (): void => {
+    const sent = { policy, domains, deprovision };
     update.mutate(
       {
         policy,
         allowed_email_domains: parseDomains(domains),
         deprovision_on_access_loss: deprovision,
+        expected_revision: { policy: base },
       },
-      { onSuccess: () => toast.success('Sign-in policy saved') },
+      {
+        onSuccess: (saved) => {
+          const now = latest.current;
+          // Edited while the save was in flight: keep the edit, and keep the
+          // old revision with it, so the next save is refused (reload) if
+          // another administrator changed these settings meanwhile, rather
+          // than overwriting them.
+          if (
+            now.policy === sent.policy &&
+            now.domains === sent.domains &&
+            now.deprovision === sent.deprovision
+          ) {
+            // The fields and the revision both from the saved response, which
+            // is one read: another save that landed just after this one shows
+            // here, rather than being reverted by this page's next save.
+            setPolicy(saved.policy);
+            setDomains(saved.allowed_email_domains.join('\n'));
+            setDeprovision(saved.deprovision_on_access_loss);
+            setBase(saved.revision.policy);
+          }
+          toast.success('Sign-in policy saved');
+        },
+      },
     );
   };
 
@@ -559,18 +592,23 @@ function ProvidersCard({ settings }: { settings: SsoAdminSettingsResponse }): Re
   const [drafts, setDrafts] = useState<ProviderDraft[]>(() =>
     settings.providers.filter((provider) => provider.source === 'settings').map(toDraft),
   );
+  // The provider list the drafts were loaded from. The save replaces the whole
+  // list, so one made from drafts older than another page's save is refused
+  // rather than removing what that save added (#818).
+  const [base, setBase] = useState(settings.revision.providers);
   const redirects = new Map(
     settings.providers.map((provider): [string, string] => [provider.id, provider.redirect_uri]),
   );
 
   const save = (): void => {
     update.mutate(
-      { providers: drafts.map(toInput) },
+      { providers: drafts.map(toInput), expected_revision: { providers: base } },
       {
         onSuccess: (saved) => {
           setDrafts(
             saved.providers.filter((provider) => provider.source === 'settings').map(toDraft),
           );
+          setBase(saved.revision.providers);
           toast.success('Single sign-on providers saved');
         },
       },

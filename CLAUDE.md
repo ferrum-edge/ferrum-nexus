@@ -16,7 +16,7 @@ server (`server/`), which enforces RBAC and writes the audit log before forwardi
 
 ## Release status
 
-`v1.0.0` pins Edge `v1.0.1` and `contracts-edge-1.0.1` (`release/compatibility.env`).
+`v1.1.0` pins Edge `v1.1.0` and `contracts-edge-1.1.0` (`release/compatibility.env`).
 
 **The base schema is frozen; every schema change is a numbered forward migration.** From 1.0.0
 onward a release opens the database the previous release left, and schema migrations only move
@@ -241,7 +241,7 @@ them. The tree mirrors [ferrum-edge](https://github.com/ferrum-edge/ferrum-edge)
 
 | Skill (directory)         | Worker model (pinned by the launcher)         | CLI        | `--effort` / `--fast`                                             |
 | ------------------------- | --------------------------------------------- | ---------- | ----------------------------------------------------------------- |
-| `astra-agents`            | `gpt-6.2-astra`                               | `codex`    | `low` to `max`, `ultra`; optional `--fast` / `--no-fast`          |
+| `astra-agents`            | `gpt-6.3-astra`                               | `codex`    | `low` to `max`, `ultra`; optional `--fast` / `--no-fast`          |
 | `sol-agents`              | `gpt-6.2-sol`                                 | `codex`    | `low` to `max`, `ultra`; optional `--fast` / `--no-fast`          |
 | `opus-agents`             | `claude-opus-5-5[1m]`                         | `claude`   | `low` to `max`; `--fast` on explicit request                      |
 | `muse-agents`             | `muse-wonder-full-1.0`                        | `muse`     | `low` to `max`, `ultra` (passed through); no fast tier            |

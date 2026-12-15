@@ -25,12 +25,18 @@ const NOTHING: SpecDiff = {
 
 const SAME = /declares the same paths, methods and operations/;
 const INCOMPLETE = 'This comparison is incomplete';
+const NO_SCHEMAS = /does not read schemas/;
 
 describe('SpecDiffView', () => {
   it('says the documents match when a complete comparison found nothing', () => {
     render(<SpecDiffView diff={NOTHING} />);
     expect(screen.getByText(SAME)).toBeInTheDocument();
     expect(screen.queryByText(INCOMPLETE)).not.toBeInTheDocument();
+  });
+
+  it('keeps the schema caveat when a complete comparison found nothing', () => {
+    render(<SpecDiffView diff={NOTHING} />);
+    expect(screen.getByText(SAME)).toHaveTextContent(NO_SCHEMAS);
   });
 
   it('warns, and never says the documents match, when the comparison is incomplete', () => {

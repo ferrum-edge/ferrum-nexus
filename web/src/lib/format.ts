@@ -82,9 +82,34 @@ export function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
-/** Truncate a string for previews, appending an ellipsis when cut. */
+/**
+ * The length of a string in Unicode code points, as the server's validation
+ * counts it (an emoji is one, not two UTF-16 code units).
+ */
+export function characterLength(value: string): number {
+  let count = 0;
+  for (const _ of value) count += 1;
+  return count;
+}
+
+/**
+ * Truncate a string to at most `max` code points (see {@link characterLength}),
+ * ending in an ellipsis when cut, so a surrogate pair (an emoji, say) is never
+ * split in two.
+ */
 export function truncate(value: string, max: number): string {
-  return value.length <= max ? value : `${value.slice(0, max - 1)}…`;
+  // Never more code points than code units.
+  if (value.length <= max) return value;
+  let count = 0;
+  let end = 0;
+  let cut = 0;
+  for (const character of value) {
+    count += 1;
+    if (count > max) return `${value.slice(0, cut)}…`;
+    end += character.length;
+    if (count === max - 1) cut = end;
+  }
+  return value;
 }
 
 /**

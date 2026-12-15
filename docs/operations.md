@@ -1,6 +1,6 @@
 # Operations
 
-Deployment reference for Ferrum Nexus (current release: `v1.0.0`): configuration, databases and upgrades, containers,
+Deployment reference for Ferrum Nexus (current release: `v1.1.0`): configuration, databases and upgrades, containers,
 TLS, backup and restore, key rotation, the email outbox, scaling limits, health
 checks, metrics and gateway recovery.
 
@@ -89,7 +89,7 @@ See the README for a two-stack example.
 | `NEXUS_CAPTCHA_ENFORCEMENT`                  | `enforced`                            | `enforced` \| `disabled`. The CAPTCHA break-glass switch; not settable through the API, and `0`/`false` are rejected. See [Recovering a portal locked out by CAPTCHA](#recovering-a-portal-locked-out-by-captcha).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `NEXUS_RATE_LIMIT_ENABLED`                   | `true`                                | Installs the per-route rate limiters listed under [Abuse controls](#abuse-controls). Forced off when `NEXUS_ENV=test`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `NEXUS_HEALTH_CACHE_MS`                      | `5000`                                | How long `/api/health` and `/api/health/edge` reuse a dependency probe, 0–60000. `0` disables the cache. See [§9](#9-health-checks).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| `NEXUS_HEALTH_PROBE_TIMEOUT_MS`              | `1500`                                | Deadline for the health route's Edge calls, 100–5000, independent of `FERRUM_ADMIN_TIMEOUT_MS`. Capped so it fits inside the image's 10-second healthcheck; if you override the orchestrator's probe timeout, keep it well above this plus database time.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `NEXUS_HEALTH_PROBE_TIMEOUT_MS`              | `1500`                                | Deadline for the health route's Edge calls and its database probe, 100–5000, independent of `FERRUM_ADMIN_TIMEOUT_MS`. A database that does not answer in time reads `down` (`503`). Capped so it fits inside the image's 10-second healthcheck; if you override the orchestrator's probe timeout, keep it well above this.                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `NEXUS_BRANDING_CACHE_MS`                    | `5000`                                | How long `GET /api/branding` reuses its payload, and email templates their `portal_name`, 0–60000. `0` disables the cache. See [Branding](#branding).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `NEXUS_MAX_APIS_PER_OWNER`                   | `50`                                  | APIs one account may own, 0–100 000; `0` disables. See [Abuse controls](#abuse-controls).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | `NEXUS_MAX_APPLICATIONS_PER_OWNER`           | `20`                                  | Application identities (each one a gateway consumer) one account may own, 0–100 000; `0` disables. Exceeding it is `429 QUOTA_EXCEEDED`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
@@ -120,23 +120,23 @@ See the README for a two-stack example.
 
 ### Ferrum Edge integration
 
-| Variable                             | Default                 | Notes                                                                                                                                                                                                                                                                     |
-| ------------------------------------ | ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `FERRUM_ADMIN_URL`                   | `http://127.0.0.1:9000` | Base URL of the gateway's **Admin** API. `http://` to a non-loopback host is refused unless `FERRUM_ADMIN_ALLOW_INSECURE_HTTP=true`.                                                                                                                                      |
-| `FERRUM_ADMIN_JWT_TTL`               | `60`                    | Admin JWT lifetime in seconds, 5–3600.                                                                                                                                                                                                                                    |
-| `FERRUM_ADMIN_JWT_ISSUER`            | `ferrum-edge`           | The `iss` claim. Must equal the gateway's configured issuer.                                                                                                                                                                                                              |
-| `FERRUM_ADMIN_JWT_AUDIENCE`          | _(unset)_               | Set only if the gateway configures an audience; otherwise `aud` is omitted.                                                                                                                                                                                               |
-| `FERRUM_METRICS_BEARER_TOKEN`        | _(unset)_               | The gateway's own `FERRUM_METRICS_BEARER_TOKEN` (at least 32 characters). Presented on `GET /metrics` instead of the admin JWT, which Edge v0.9.17 and later refuse there. See [Namespace-bounded admin tokens](#namespace-bounded-admin-tokens-ferrum-edge-v0917).       |
-| `FERRUM_ADMIN_FLEET_READ_JWT_SECRET` | _(unset)_               | Optional separate key for `GET /admin/metrics` only: `viewer` tokens without an `ns` claim. Set it to the gateway's `FERRUM_ADMIN_JWT_VIEWER_SECRET`; never `FERRUM_ADMIN_JWT_SECRET` (refused). **A fleet-wide read credential**; see the trade-off below.               |
-| `FERRUM_NAMESPACE`                   | `nexus`                 | Namespace Nexus manages, sent as `X-Ferrum-Namespace` and as the `ns` claim. Must match `^[a-zA-Z0-9][a-zA-Z0-9._-]*$`, at most 128 characters. Also the first segment of every listen path (`/<namespace>/<slug>`). See [Namespace routability](#namespace-routability). |
-| `FERRUM_GATEWAY_PUBLIC_URL`          | _(unset)_               | Public origin of the gateway's **proxy listener**, used for each API's `invoke_url`. The `gateway.public_url` admin setting overrides it; with neither, `invoke_url` is `null`.                                                                                           |
-| `FERRUM_ADMIN_CA_FILE`               | _(unset)_               | PEM CA bundle for a TLS Admin API. An unreadable file fails startup.                                                                                                                                                                                                      |
-| `FERRUM_ADMIN_ALLOW_INSECURE_HTTP`   | `false`                 | Allows plaintext `http://` to a non-loopback Admin API. For container-network-only traffic.                                                                                                                                                                               |
-| `FERRUM_ADMIN_TIMEOUT_MS`            | `5000`                  | Per-request deadline for Admin API calls, 250–60000.                                                                                                                                                                                                                      |
-| `FERRUM_MAX_CREDENTIALS_PER_TYPE`    | `2`                     | 1–10. Set it to the gateway's own value. Above 1, rotation appends the new credential before deleting the old one in the same operation: the consumer is never without one, but the old value stops working at once.                                                      |
-| `FERRUM_RATE_LIMIT_SYNC_MODE`        | `local`                 | `local` \| `redis`. Where Edge keeps consumer-quota counters (see below).                                                                                                                                                                                                 |
-| `FERRUM_RATE_LIMIT_REDIS_URL`        | _(unset)_               | Required when the mode is `redis`; must be `redis://` or `rediss://`. Ignored in `local` mode.                                                                                                                                                                            |
-| `FERRUM_RATE_LIMIT_REDIS_TLS`        | `false`                 | Use TLS for a `redis://` endpoint (`rediss://` already implies it). Edge verifies it with its own `FERRUM_TLS_CA_BUNDLE_PATH`.                                                                                                                                            |
+| Variable                             | Default                 | Notes                                                                                                                                                                                                                                                                                   |
+| ------------------------------------ | ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `FERRUM_ADMIN_URL`                   | `http://127.0.0.1:9000` | Base URL of the gateway's **Admin** API. `http://` to a non-loopback host is refused unless `FERRUM_ADMIN_ALLOW_INSECURE_HTTP=true`.                                                                                                                                                    |
+| `FERRUM_ADMIN_JWT_TTL`               | `60`                    | Admin JWT lifetime in seconds, 5–3600.                                                                                                                                                                                                                                                  |
+| `FERRUM_ADMIN_JWT_ISSUER`            | `ferrum-edge`           | The `iss` claim. Must equal the gateway's configured issuer.                                                                                                                                                                                                                            |
+| `FERRUM_ADMIN_JWT_AUDIENCE`          | _(unset)_               | Set only if the gateway configures an audience; otherwise `aud` is omitted.                                                                                                                                                                                                             |
+| `FERRUM_METRICS_BEARER_TOKEN`        | _(unset)_               | The gateway's own `FERRUM_METRICS_BEARER_TOKEN` (at least 32 characters). Presented on `GET /metrics` instead of the admin JWT, which Edge v0.9.17 and later refuse there. See [Namespace-bounded admin tokens](#namespace-bounded-admin-tokens-ferrum-edge-v0917).                     |
+| `FERRUM_ADMIN_FLEET_READ_JWT_SECRET` | _(unset)_               | Optional separate key for `GET /admin/metrics` only: `viewer` tokens without an `ns` claim. Set it to the gateway's `FERRUM_ADMIN_JWT_VIEWER_SECRET`; never `FERRUM_ADMIN_JWT_SECRET` (refused). **A fleet-wide read credential**; see the trade-off below.                             |
+| `FERRUM_NAMESPACE`                   | `nexus`                 | Namespace Nexus manages, sent as `X-Ferrum-Namespace` and as the `ns` claim. Must match `^[a-zA-Z0-9][a-zA-Z0-9._-]*$`, at most 128 characters. Also the first segment of every listen path (`/<namespace>/<slug>`). See [Namespace routability](#namespace-routability).               |
+| `FERRUM_GATEWAY_PUBLIC_URL`          | _(unset)_               | Public origin of the gateway's **proxy listener**, used for each API's `invoke_url`. The `gateway.public_url` admin setting overrides it; with neither, `invoke_url` is `null`.                                                                                                         |
+| `FERRUM_ADMIN_CA_FILE`               | _(unset)_               | PEM CA bundle for a TLS Admin API. An unreadable file fails startup.                                                                                                                                                                                                                    |
+| `FERRUM_ADMIN_ALLOW_INSECURE_HTTP`   | `false`                 | Allows plaintext `http://` to a non-loopback Admin API. For container-network-only traffic.                                                                                                                                                                                             |
+| `FERRUM_ADMIN_TIMEOUT_MS`            | `5000`                  | Per-request deadline for Admin API calls, 250–60000.                                                                                                                                                                                                                                    |
+| `FERRUM_MAX_CREDENTIALS_PER_TYPE`    | `2`                     | 1–10. Set it to the gateway's own value. Above 1, a rotation with room below the cap appends the new credential before deleting the old one in the same operation: the consumer is never without one, but the old value stops working at once. At the cap it deletes the old one first. |
+| `FERRUM_RATE_LIMIT_SYNC_MODE`        | `local`                 | `local` \| `redis`. Where Edge keeps consumer-quota counters (see below).                                                                                                                                                                                                               |
+| `FERRUM_RATE_LIMIT_REDIS_URL`        | _(unset)_               | Required when the mode is `redis`. Whenever it is set, even in `local` mode where it is not used, it must be a `redis://` or `rediss://` URL, or startup is refused.                                                                                                                    |
+| `FERRUM_RATE_LIMIT_REDIS_TLS`        | `false`                 | Use TLS for a `redis://` endpoint (`rediss://` already implies it). Edge verifies it with its own `FERRUM_TLS_CA_BUNDLE_PATH`.                                                                                                                                                          |
 
 > **Consumer quotas are enforced per gateway process by default.** Edge's
 > `rate_limiting` plugin keeps counters in process memory unless its config
@@ -196,9 +196,40 @@ SELECT id, ferrum_proxy_id FROM apis WHERE ferrum_proxy_id IS NOT NULL;
 ```
 
 ```bash
-curl -sS -H "Authorization: Bearer $ADMIN_JWT" -H "X-Ferrum-Namespace: $FERRUM_NAMESPACE" \
-  "$FERRUM_ADMIN_URL/plugins/config/$CONFIG_ID"
+# The config can hold Redis credentials: keep the copy private and remove it.
+CONFIG_JSON=$(umask 077 && mktemp) CONFIG_OUT=$(umask 077 && mktemp)
+# Keep the config's ETag: the write below is refused if anyone changed it since.
+ETAG=$(curl -sS -D - -o "$CONFIG_JSON" -H "Authorization: Bearer $ADMIN_JWT" \
+  -H "X-Ferrum-Namespace: $FERRUM_NAMESPACE" "$FERRUM_ADMIN_URL/plugins/config/$CONFIG_ID" |
+  awk 'tolower($1)=="etag:"{print $2}' | tr -d '\r')
+[ -n "$ETAG" ] || echo 'No ETag: check the GET and the token before writing.'
+# Edit "$CONFIG_JSON", then write it back. PROXY_ID: the API's ferrum_proxy_id
+# (for a tool budget, the prefix of the config id). The response echoes the
+# config, credentials included, so it goes to a private file as well.
+curl -sS -X PUT -H "Authorization: Bearer $ADMIN_JWT" -H "X-Ferrum-Namespace: $FERRUM_NAMESPACE" \
+  -H "If-Match: $ETAG" -H 'content-type: application/json' --data @"$CONFIG_JSON" -o "$CONFIG_OUT" \
+  -w '%{http_code}\n' "$FERRUM_ADMIN_URL/plugins/config/$CONFIG_ID?expected_proxy_ids=$PROXY_ID"
+# Not 200? The error is in "$CONFIG_OUT".
+rm -f "$CONFIG_JSON" "$CONFIG_OUT"
 ```
+
+The `PUT` replaces the whole config with your copy. The `If-Match` header makes
+Edge refuse it with `412` and write nothing if the config changed after your
+`GET` (for example, a provider saved the API), so a concurrent save is never
+overwritten: read the config again, reapply your edit and retry. The admin token
+must be a writing token, since Edge issues no `ETag` to a viewer token; an
+empty `$ETAG` means the `GET` failed or gave none, so stop rather than send the
+`PUT` without it.
+
+Edge requires `expected_proxy_ids` on every `PUT` or `DELETE` of a plugin
+config, and refuses the write without it (`400`, "expected_proxy_ids query
+parameter is required"). List every proxy that references the config,
+comma-separated: normally just the API's proxy. A `412` whose error names a
+referencing proxy you did not list is this check, not the `If-Match` one. Find out why that proxy uses the config before retrying
+with it listed: listing a proxy accepts what the write does to that proxy's use
+of the config, and on a `DELETE` every listed proxy loses the plugin. The same
+applies whenever this guide asks you to fix or delete a plugin config on Edge by
+hand.
 
 **Verify** by reading each config again: in `redis` mode `config.sync_mode` is
 `redis` with the intended `redis_url` and `redis_tls` (and, on a tool budget,
@@ -241,7 +272,7 @@ connection; retrying the read on a fresh one` at `warn`.
 
 | Variable (on Ferrum Edge)       | Notes                                                                                                                                                                            |
 | ------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `FERRUM_ADMIN_JWT_SECRET`       | Must equal Nexus's value. A mismatch makes every Admin API call fail (`502 EDGE_ERROR`, "The gateway rejected the Nexus admin credentials").                                     |
+| `FERRUM_ADMIN_JWT_SECRET`       | Must equal Nexus's value. A mismatch makes every Admin API call fail (`502 EDGE_ERROR`, "The gateway rejected the Nexus admin credentials"), and admin health says so.           |
 | `FERRUM_BASIC_AUTH_HMAC_SECRET` | At least 32 bytes. **Required before any `basic_auth` API is published**; without it the publish fails with `EDGE_ERROR` and the gateway's message in `details.gateway_message`. |
 
 #### Multi-tenant gateways (`FERRUM_ADMIN_REQUIRE_NAMESPACE_CLAIM`)
@@ -275,8 +306,8 @@ The fleet-global reads are affected like this:
 
 Neither setting was needed against Ferrum Edge v0.9.15, where the admin JWT
 still read both metrics endpoints; each is used as soon as it is set. On Edge
-v0.9.17 and later — including Edge `v1.0.1`,
-which `v1.0.0` pins in [`release/compatibility.env`](../release/compatibility.env) —
+v0.9.17 and later — including Edge `v1.1.0`,
+which `v1.1.0` pins in [`release/compatibility.env`](../release/compatibility.env) —
 set `FERRUM_METRICS_BEARER_TOKEN` or the Usage card reports its counts
 unavailable.
 
@@ -404,8 +435,11 @@ so recognized consistent weaker metadata is accepted too, including CP, `both`,
 `private` and overlays.
 
 Under the opt-out, missing, malformed or unsupported-schema metadata is still
-refused, the pairing is never reported as public-only, startup logs a
-`BACKEND EGRESS NOT GUARANTEED` warning naming the variable, and every publish,
+refused. Nexus reports the public-only guarantee only when the gateway itself
+provides it (the first two rows of the table below); the opt-out never
+creates it, and does not hide it either. Startup logs a
+`BACKEND EGRESS NOT GUARANTEED` warning naming the variable, because Nexus's own
+upstream screening is off whatever the gateway reports, and every publish,
 update and restore records the admitting `egress_profile` (`public-guaranteed` or
 `private-upstreams-opt-in`) and the policy's
 `enforcement_scope` in its audit row. Private plugin dependencies may require allow
@@ -630,7 +664,7 @@ With Edge v0.9.14 a fully attested pairing publishes under the default public
 profile instead.
 
 **Compatibility.** Nexus reads egress policy schema 2 only, which the pinned
-Edge `v1.0.1` release publishes. Any other schema version is refused under the protocol reason
+Edge `v1.1.0` release publishes. Any other schema version is refused under the protocol reason
 `unsupported_egress_policy_schema` rather than reinterpreted, health reads
 `degraded`, and an admin's `edge.error` names the unsupported schema.
 Every backend write is then refused in every profile. Nexus also requires the
@@ -786,13 +820,81 @@ remove individual chunk rows of a journal that is kept.
   holds authority that is not a complete `admin-deployment-snapshot` v2 body.
   Resolve it by observation as above.
 
+### Upgrading to Edge v1.1.0
+
+`v1.1.0` pins Edge `v1.1.0` and `contracts-edge-1.1.0` in
+[`release/compatibility.env`](../release/compatibility.env) and
+[`contracts/ferrum-contracts/PIN`](../contracts/ferrum-contracts/PIN), and `v1.1.0`
+is the only Edge release its acceptance suite tests. It is the only Edge release
+this release supports. From Nexus `v1.0.0` on Edge `v1.0.1` both halves upgrade in
+place: Edge `v1.1.0` uses a `v1.0.1` database as is (its frozen `V001` schema is
+unchanged and it adds no migrations), and Nexus `v1.1.0` adds no schema
+migrations. Read
+[Upgrading to 1.1.0](https://github.com/ferrum-edge/ferrum-edge/blob/v1.1.0/docs/upgrade_guide.md#upgrading-to-110)
+in the Edge upgrade guide for the gateway-wide changes. ConfigSync revision `10`
+is unchanged, but the build identity is now `1.1.0+configsync.r10` and control
+and data planes must match it exactly, so upgrade the control plane and then
+every data plane in one maintenance window. Edge's Admin API source is unchanged
+from `v1.0.1`, so the wire shapes Nexus reads are unchanged: egress policy
+schema 2 and its data-plane attestation, deployment snapshot v2 and its
+`deployment_snapshot.v2` tokens, the acknowledgement shape and the backup's
+`namespace_registry` section. What changes for Nexus when moving from `v1.0.0`
+(Edge `v1.0.1`):
+
+- **Repeated query credentials are refused.** `key_auth` with
+  `key_location: query:<name>`, `jwt_auth` with `token_lookup: query:<name>`,
+  `jwks_auth` and `oauth2_introspection` (`from_params`) refuse with `401` a
+  request whose configured query credential name occurs more than once, and
+  `oidc_relying_party` refuses a callback that repeats `state`, `code` or
+  `error` with `400`. The `key_auth` and `jwt_auth` configs Nexus writes read
+  the credential from a header (`header:X-API-Key` and
+  `header:Authorization`), so the APIs it publishes are unaffected. Clients of
+  a config written by hand with a query location must send the credential once.
+- **Trailing `/` on `backend_path`** (Edge #7567). Edge now joins a
+  `backend_path` that ends in `/` to the forwarded path with exactly one `/`.
+  Nexus strips trailing slashes from an upstream's base path before it writes
+  `backend_path`, so the proxies it writes forward as before; check any proxy
+  written by hand whose backend answers `/base//x` and `/base/x` differently.
+- **Other gateway behavior.** `ai_rate_limiter` (which Nexus does not
+  configure) answers a request larger than its whole budget with a terminal
+  `400` instead of a `429`, HTTP/3 requests bridged to HTTP/1.1 and HTTP/2
+  backends send the target's authority as `Host`, and a bare
+  `docker-compose up` of Edge's own sample Compose file no longer starts
+  `ferrum-sqlite` and `postgres`. See the Edge guide.
+
+Procedure, following [upgrading Nexus](#upgrading-nexus):
+
+1. With Nexus `v1.0.0` still running on Edge `v1.0.1`, check your gateway
+   configuration against the changes above and the Edge guide, and check that
+   `NEXUS_EMAIL_FROM` and the stored From address are each exactly one mailbox
+   ([Email](#email)): `v1.1.0` refuses to start with an invalid
+   `NEXUS_EMAIL_FROM` and holds mail while the stored one is invalid.
+2. **Stop every Nexus instance and take the paired Nexus and Edge backup**
+   following steps 1–3 of [Ordering and consistency](#ordering-and-consistency).
+   It is also the Edge `GET /backup` export the Edge guide asks for before every
+   upgrade.
+3. **Upgrade Edge to `v1.1.0`** in place on the same database, the control
+   plane first and then every data plane immediately afterwards.
+4. **Move Nexus to `v1.1.0`**: run its migrate command
+   (`node server/dist/db/migrate-cli.js`; it adds no migrations and prints
+   `Schema ready (driver: …).`), start Nexus on every instance, and check
+   `GET /api/health/edge` as an admin.
+
+A `v0.6.0` portal on Edge `v0.9.20` first moves to Nexus `v1.0.0` on Edge
+`v1.0.1` with [Upgrading to Edge v1.0.1](#upgrading-to-edge-v101), then
+follows this section. **Rolling back** to Edge `v1.0.1` is not supported by
+Nexus `v1.1.0`: restore the paired backup into Nexus `v1.0.0` and Edge
+`v1.0.1` instead.
+
 ### Upgrading to Edge v1.0.1
 
-`v1.0.0` pins Edge `v1.0.1` and `contracts-edge-1.0.1` in
-[`release/compatibility.env`](../release/compatibility.env) and
-[`contracts/ferrum-contracts/PIN`](../contracts/ferrum-contracts/PIN), and `v1.0.1`
+This is the move from Nexus `v0.6.0` on Edge `v0.9.20` to Nexus `v1.0.0` on
+Edge `v1.0.1`. Once there, continue with
+[Upgrading to Edge v1.1.0](#upgrading-to-edge-v110).
+
+`v1.0.0` pins Edge `v1.0.1` and `contracts-edge-1.0.1`, and `v1.0.1`
 is the only Edge release its acceptance suite tests. It is the only Edge release
-this release supports. Read
+`v1.0.0` supports. Read
 [Upgrading to 1.0.1](https://github.com/ferrum-edge/ferrum-edge/blob/v1.0.1/docs/upgrade_guide.md#upgrading-to-101)
 and
 [Upgrading to 1.0.0](https://github.com/ferrum-edge/ferrum-edge/blob/v1.0.1/docs/upgrade_guide.md#upgrading-to-100)
@@ -811,10 +913,13 @@ changes for Nexus when moving from `v0.6.0` (Edge `v0.9.20`):
 - **Conditional credential changes** (ferrum-edge#7393). Edge evaluates
   `If-Match` on `POST`/`DELETE /consumers/{id}/credentials/{type}` and
   `DELETE .../{type}/{index}` against the consumer's own `ETag`, and refuses a
-  consumer that changed since the read with `412`, writing nothing. Nexus sends
-  the tag of the read it decided from on every revoke and rotation delete and
-  on rotation appends, and turns the `412` into `409 CONFLICT`. Upgrade Edge
-  before (or together with) Nexus.
+  consumer that changed since the read with `412`, writing nothing. Nexus
+  sends a tag with every revoke and rotation delete and reports a `412` as
+  `409 CONFLICT` when nothing else changed; a rotation's append is never
+  conditioned. Below the credential cap a rotation appends first, re-reads the
+  consumer and conditions the delete of the previous entry on that read; at the
+  cap it deletes first, conditioned on the read it decided from, then appends.
+  Upgrade Edge before (or together with) Nexus.
 - **Palette keys Edge removed.** Edge `v0.9.21` and `v1.0.1` refuse
   `ip_restriction` `mode` and `response_caching` `cache_key_include_query` /
   `cache_key_include_consumer` as unknown keys. Nexus `v0.6.0` and later never
@@ -976,7 +1081,7 @@ Nexus `v0.6.0` and Edge `v0.9.20` instead.
 
 ### Palette keys Edge removes
 
-Edge `v0.9.21` and `v1.0.1` refuse `ip_restriction` `mode` and the
+Edge `v0.9.21` and later refuse `ip_restriction` `mode` and the
 `response_caching` `cache_key_include_query` and `cache_key_include_consumer` as
 unknown keys (Edge issue #7114). `ip_restriction` is fail-closed, so one enabled
 config carrying `mode` makes an Admin API write `400`, a reload fail, and a
@@ -1038,7 +1143,8 @@ or `IPv6:` address literals are accepted. An IPv4 address must be in brackets
   (`""@example.com`). **Send test email** shows whether yours accepts the
   sender.
 - An IPv4 literal may write its octets with leading zeros (`[192.000.002.001]`);
-  it is sent as `[192.0.2.1]`.
+  it is sent as `[192.0.2.1]`, in the `From:` header and the `Message-ID` as
+  well as the SMTP envelope (`MAIL FROM`).
 - Nexus first trims whitespace, line breaks included, from both ends of the
   value. What remains must be one line: a folded value (a line break inside it)
   is refused. Nexus limits that trimmed value, display name and comments
@@ -1253,8 +1359,10 @@ every response that does set one is `Cache-Control: private, no-store`.
   their `max-age`.
 - The `portal_name` that email templates receive is memoised the same way, so a
   rename reaches mail rendered on another instance within the same TTL.
-- `bootstrap_required: true` (open founder seat) is never cached, so a founder
-  seated on any instance shows everywhere at once. `false` is held for 1 s.
+- `bootstrap_required: true` (open founder seat) is never cached: the server
+  reads it live and serves it `Cache-Control: no-store` with no `ETag`, so no
+  browser or CDN holds it either, and a founder seated on any instance shows
+  everywhere at once. `false` is held for 1 s.
 
 #### Access requests
 
@@ -1583,11 +1691,12 @@ supported.
 > A `v0.6.0` (or earlier) SQLite, PostgreSQL or MySQL database is refused
 > unchanged by the migrate command below. For a `v0.6.0` portal on Edge
 > `v0.9.20`, follow [Upgrading to Edge v1.0.1](#upgrading-to-edge-v101)
-> before changing Edge. For `v0.5.2` or earlier (on any database driver), first
-> move the running portal to `v0.6.0` on Edge `v0.9.20` using the
+> before changing Edge, then [Upgrading to Edge v1.1.0](#upgrading-to-edge-v110).
+> For `v0.5.2` or earlier (on any database driver), first move the running portal to `v0.6.0` on Edge `v0.9.20` using the
 > [`v0.6.0` runbook](https://github.com/ferrum-edge/ferrum-nexus/blob/v0.6.0/docs/operations.md#moving-to-a-new-release)
 > (including its Edge preflight checks), and only then follow
-> [Upgrading to Edge v1.0.1](#upgrading-to-edge-v101).
+> [Upgrading to Edge v1.0.1](#upgrading-to-edge-v101) and
+> [Upgrading to Edge v1.1.0](#upgrading-to-edge-v110).
 
 1. Read the release notes: the migrations the release adds, and the Ferrum
    Edge release it is validated against. While the old portal still runs, do
@@ -1726,7 +1835,18 @@ NEXUS_DB_URL=postgres://nexus:secret@db.internal:5432/nexus
 
 - Pool: `max: 10`, `idleTimeoutMillis: 30000`. A transaction holds one client
   throughout.
-- TLS and other options go in the URL (`?sslmode=require`).
+- TLS and other options go in the URL. node-postgres, the driver Nexus uses,
+  verifies the server certificate for `sslmode=require`, `prefer` and
+  `verify-ca` exactly as for `verify-full` (unlike libpq), and logs a
+  `SECURITY WARNING` saying so; write `?sslmode=verify-full` to make that
+  explicit. The host in the URL must be a name the certificate lists. Trust a
+  private CA with `NODE_EXTRA_CA_CERTS=/path/to/ca.pem` in the environment the
+  server and the migrate command start with (Node reads it only at launch, so
+  setting it in the Nexus `.env` file has no effect), or with
+  `&sslrootcert=/path/to/ca.pem`. A server with a certificate the process does
+  not trust stops the portal at startup (`self-signed certificate`).
+  `?uselibpqcompat=true&sslmode=require` restores libpq's encrypt-only meaning,
+  which does not authenticate the server.
 
 ### MySQL
 
@@ -2178,9 +2298,9 @@ nothing about accounts, approvals or audit history.
    export's resources carry that namespace, or for an empty export that the
    request (or its Edge audit record) named it (restore with
    `POST /restore?confirm=true` and the same header; see Edge's
-   [backup and restore reference](https://github.com/ferrum-edge/ferrum-edge/blob/v1.0.1/docs/admin_backup_restore.md)).
+   [backup and restore reference](https://github.com/ferrum-edge/ferrum-edge/blob/v1.1.0/docs/admin_backup_restore.md)).
    Restored into the same namespace on a fresh Edge database (on a SQL backend
-   or MongoDB replica set), a full, unfiltered Edge `v1.0.1` database backup of
+   or MongoDB replica set), a full, unfiltered Edge `v1.1.0` database backup of
    a registered namespace brings back every resource with its id as well as the
    `namespace_registry` row (`ferrum-edge#7539`), so every id Nexus recorded
    resolves, the registered namespace description is preserved, and published
@@ -2277,12 +2397,14 @@ rotated in that window ([§12](#12-the-credential-mirror)).
   [Upgrading to Edge v1.0.1](#upgrading-to-edge-v101) so Edge's `v1.0.1`
   preflight and upgrade run before `v1.0.0` opens the portal (a `v0.6.0`
   MongoDB database remains readable in place once Edge is on `v1.0.1`, while a
-  `v0.6.0` SQL backup requires the fresh-database cutover in step 6). A backup
+  `v0.6.0` SQL backup requires the fresh-database cutover in step 6), and then
+  [Upgrading to Edge v1.1.0](#upgrading-to-edge-v110). A backup
   from `v0.5.2` or earlier must be restored into its original paired release
   first, moved to `v0.6.0` on Edge `v0.9.20` using the
   [`v0.6.0` runbook](https://github.com/ferrum-edge/ferrum-nexus/blob/v0.6.0/docs/operations.md#moving-to-a-new-release)
   (including its Edge preflight checks), and only then cut over with
-  [Upgrading to Edge v1.0.1](#upgrading-to-edge-v101). Never restore into an
+  [Upgrading to Edge v1.0.1](#upgrading-to-edge-v101) and move on with
+  [Upgrading to Edge v1.1.0](#upgrading-to-edge-v110). Never restore into an
   older release: it refuses a database a newer release upgraded.
 - **Ferrum Edge:** restore into the Edge release that wrote it, or one Edge
   documents as compatible. Nexus is validated against the release pinned in
@@ -2295,6 +2417,7 @@ contracts (`contracts/ferrum-contracts/PIN`):
 
 | Nexus release | Ferrum Edge | Vendored contracts     |
 | ------------- | ----------- | ---------------------- |
+| `v1.1.0`      | `v1.1.0`    | `contracts-edge-1.1.0` |
 | `v1.0.0`      | `v1.0.1`    | `contracts-edge-1.0.1` |
 
 ### Restoring
@@ -2333,13 +2456,15 @@ It is the only way to keep issued credentials working.
      `v0.9.20` pairing, verify the restored original pairing in step 5 first,
      and then move forward via
      [Upgrading to Edge v1.0.1](#upgrading-to-edge-v101) (keeping MongoDB in
-     place or cutting SQL over to a fresh database in step 6).
+     place or cutting SQL over to a fresh database in step 6), then
+     [Upgrading to Edge v1.1.0](#upgrading-to-edge-v110).
    - **`v0.5.2` or earlier backup:** start the backup's original Nexus release
      on the restored Edge pairing, verify the restored original pairing, move
      to `v0.6.0` on Edge `v0.9.20` following the
      [`v0.6.0` runbook](https://github.com/ferrum-edge/ferrum-nexus/blob/v0.6.0/docs/operations.md#moving-to-a-new-release)
      (including its Edge preflight checks), and then follow
-     [Upgrading to Edge v1.0.1](#upgrading-to-edge-v101).
+     [Upgrading to Edge v1.0.1](#upgrading-to-edge-v101) and
+     [Upgrading to Edge v1.1.0](#upgrading-to-edge-v110).
 5. [Verify](#verifying-a-restore) before reopening the portal. Whenever a
    pre-1.0 cutover replaces the Nexus database with a fresh, empty one (a
    `v0.6.0` SQL cutover in
@@ -2454,7 +2579,7 @@ traffic can delay campaigns. Admin SMTP probes bypass this queue.
 
 Retries back off `30 s × 2^attempts`, capped at one hour, plus up to 10% jitter.
 
-### `failed` has three meanings — read `last_error`
+### `failed` has several meanings — read `last_error`
 
 - **Not delivered:** attempts were exhausted or the relay refused permanently.
   `last_error` is the relay's message.
@@ -2469,6 +2594,13 @@ Retries back off `30 s × 2^attempts`, capped at one hour, plus up to 10% jitter
   from another row, or sealed under a previous `NEXUS_SECRET_KEY`. Nothing was
   sent, and re-driving it fails the same way. The recipient requests a new
   link instead.
+- **Recipient no longer holds the address:** `last_error` is `address-released`
+  (a super admin released the address with
+  `POST /api/users/:id/release-address`, which cancels pending mail to it) or
+  `recipient-address-changed` (when the message was queued or claimed, the
+  recipient account's address was no longer this one: after a release, an
+  address change, or a re-drive of an `address-released` row). Nothing was
+  sent. Re-driving fails the same way; do not re-drive these.
 
 ### Messages carrying a link are sealed
 
@@ -2615,8 +2747,9 @@ SELECT to_email, attempts, last_error, updated_at
  WHERE status = 'failed' AND last_error LIKE 'delivered-unacknowledged:%';
 ```
 
-Also leave out `sealed-unreadable:` rows; they cannot be delivered. Re-drive
-the others by setting `status = 'pending'`, `attempts = 0` and
+Also leave out `sealed-unreadable:`, `address-released` and
+`recipient-address-changed` rows; they cannot be delivered. Re-drive the others
+by setting `status = 'pending'`, `attempts = 0` and
 `next_attempt_at = NULL`. The row keeps its `idempotency_key`. Confirm a
 delivered-unacknowledged row with the recipient or relay logs before re-sending
 it.
@@ -2789,12 +2922,11 @@ anything in the first two rows:
 Then:
 
 1. Store the new key where the server reads it, restart every instance and sign
-   in as that super admin. If the first start of this release has not happened
-   yet on this database, the server refuses to start with "legacy encrypted
-   setting(s) do not open with NEXUS_SECRET_KEY" and names them. They cannot be
-   recovered: with every instance stopped and a fresh backup taken, delete
-   those `app_settings` rows (for a `gateway_recovery:` or
-   `gateway_restore_cleanup:` row, only that manifest row) and start again.
+   in as that super admin. The server starts: a stored secret the new key
+   cannot open reads as unset until you re-enter it (step 2), and the table
+   above says what each one stops doing until then. For the SMTP password the
+   server also logs a warning:
+   `The stored SMTP password cannot be decrypted with the current NEXUS_SECRET_KEY`.
 2. Re-enter the SMTP password and CAPTCHA secret, and check **Send test email**.
 3. If an environment entry now shadows a stored provider, settle it **before
    saving any provider**: a single sign-on save sends only the providers the
@@ -2905,7 +3037,11 @@ Repairs:
   gateway, or ask the provider to re-save the plugin.
 - **`api.publish_rollback`, `withdrawn: false`:** check `GET /proxies/{id}`. If
   it exists, nothing in the portal owns it; delete it. Nexus never reuses a
-  stranded id, so this cannot affect the provider's retry.
+  stranded id, but the stranded proxy keeps the name `nexus-<slug>`, and Edge
+  refuses a second proxy of the same name: until you delete it, the provider's
+  retry of the same slug fails, with `502 EDGE_ERROR` ("Proxy name … already
+  exists") for a `docs_only` API and `400 EDGE_REJECTED_SPEC` naming the
+  proxy for a `routes` one. Delete it before the provider retries.
 - **`api.gateway_repair_required`, `phase: "conversion"` or `"rollback"`:** restore
   the API through `POST /api/apis/:id/restore-gateway` after fresh policy permits.
   Keep its encrypted recovery setting and original proxy reference until completion.
@@ -3035,7 +3171,11 @@ serialized per instance, so that is plenty. Set the database's
 Both are public.
 
 **Probe on the status code.** `/api/health` answers `503` only when the
-database probe fails (`status: "down"`); replace the process then. `200` covers
+database probe fails (`status: "down"`); replace the process then. A database
+that does not answer within `NEXUS_HEALTH_PROBE_TIMEOUT_MS` (default 1.5 s) has
+failed the probe too, and the server logs `Database health check failed`; a
+probe arriving while that query is still unanswered waits on it rather than
+sending another, until the query has gone a minute without an answer. `200` covers
 `ok` and `degraded`. **Keep a `degraded` portal in rotation**: the catalog,
 messaging and audit log still work, while publishing, approvals and credential
 operations fail with `502 EDGE_UNAVAILABLE` until the gateway returns. Monitors
@@ -3501,7 +3641,7 @@ gone: a revoke completes without a delete (`credential.revoke` with
 `evidence: "entry_absent"`), and a rotation answers `409` ("no longer on the
 gateway") and marks the row revoked.
 
-Edge `v0.9.21` and later (ferrum-edge#7393; `v1.0.0` pins Edge `v1.0.1` in
+Edge `v0.9.21` and later (ferrum-edge#7393; `v1.1.0` pins Edge `v1.1.0` in
 [`release/compatibility.env`](../release/compatibility.env)) refuses a consumer that
 changed after the read with `412`, which reaches the caller as `409 CONFLICT`
 with nothing deleted and is never resent.
@@ -3850,8 +3990,15 @@ spec history, gateway URL and grants, and approved clients keep their
 credentials (the ACL group derives from the API id). Audit rows:
 `api.gateway_restore_start` before the first gateway call, `api.gateway_restore`
 on success, and `api.gateway_restore_failed` on failure, in which case what was
-built is withdrawn and the API stays flagged for a retry. An unreachable gateway
-answers `502 EDGE_ERROR` and changes nothing.
+built is withdrawn where the gateway allows and the API stays flagged. A gateway
+that cannot be reached answers `502 EDGE_UNAVAILABLE` (not `502 EDGE_ERROR`,
+which is a gateway that answered with an error). Unreachable when the restore reads the recorded
+proxy, it is never taken for a deleted proxy and nothing changes. Once the proxy
+is confirmed missing, the API is flagged `repair_required` before anything is
+built, so a failure after that leaves it flagged; the
+`api.gateway_restore_failed` row says whether what was built was withdrawn; if
+it was not, the cleanup journal is kept and another restore is refused with
+`409 CONFLICT` until the stranded proxy is resolved.
 
 The repair response lists every target with a per-target `error`:
 
@@ -4160,6 +4307,12 @@ environment provider's links are kept.
 | `role_mappings`                     | `[]`                           | `{ claim, value, role }`, `role` one of `client`, `provider`, `admin`. The highest matching role wins.                                                                                   |
 | `org_mappings`                      | `[]`                           | `{ claim, value, org_id }`; the first match wins, no match means no organization. Empty: organizations are not managed from claims.                                                      |
 
+The **Default** column applies to `NEXUS_OIDC_PROVIDERS` only: it fills the
+fields an environment entry omits. A provider saved in **Admin → Settings →
+Single sign-on** or with `PUT /api/admin/sso` carries every field except
+`client_secret` (see [api.md](api.md)); a body that omits one is refused with
+`400 VALIDATION_FAILED` naming it.
+
 A `claim` is a claim name (`groups`, or a namespaced `https://example.com/groups`)
 or a dot path into the ID token (`realm_access.roles`). It matches when the
 claim equals the value or is an array containing it; values compare exactly.
@@ -4225,9 +4378,13 @@ Also in **Admin → Settings → Single sign-on** (`PUT /api/admin/sso`):
   from the provider.
 
 Every save takes the deployment-wide SSO settings lock as well as locks for
-the affected providers. Two saves at the same moment do not overwrite each
-other: a save whose settings another save changed after it read them is refused
-with `409 CONFLICT`. Reload the page and save again. When disabling `sync_roles`
+the affected providers. A save does not overwrite another administrator's: the
+**Sign-in policy** and **Identity providers** cards each send the revision they
+were loaded from, and a save made after another save changed that card's
+settings (in another tab or by a colleague) is refused with `409 CONFLICT`, as
+is one that overlaps another save in progress. Reload the page and save again.
+An API client gets the same protection by sending `expected_revision` (see
+[api.md](api.md)); without it a save is unconditional. When disabling `sync_roles`
 on a provider trusted to grant `admin`, its linked identities keep opening any
 existing admin accounts with their current role. The save records the provider
 id in `providers_trust_lowered`. To find affected accounts, inspect each admin's

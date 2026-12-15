@@ -64,7 +64,7 @@ function oneSpecSnapshot(document: Record<string, unknown>): EdgeDeploymentSnaps
   return snapshot;
 }
 
-describe('published contracts-edge-1.0.1 deployment fixtures', () => {
+describe('published contracts-edge-1.1.0 deployment fixtures', () => {
   for (const contract of [
     { name: 'admin-deployment-snapshot/v2', accepts: isDeploymentSnapshot },
     { name: 'admin-deployment-mutation-acknowledgement', accepts: isDeploymentAcknowledgement },

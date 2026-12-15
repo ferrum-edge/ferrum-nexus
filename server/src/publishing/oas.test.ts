@@ -1382,34 +1382,61 @@ describe('upstream destination policy', () => {
     '169.254.169.254',
     '172.16.0.1',
     '172.31.255.254',
+    '192.0.0.0',
     '192.0.0.1',
+    '192.0.0.8',
+    '192.0.0.11',
+    '192.0.0.255',
+    // TEST-NET-1, deprecated 6to4 relay, TEST-NET-2, TEST-NET-3.
+    '192.0.2.1',
+    '192.88.99.1',
     '192.168.0.1',
     '198.18.0.1',
+    '198.51.100.1',
+    '203.0.113.10',
     '224.0.0.1',
     '::',
     '::1',
     '::ffff:127.0.0.1',
+    '::ffff:198.51.100.1',
     'fc00::1',
     'fd12::1',
     'fe80::1',
     'ff02::1',
+    // Discard-only (100::/64) and dummy prefix (100:0:0:1::/64).
+    '100::1',
+    '100:0:0:1::1',
+    // Documentation (2001:db8::/32).
+    '2001:db8::1',
+    // Non-global IETF protocol assignments inside 2001::/23.
+    '2001::1',
+    '2001:1::',
+    '2001:1::4',
+    '2001:2::1',
+    '2001:4:113::1',
+    '2001:10::1',
+    '2001:40::1',
+    '2001:1ff::1',
     // Site-local fec0::/10 (deprecated, never global).
     'fec0::1',
     'feff::1',
-    // NAT64 well-known prefix carrying a private IPv4 address, in both spellings.
+    // NAT64 well-known prefix carrying a private/reserved IPv4 address, in both spellings.
     '64:ff9b::a00:1',
     '64:ff9b::10.0.0.1',
     '64:ff9b::7f00:1',
     '64:ff9b::a9fe:a9fe',
+    '64:ff9b::203.0.113.10',
     // Local-use NAT64 and the rest of 64:ff9b::/32, whatever they embed.
     '64:ff9b:1::a00:1',
     '64:ff9b:1::5db8:d822',
     '64:ff9b:0:0:1::5db8:d822',
-    // 6to4 relaying to a private IPv4 address.
+    // Deprecated 6to4 (2002::/16), regardless of embedded IPv4 address.
     '2002:a00:1::1',
     '2002:c0a8:101::',
     '2002:7f00:1::1',
     '2002::1',
+    '2002:c000:0201::1',
+    '2002:5db8:d822::1',
     // IPv4-mapped in its uncompressed and hex spellings.
     '0:0:0:0:0:ffff:a00:1',
     '::ffff:a00:1',
@@ -1433,13 +1460,32 @@ describe('upstream destination policy', () => {
     '93.184.216.34',
     '172.32.0.1',
     '100.128.0.1',
+    // Public ranges inside 192.0.0.0/16 and globally reachable anycast in 192.0.0.0/24.
+    '192.0.78.24',
+    '192.0.1.1',
+    '192.0.3.1',
+    '192.0.0.9',
+    '192.0.0.10',
     '2606:4700:4700::1111',
-    // Transition addresses are judged by the IPv4 address they deliver to.
+    '100:0:0:2::1',
+    // Globally reachable more-specific assignments inside 2001::/23, plus 2001:200::/23.
+    '2001:1::1',
+    '2001:1::2',
+    '2001:1::3',
+    '2001:3::1',
+    '2001:4:112::1',
+    '2001:20::1',
+    '2001:2f::1',
+    '2001:30::1',
+    '2001:3f::1',
+    '2001:200::1',
+    // IPv4-mapped and NAT64 transition addresses are judged by the IPv4 address they deliver to.
     '::ffff:93.184.216.34',
+    '::ffff:192.0.78.24',
     '0:0:0:0:0:ffff:5db8:d822',
     '64:ff9b::5db8:d822',
     '64:ff9b::93.184.216.34',
-    '2002:5db8:d822::1',
+    '64:ff9b::192.0.78.24',
     'example.com',
     'api.internal.example.com',
     // The same normalisation must not over-refuse a genuinely public name.
@@ -1790,15 +1836,22 @@ describe('upstream destination policy — DNS resolution', () => {
     await check([{ address: '::ffff:93.184.216.34', family: 6 }]);
   });
 
-  it('refuses NAT64, 6to4 and site-local answers that reach private space', async () => {
+  it('refuses NAT64, deprecated 6to4, special-purpose and site-local answers', async () => {
     // On a DNS64/NAT64 network an AAAA-only name answers inside 64:ff9b::/96,
     // and the translator delivers to the IPv4 address in its low 32 bits.
+    // Deprecated 6to4 (2002::/16) is refused regardless of embedded IPv4.
     for (const address of [
       '64:ff9b::a00:1',
       '64:ff9b::169.254.169.254',
+      '64:ff9b::203.0.113.10',
       '64:ff9b:1::a00:1',
       '2002:a00:1::1',
       '2002:c0a8:10a::1',
+      '2002:5db8:d822::1',
+      '100::1',
+      '100:0:0:1::1',
+      '2001:db8::1',
+      '2001:2::1',
       'fec0::1',
     ]) {
       const error = await refusal([{ address, family: 6 }]);
@@ -1810,11 +1863,31 @@ describe('upstream destination policy — DNS resolution', () => {
     }
   });
 
-  it('accepts NAT64 and 6to4 answers whose IPv4 address is public', async () => {
+  it('refuses reserved IPv4 documentation and 6to4-relay answers and accepts public 192.0.x.x', async () => {
+    for (const address of [
+      '192.0.0.1',
+      '192.0.2.1',
+      '192.88.99.1',
+      '198.51.100.1',
+      '203.0.113.10',
+    ]) {
+      const error = await refusal([{ address, family: 4 }]);
+      assert.deepEqual(
+        (error.details as { resolved: string[] }).resolved,
+        [address],
+        `${address} must be refused`,
+      );
+    }
     await check([
-      { address: '64:ff9b::5db8:d822', family: 6 },
-      { address: '2002:5db8:d822::1', family: 6 },
+      { address: '192.0.78.24', family: 4 },
+      { address: '192.0.1.1', family: 4 },
+      { address: '192.0.0.9', family: 4 },
+      { address: '192.0.0.10', family: 4 },
     ]);
+  });
+
+  it('accepts NAT64 answers whose IPv4 address is public', async () => {
+    await check([{ address: '64:ff9b::5db8:d822', family: 6 }]);
   });
 
   it('refuses a mixed answer set: one private address is enough', async () => {

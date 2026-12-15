@@ -1,6 +1,8 @@
 import { useNavigate } from '@tanstack/react-router';
 import { useState, type ReactElement } from 'react';
+import { MAX_THREAD_SUBJECT_LENGTH } from '@ferrum-nexus/shared';
 import { useCreateThread } from '../../hooks/useThreads';
+import { characterLength, truncate } from '../../lib/format';
 import { useToast } from '../../stores/toast';
 import { Button } from '../ui/Button';
 import { Dialog } from '../ui/Dialog';
@@ -27,7 +29,10 @@ export function StartThreadDialog({
   defaultSubject = '',
   recipientLabel,
 }: StartThreadDialogProps): ReactElement {
-  const [subject, setSubject] = useState(defaultSubject);
+  // A suggested subject is cut to fit, so one built from a long API name is
+  // still one the server accepts.
+  const fallbackSubject = truncate(defaultSubject || 'New conversation', MAX_THREAD_SUBJECT_LENGTH);
+  const [subject, setSubject] = useState(fallbackSubject);
   const [body, setBody] = useState('');
   const createThread = useCreateThread();
   const navigate = useNavigate();
@@ -36,7 +41,7 @@ export function StartThreadDialog({
   const submit = (): void => {
     createThread.mutate(
       {
-        subject: subject.trim() || defaultSubject || 'New conversation',
+        subject: subject.trim() || fallbackSubject,
         body: body.trim(),
         recipient_user_id: recipientUserId,
         api_id: apiId,
@@ -52,6 +57,10 @@ export function StartThreadDialog({
     );
   };
 
+  // Counted in code points, as the server counts it.
+  const subjectLength = characterLength(subject.trim());
+  const subjectTooLong = subjectLength > MAX_THREAD_SUBJECT_LENGTH;
+
   return (
     <Dialog
       open={open}
@@ -66,7 +75,7 @@ export function StartThreadDialog({
           <Button
             variant="primary"
             loading={createThread.isPending}
-            disabled={body.trim().length === 0}
+            disabled={body.trim().length === 0 || subjectTooLong}
             onClick={submit}
           >
             <Icon name="send" className="h-4 w-4" />
@@ -80,7 +89,12 @@ export function StartThreadDialog({
           label="Subject"
           required
           hint="A short line describing what you need; it heads the conversation."
-          placeholder={defaultSubject || 'New conversation'}
+          placeholder={fallbackSubject}
+          error={
+            subjectTooLong
+              ? `At most ${MAX_THREAD_SUBJECT_LENGTH} characters (${subjectLength} now).`
+              : null
+          }
           value={subject}
           onChange={(event) => setSubject(event.target.value)}
         />

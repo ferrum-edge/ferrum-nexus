@@ -110,6 +110,7 @@ describe('API route security over a listening socket', () => {
   let webDist: string;
   let port: number;
   const mutations = new Map<string, { method: string; url: string }>();
+  const reads = new Set<string>();
 
   before(async () => {
     webDist = await mkdtemp(join(tmpdir(), 'nexus-api-routing-'));
@@ -126,6 +127,8 @@ describe('API route security over a listening socket', () => {
         for (const method of Array.isArray(route.method) ? route.method : [route.method]) {
           if (!['GET', 'HEAD', 'OPTIONS'].includes(method)) {
             mutations.set(`${method} ${route.url}`, { method, url: route.url });
+          } else if (method === 'GET') {
+            reads.add(route.url);
           }
         }
       });
@@ -302,6 +305,33 @@ describe('API route security over a listening socket', () => {
     }
   });
 
+  it('answers an anonymous read only on the routes docs/security.md names (#829)', async () => {
+    // The "Anonymous internet" row of the threat model: branding, health, and
+    // the sign-in page's CAPTCHA and single sign-on configuration. The SSO
+    // start and callback are browser navigations, not reads.
+    const answered: string[] = [];
+    const other: string[] = [];
+    const apiReads = [...reads].filter((url) => url.startsWith('/api/') && !url.includes('*'));
+    assert.ok(apiReads.length >= 30, 'the full read route inventory was captured');
+    for (const url of apiReads) {
+      if (url.startsWith('/api/auth/sso/:provider/')) continue;
+      const path = url.replace(ROUTE_PARAMETER, '00000000-0000-4000-8000-000000000001');
+      const response = await socketRequest(port, 'GET', path, {});
+      if (response.statusCode < 400) answered.push(url);
+      // Everything else is refused for want of a session, not for a missing
+      // row or a bad parameter, which could hide a route left unguarded.
+      else if (response.statusCode !== 401) other.push(`${url} ${response.statusCode}`);
+    }
+    assert.deepEqual(other, []);
+    assert.deepEqual(answered.sort(), [
+      '/api/auth/captcha',
+      '/api/auth/sso',
+      '/api/branding',
+      '/api/health',
+      '/api/health/edge',
+    ]);
+  });
+
   it('covers every registered mutating API method and route before its handler', async () => {
     const protectedRoutes = [...mutations.values()].filter(
       ({ url }) => !EXEMPT_POSTS.includes(url) && url !== '/api' && url !== '/api/*',
@@ -416,6 +446,27 @@ describe('API route security over a listening socket', () => {
       );
     }
     assert.deepEqual(await snapshot(), before);
+  });
+
+  it('sets no CORS headers, even for its own public origin (#836)', async () => {
+    // .env.example: NEXUS_PUBLIC_URL builds links; the portal is same-origin
+    // and has no CORS layer, so no Origin is ever granted cross-origin access.
+    for (const origin of [harness.config.publicUrl, 'https://elsewhere.example.test']) {
+      const preflight = await socketRequest(port, 'OPTIONS', '/api/users/me', {
+        origin,
+        'access-control-request-method': 'PATCH',
+        cookie: admin.cookieHeader,
+      });
+      assertError(preflight, 404, 'NOT_FOUND');
+      const read = await socketRequest(port, 'GET', '/api/health', { origin });
+      assert.equal(read.statusCode, 200, read.body);
+      for (const response of [preflight, read]) {
+        const cors = Object.keys(response.headers).filter((name) =>
+          name.startsWith('access-control-'),
+        );
+        assert.deepEqual(cors, [], `${origin}: ${cors.join(', ')}`);
+      }
+    }
   });
 
   it('answers API misses with JSON and preserves the SPA boundary', async () => {

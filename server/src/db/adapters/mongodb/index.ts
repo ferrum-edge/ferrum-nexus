@@ -1716,8 +1716,9 @@ export async function ensureMongoSchema(
         const held = await locks.findOne({ _id: SCHEMA_LOCK_ID });
         throw schemaBusyError(
           'MongoDB',
-          ` (taken ${str(held?.acquired_at)}). If no migrator is running (one crashed), clear ` +
-            'it with the migrate command and --force-unlock',
+          ` (taken ${str(held?.acquired_at)})`,
+          'If no migrator is running (one crashed), clear the lock with the migrate command ' +
+            'and --force-unlock.',
         );
       }
       return async (): Promise<void> => {

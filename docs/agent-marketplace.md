@@ -11,7 +11,7 @@ The MCP contract Nexus uses (the OpenAPI bridge, ACL-group tool grants and MCP
 governance) was first published in
 [Edge v0.9.10](https://github.com/ferrum-edge/ferrum-edge/releases/tag/v0.9.10), whose
 tag resolves to `ee040d5e3281fde424aa65f5b18004852c5b53b0`; the source links below
-point at that release. `v1.0.0` pins Edge `v1.0.1` in
+point at that release. `v1.1.0` pins Edge `v1.1.0` in
 [`release/compatibility.env`](../release/compatibility.env). The packaged acceptance suite
 runs the agent journeys against the pinned image.
 
@@ -75,6 +75,8 @@ Nexus embeds `openapi_validator` with `enforcement_mode: block`, request/respons
 validation false, `fail_on_unknown_operation: true`, literal-prefix operation
 matchers and `bypass.paths` containing only the anchored exact MCP endpoint.
 This preserves the REST route gate while the MCP gateway claims that endpoint.
+Turning agents off rebuilds the validator without any `bypass`, so the endpoint is
+then refused with `400` like every other undeclared path.
 The governor, shield and budget each have an exact-path trigger. Transcript audit
 sinks and remote approval configuration remain operator-owned.
 
@@ -101,6 +103,13 @@ tool. The release's
 [refusal path](https://github.com/ferrum-edge/ferrum-edge/blob/ee040d5e3281fde424aa65f5b18004852c5b53b0/src/plugins/rate_limiting.rs#L1025)
 and [response builder](https://github.com/ferrum-edge/ferrum-edge/blob/ee040d5e3281fde424aa65f5b18004852c5b53b0/src/plugins/rate_limiting.rs#L1398)
 define this behavior; an HTTP status alone cannot distinguish it from success.
+With Redis counters (`FERRUM_RATE_LIMIT_SYNC_MODE=redis`) the budget fails closed:
+while Redis is unreachable a `tools/call` is refused the same way, without
+executing the tool, but with `error.code: -32016` and message
+`MCP tool-call rate limit unavailable`
+([code](https://github.com/ferrum-edge/ferrum-edge/blob/ee040d5e3281fde424aa65f5b18004852c5b53b0/src/plugins/rate_limiting.rs#L124)).
+That is an operator problem, not an exhausted budget; discovery and REST calls
+keep working.
 Acceptance checks the entire error-only envelope, exactly 60 backend executions,
 repeated denials across downstream sessions, discovery without a charge and REST
 access after exhaustion. A second keyauth credential for the exhausted
@@ -158,6 +167,11 @@ explains a later mass rotation: once every tool hashes the whole document, any c
 outside `info` re-ids all of them. A
 `$ref: "#"` names the whole document, `info` included. Each fallback only folds in more
 than Edge publishes, so it can cost a re-approval but never carries a changed tool.
+Not every trigger is reachable through the pinned Edge: it refuses a spec with an
+external `$ref` or an internal `$ref` that names nothing (`EDGE_REJECTED_SPEC`), and
+a selected tool's output schema with a non-local `$id`. An anchor `$ref`, a
+`$dynamicRef`, a schema property named `$id` and the work budget are the fallbacks a
+published agent API can hit.
 Selections are validated (existing, unique operations and names, at most 256) before
 any hashing; validation reads each Path Item in place, resolving each reference node
 once, and cuts an operation's name and description to their limits before cleaning

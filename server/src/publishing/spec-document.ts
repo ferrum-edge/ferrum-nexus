@@ -93,7 +93,11 @@
  * docs/plugin_execution_order.md in the Ferrum Edge repository.
  */
 
-import { OPENAPI_OPERATION_METHODS, type SpecEnforcementLevel } from '@ferrum-nexus/shared';
+import {
+  MAX_PATH_ITEM_REF_HOPS,
+  OPENAPI_OPERATION_METHODS,
+  type SpecEnforcementLevel,
+} from '@ferrum-nexus/shared';
 
 import type { EdgeApiSpecDocument, EdgePluginConfig, EdgeProxy } from '../ferrum-admin/types.js';
 import { specInvalid } from '../lib/errors.js';
@@ -184,6 +188,16 @@ export function submittableProxyBody(proxy: EdgeProxy): Record<string, unknown> 
  * vendor extensions) is left exactly as uploaded.
  */
 const OPENAPI_OPERATION_KEYS = OPENAPI_OPERATION_METHODS;
+
+const TILDE_ONE = /~1/g;
+const TILDE_ZERO = /~0/g;
+
+/** An own member of an object or array, never an inherited one. */
+function ownMember(node: object, key: string): unknown {
+  return Object.prototype.hasOwnProperty.call(node, key)
+    ? (node as Record<string, unknown>)[key]
+    : undefined;
+}
 
 /** A plain object, i.e. something that could be an OpenAPI node. */
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -331,6 +345,720 @@ export function assertRoutesSubmittable(
   }
 }
 
+/** The URI the document's own same-document references resolve against. */
+const DOCUMENT_URI = 'https://document.nexus.invalid/openapi';
+
+/** Header parameters Edge's importer leaves out, and so never expands. */
+const UNEXPANDED_HEADERS: ReadonlySet<string> = new Set([
+  'accept',
+  'content-type',
+  'authorization',
+]);
+
+/** The longest of {@link UNEXPANDED_HEADERS}: a longer name is none of them. */
+const LONGEST_UNEXPANDED_HEADER = Math.max(...[...UNEXPANDED_HEADERS].map((name) => name.length));
+
+/** Schema keywords whose value is a map of schemas. */
+const SCHEMA_MAP_KEYWORDS: ReadonlySet<string> = new Set([
+  '$defs',
+  'definitions',
+  'properties',
+  'patternProperties',
+  'dependentSchemas',
+  'dependencies',
+]);
+
+/** Schema keywords whose value is a list of schemas. */
+const SCHEMA_LIST_KEYWORDS: ReadonlySet<string> = new Set([
+  'allOf',
+  'anyOf',
+  'oneOf',
+  'prefixItems',
+]);
+
+/** Schema keywords whose value is one schema (`items` may also be a list). */
+const SCHEMA_KEYWORDS: ReadonlySet<string> = new Set([
+  'items',
+  'additionalProperties',
+  'unevaluatedProperties',
+  'additionalItems',
+  'unevaluatedItems',
+  'contains',
+  'not',
+  'if',
+  'then',
+  'else',
+  'propertyNames',
+  'contentSchema',
+]);
+
+/**
+ * The subschemas a schema's own keywords hold (not its `$ref` target).
+ * `charge` is called once per keyword read.
+ */
+function schemaMembers(
+  schema: Record<string, unknown>,
+  charge: (steps?: number) => void,
+): unknown[] {
+  const members: unknown[] = [];
+  for (const [keyword, value] of Object.entries(schema)) {
+    charge();
+    if (SCHEMA_MAP_KEYWORDS.has(keyword) && isRecord(value)) {
+      for (const child of Object.values(value)) members.push(child);
+    } else if ((SCHEMA_LIST_KEYWORDS.has(keyword) || keyword === 'items') && Array.isArray(value)) {
+      for (const child of value) members.push(child);
+    } else if (SCHEMA_KEYWORDS.has(keyword)) {
+      members.push(value);
+    }
+  }
+  return members;
+}
+
+/** A percent escape, whatever the case of its hex digits. */
+const PERCENT_ESCAPE = /%[0-9a-f]{2}/gi;
+
+/**
+ * A URI without its fragment, its percent escapes upper-cased, as Edge keys a
+ * schema resource (`%2f` and `%2F` name the same one).
+ */
+function withoutFragment(uri: URL): string {
+  const copy = new URL(uri.href);
+  copy.hash = '';
+  return copy.href.replace(PERCENT_ESCAPE, (escape) => escape.toUpperCase());
+}
+
+/** Steps charged for reading `length` code units of a URI or a key. */
+function textSteps(length: number): number {
+  return 1 + (length >> 5);
+}
+
+/**
+ * Keys under which the importer's indexing finds a map of names (component
+ * names, status codes, media types, expressions), not an object's fixed
+ * fields. A name there, `example` or `schema` included, is only a name.
+ */
+const NAME_MAP_KEYS: ReadonlySet<string> = new Set([
+  'paths',
+  'webhooks',
+  'pathItems',
+  'responses',
+  'parameters',
+  'requestBodies',
+  'headers',
+  'content',
+  'mediaTypes',
+  'encoding',
+  'callbacks',
+  'links',
+  'securitySchemes',
+]);
+
+/**
+ * The members the cycle detector reads from a Reference Object (a Path Item,
+ * a parameter, a request body, a response, an encoding header) once its
+ * `$ref` chain is followed. Nothing else is carried through the chain.
+ */
+const DEREFERENCED_MEMBERS: readonly string[] = [
+  ...OPENAPI_OPERATION_KEYS,
+  'parameters',
+  'name',
+  'in',
+  'content',
+  'style',
+  'explode',
+  'schema',
+];
+
+/**
+ * Steps one {@link hasOperationReferenceCycle} call may take: node and
+ * keyword visits, reference hops, parameter merges. Far above what any
+ * document within the upload limit needs when it is not built to multiply
+ * work, so it only ever stops a hostile shape.
+ */
+export const REFERENCE_CYCLE_STEP_BUDGET = 4_000_000;
+
+/** Counts the work of one {@link hasOperationReferenceCycle} call. */
+export interface ReferenceCycleMeter {
+  /** Steps taken so far; the call adds to it. */
+  steps: number;
+  /** Steps allowed; {@link REFERENCE_CYCLE_STEP_BUDGET} when omitted. */
+  readonly budget?: number;
+}
+
+/**
+ * The longest URI, anchor, reference or parameter name or location the
+ * detector keys a map by. V8 hashes a string longer than 16,383 code units by
+ * its length alone, so many such keys of one length would make every lookup
+ * compare them all; a document with a longer one is not checked (as when the
+ * budget runs out). No real document comes near it.
+ */
+const MAX_KEY_TEXT = 4_096;
+
+/** Thrown inside the detector when it stops: its budget ran out, or a key was too long. */
+const GIVE_UP: unique symbol = Symbol('give up');
+
+/**
+ * Whether Edge's importer would re-enter a schema reference it is expanding:
+ * a recursive schema (`Category.children.items` → `Category`), a chain of
+ * components that loops, or a reference chain of request bodies, responses or
+ * parameters that loops. Edge refuses exactly that (`SchemaReferenceCycle`,
+ * `extract_operation_schemas` in its `admin/api_specs/extractor.rs`),
+ * whatever the enforcement level.
+ *
+ * It follows what the importer expands and nothing else, so a document Edge
+ * has accepted (and Nexus has deployed) is never reported, and is submitted
+ * exactly as before:
+ *
+ * - for each `paths` entry, through its Path Item `$ref`s: the parameters
+ *   left once the operation's override the Path Item's (same `name` and
+ *   `in`), except `Accept`, `Content-Type` and `Authorization` headers and
+ *   any written with `content` or with a `style` that is not a string or an
+ *   `explode` that is not a boolean, and each one's `schema`; the request
+ *   body's and each response's media type `schema`s, through their `$ref`s,
+ *   and the request body's multipart encoding header schemas;
+ * - within a schema, only the keywords that hold schemas (`properties`,
+ *   `items`, `allOf`, `not`, …), never `example`, `enum` or `default`;
+ * - a `$ref` resolved as Edge resolves one: against the base URI any `$id`
+ *   (in an OpenAPI 3.0 document, `id` when there is no `$id`) sets, a target
+ *   inside a nested resource keeping that resource's base; the fragment taken
+ *   from the reference as written and percent-decoded before it is split into
+ *   a JSON pointer; a plain-name fragment an `$anchor` (OpenAPI 3.1 and
+ *   later) or a fragment-only `$id`/`id` (OpenAPI 3.0); resources compared
+ *   with their percent escapes upper-cased; identifiers counted only where
+ *   they sit in a schema, never in an example (a component named `example`
+ *   is still a component).
+ *
+ * Iterative, so no nesting depth reaches the stack. Each node is indexed
+ * once, each schema walked once, each Reference Object's chain resolved once
+ * (memoised, reading only {@link DEREFERENCED_MEMBERS} through it, outermost
+ * first), and each operation, response map and media map expanded once, so
+ * the work grows with the document, not with how often its parts are
+ * referenced. A Path Item's parameters are merged once per operation they
+ * reach, which a document can multiply; every step is charged against
+ * `meter.budget` ({@link REFERENCE_CYCLE_STEP_BUDGET}), and a call that runs
+ * out, or meets a URI, anchor, reference or parameter name longer than
+ * {@link MAX_KEY_TEXT}, answers `false`: the document is submitted whole, as it was before
+ * this check existed, so the gateway decides, the selected enforcement is
+ * unchanged, and the answer for a given document never changes.
+ */
+export function hasOperationReferenceCycle(
+  document: Record<string, unknown>,
+  meter: ReferenceCycleMeter = { steps: 0 },
+): boolean {
+  const budget = meter.budget ?? REFERENCE_CYCLE_STEP_BUDGET;
+  const charge = (steps = 1): void => {
+    meter.steps += steps;
+    if (meter.steps > budget) throw GIVE_UP;
+  };
+  try {
+    return findOperationReferenceCycle(document, charge);
+  } catch (error) {
+    if (error === GIVE_UP) return false;
+    throw error;
+  }
+}
+
+function findOperationReferenceCycle(
+  document: Record<string, unknown>,
+  charge: (steps?: number) => void,
+): boolean {
+  /** `text`, to be used as a map key, or the end of the check when it is too long for one. */
+  const key = (text: string): string => {
+    if (text.length > MAX_KEY_TEXT) throw GIVE_UP;
+    return text;
+  };
+  // Edge reads `id` as an identifier and ignores `$anchor` in an OpenAPI 3.0
+  // document (JSON Schema draft 4 to 7), and the reverse in 3.1 and later.
+  const openapi = ownMember(document, 'openapi');
+  const legacy = typeof openapi === 'string' && openapi.startsWith('3.0.');
+  const identifier = (schema: Record<string, unknown>): string | undefined => {
+    const dollarId = ownMember(schema, '$id');
+    const value = dollarId === undefined && legacy ? ownMember(schema, 'id') : dollarId;
+    return typeof value === 'string' ? value : undefined;
+  };
+
+  // Every `$id` resource and `$anchor`, by absolute URI, indexed as Edge
+  // indexes them: only in schemas (a `schema`, a `schemas` or `definitions`
+  // map, and what their schema keywords hold), never in an `example`, so an
+  // identifier inside example data binds nothing. `enclosing` is the base each
+  // schema sits in, before its own `$id`: the base a `$ref` into it, through
+  // any enclosing resource, carries on with.
+  const resources = new Map<string, object>([[DOCUMENT_URI, document]]);
+  const anchors = new Map<string, object>();
+  const enclosing = new Map<object, string>();
+  const entries: { node: unknown; base: string }[] = [];
+  // `names`: the node is a map of names (see NAME_MAP_KEYS), each of whose
+  // values has fixed fields; every member of `components` is one.
+  const components = ownMember(document, 'components');
+  const structural: { node: unknown; names: boolean }[] = [{ node: document, names: false }];
+  const walked = new Set<object>();
+  while (structural.length > 0) {
+    charge();
+    const { node, names } = structural.pop()!;
+    if (typeof node !== 'object' || node === null || walked.has(node)) continue;
+    walked.add(node);
+    if (Array.isArray(node)) {
+      for (const child of node) structural.push({ node: child, names: false });
+      continue;
+    }
+    for (const [key, value] of Object.entries(node)) {
+      charge();
+      if (names) {
+        structural.push({ node: value, names: false });
+      } else if (key === 'example' || key === 'examples') {
+        continue;
+      } else if (key === 'schema') {
+        entries.push({ node: value, base: DOCUMENT_URI });
+      } else if ((key === 'schemas' || key === 'definitions') && isRecord(value)) {
+        for (const schema of Object.values(value))
+          entries.push({ node: schema, base: DOCUMENT_URI });
+      } else {
+        structural.push({ node: value, names: node === components || NAME_MAP_KEYS.has(key) });
+      }
+    }
+  }
+  // Indexed once per base it is reached with: a YAML alias may place one
+  // schema in two resources, where Edge sees two copies.
+  const indexed = new Map<object, Set<string>>();
+  while (entries.length > 0) {
+    charge();
+    const { node, base } = entries.pop()!;
+    if (!isRecord(node)) continue;
+    let bases = indexed.get(node);
+    if (bases === undefined) {
+      bases = new Set();
+      indexed.set(node, bases);
+    }
+    if (bases.has(base)) continue;
+    bases.add(base);
+    if (!enclosing.has(node)) enclosing.set(node, base);
+    let own = base;
+    const id = identifier(node);
+    if (id !== undefined) {
+      charge(textSteps(id.length + base.length));
+      let uri: URL | undefined;
+      key(id);
+      try {
+        uri = new URL(id, base);
+      } catch {
+        // Not a URI: Edge refuses the document for it anyway.
+      }
+      if (uri !== undefined) {
+        own = key(withoutFragment(uri));
+        if (!resources.has(own)) resources.set(own, node);
+        // A fragment-only `$id` (`id`) names a plain-name anchor (OpenAPI
+        // 3.0; a later document carrying one is refused by Edge anyway).
+        let name = '';
+        try {
+          name = key(decodeURIComponent(uri.hash.slice(1)));
+        } catch (error) {
+          if (error === GIVE_UP) throw error;
+        }
+        if (name !== '' && !anchors.has(`${own}#${name}`)) anchors.set(`${own}#${name}`, node);
+      }
+    }
+    const anchor = legacy ? undefined : ownMember(node, '$anchor');
+    if (typeof anchor === 'string') {
+      charge(textSteps(own.length + anchor.length));
+      if (!anchors.has(`${own}#${key(anchor)}`)) anchors.set(`${own}#${anchor}`, node);
+    }
+    for (const child of schemaMembers(node, charge)) entries.push({ node: child, base: own });
+  }
+
+  /** A `$ref` target and the base its own references resolve against. */
+  const resolve = (ref: string, base: string): { target: unknown; base: string } | null => {
+    // Split as Edge splits a reference: the fragment is what follows the
+    // first `#` as written, so URL parsing never trims or drops a character
+    // of it (tab, newline, a trailing space). Only a reference that starts
+    // with `#` is the base itself; any other, the empty one included, is
+    // resolved against it.
+    charge(textSteps(ref.length + base.length));
+    key(ref);
+    const hash = ref.indexOf('#');
+    const location = hash === -1 ? ref : ref.slice(0, hash);
+    let resource: string;
+    let fragment: string;
+    try {
+      resource = hash === 0 ? base : key(withoutFragment(new URL(location, base)));
+      fragment = hash === -1 ? '' : decodeURIComponent(ref.slice(hash + 1));
+    } catch (error) {
+      if (error === GIVE_UP) throw error;
+      return null;
+    }
+    const root = resources.get(resource);
+    if (root === undefined) return null;
+    let target: unknown = root;
+    if (fragment !== '' && !fragment.startsWith('/')) {
+      target = anchors.get(`${resource}#${fragment}`);
+      if (target === undefined) return null;
+    } else if (fragment !== '') {
+      for (const token of fragment.slice(1).split('/')) {
+        charge();
+        if (typeof target !== 'object' || target === null) return null;
+        target = ownMember(target, token.replace(TILDE_ONE, '/').replace(TILDE_ZERO, '~'));
+      }
+    }
+    const within =
+      typeof target === 'object' && target !== null ? enclosing.get(target) : undefined;
+    return { target, base: within ?? resource };
+  };
+
+  // A Reference Object (`requestBody`, a response, a parameter, a Path Item)
+  // through its `$ref` chain, siblings laid over the target as Edge does
+  // (outermost first), `cycle` when the chain comes back on itself within the
+  // hop limit, `null` when it breaks or runs past it. Each chain node is
+  // resolved once: its outcome, the hops to it and the members read through
+  // it are memoised, so many references into one chain cost one walk of it.
+  const CYCLE = Symbol('cycle');
+  type Chain =
+    | { kind: 'end'; hops: number; view: Record<string, unknown> }
+    | { kind: 'cycle'; hops: number }
+    | { kind: 'broken' };
+  const BROKEN: Chain = { kind: 'broken' };
+  const chains = new Map<object, Chain>();
+  const ownMembers = (node: Record<string, unknown>): [string, unknown][] => {
+    charge(DEREFERENCED_MEMBERS.length);
+    const members: [string, unknown][] = [];
+    for (const key of DEREFERENCED_MEMBERS) {
+      const value = ownMember(node, key);
+      if (value !== undefined) members.push([key, value]);
+    }
+    return members;
+  };
+  const chainOf = (start: Record<string, unknown>): Chain => {
+    const path: Record<string, unknown>[] = [];
+    const onPath = new Map<object, number>();
+    let current: unknown = start;
+    let tail: Chain;
+    for (;;) {
+      charge();
+      if (!isRecord(current)) {
+        tail = BROKEN;
+        break;
+      }
+      const known = chains.get(current);
+      if (known !== undefined) {
+        tail = known;
+        break;
+      }
+      const index = onPath.get(current);
+      if (index !== undefined) {
+        // `current` is where the loop closes: from any node on it the walk
+        // is back where it started after the loop's length in hops.
+        const loop: Chain = { kind: 'cycle', hops: path.length - index };
+        for (const node of path.slice(index)) chains.set(node, loop);
+        path.length = index;
+        tail = loop;
+        break;
+      }
+      const ref = ownMember(current, '$ref');
+      if (typeof ref !== 'string') {
+        tail = { kind: 'end', hops: 0, view: Object.fromEntries(ownMembers(current)) };
+        chains.set(current, tail);
+        break;
+      }
+      onPath.set(current, path.length);
+      path.push(current);
+      current = resolve(ref, DOCUMENT_URI)?.target;
+    }
+    for (let index = path.length - 1; index >= 0; index -= 1) {
+      const node = path[index]!;
+      if (tail.kind === 'end') {
+        tail = {
+          kind: 'end',
+          hops: tail.hops + 1,
+          view: Object.fromEntries([...Object.entries(tail.view), ...ownMembers(node)]),
+        };
+      } else if (tail.kind === 'cycle') {
+        tail = { kind: 'cycle', hops: tail.hops + 1 };
+      }
+      chains.set(node, tail);
+    }
+    return chains.get(start) ?? tail;
+  };
+  const dereference = (value: unknown): Record<string, unknown> | null | typeof CYCLE => {
+    charge();
+    if (!isRecord(value)) return null;
+    const chain = chainOf(value);
+    if (chain.kind === 'broken' || chain.hops > MAX_PATH_ITEM_REF_HOPS) return null;
+    return chain.kind === 'cycle' ? CYCLE : chain.view;
+  };
+
+  const roots: unknown[] = [];
+  // A media map, a response map and an operation expand the same way
+  // wherever they are reached from, so each is expanded once.
+  const expandedContent = new Set<object>();
+  const mediaSchemas = (holder: Record<string, unknown>): void => {
+    const content = ownMember(holder, 'content');
+    if (!isRecord(content) || expandedContent.has(content)) return;
+    expandedContent.add(content);
+    for (const media of Object.values(content)) {
+      charge();
+      if (isRecord(media)) roots.push(ownMember(media, 'schema'));
+    }
+  };
+  // A request body's media types also expand their multipart encoding
+  // headers (`encoding.<property>.headers`): each header's `schema`, or the
+  // `schema` of its one `content` media type. `cycle` as above.
+  const expandedEncodings = new Set<object>();
+  const encodingHeaderSchemas = (body: Record<string, unknown>): boolean => {
+    const content = ownMember(body, 'content');
+    if (!isRecord(content) || expandedEncodings.has(content)) return false;
+    expandedEncodings.add(content);
+    for (const media of Object.values(content)) {
+      charge();
+      if (!isRecord(media) || ownMember(media, 'schema') === undefined) continue;
+      const encoding = ownMember(media, 'encoding');
+      for (const property of isRecord(encoding) ? Object.values(encoding) : []) {
+        charge();
+        const headers = isRecord(property) ? ownMember(property, 'headers') : undefined;
+        for (const header of isRecord(headers) ? Object.values(headers) : []) {
+          const resolved = dereference(header);
+          if (resolved === CYCLE) return true;
+          if (resolved === null) continue;
+          roots.push(ownMember(resolved, 'schema'));
+          mediaSchemas(resolved);
+        }
+      }
+    }
+    return false;
+  };
+  const expandedResponses = new Set<object>();
+  const expandedOperations = new Set<object>();
+  // The Path Item parameter lists each operation was already merged with.
+  const mergedParameters = new Map<object, Set<unknown>>();
+  const paths = ownMember(document, 'paths');
+  // Edge walks every `paths` key, `x-` ones included.
+  for (const entry of isRecord(paths) ? Object.values(paths) : []) {
+    const item = dereference(entry);
+    if (item === CYCLE) return true;
+    if (item === null) continue;
+    const itemParameters = ownMember(item, 'parameters');
+    for (const method of OPENAPI_OPERATION_KEYS) {
+      charge();
+      const operation = ownMember(item, method);
+      if (!isRecord(operation)) continue;
+      let merged = mergedParameters.get(operation);
+      if (merged === undefined) {
+        merged = new Set();
+        mergedParameters.set(operation, merged);
+      }
+      if (!merged.has(itemParameters)) {
+        merged.add(itemParameters);
+        // By `name`, then `in`, keyed as Edge keys them: a non-string one is
+        // no name. Map keys, not a serialized pair, so a long name shared by
+        // many references is never copied per reference.
+        const parameters = new Map<string | null, Map<string | null, Record<string, unknown>>>();
+        for (const list of [itemParameters, ownMember(operation, 'parameters')]) {
+          for (const listed of Array.isArray(list) ? list : []) {
+            const parameter = dereference(listed);
+            if (parameter === CYCLE) return true;
+            if (parameter === null) continue;
+            const name = ownMember(parameter, 'name');
+            const location = ownMember(parameter, 'in');
+            const byName = typeof name === 'string' ? key(name) : null;
+            let byLocation = parameters.get(byName);
+            if (byLocation === undefined) {
+              byLocation = new Map();
+              parameters.set(byName, byLocation);
+            }
+            byLocation.set(typeof location === 'string' ? key(location) : null, parameter);
+          }
+        }
+        for (const parameter of [...parameters.values()].flatMap((byLocation) => [
+          ...byLocation.values(),
+        ])) {
+          charge();
+          const name = ownMember(parameter, 'name');
+          if (
+            ownMember(parameter, 'in') === 'header' &&
+            typeof name === 'string' &&
+            name.length <= LONGEST_UNEXPANDED_HEADER &&
+            UNEXPANDED_HEADERS.has(name.toLowerCase())
+          ) {
+            continue;
+          }
+          if (ownMember(parameter, 'content') !== undefined) continue;
+          // Edge leaves a parameter whose `style` is not a string, or whose
+          // `explode` is not a boolean, unvalidated before it reads the schema.
+          const style = ownMember(parameter, 'style');
+          const explode = ownMember(parameter, 'explode');
+          if (style !== undefined && typeof style !== 'string') continue;
+          if (explode !== undefined && typeof explode !== 'boolean') continue;
+          roots.push(ownMember(parameter, 'schema'));
+        }
+      }
+      if (expandedOperations.has(operation)) continue;
+      expandedOperations.add(operation);
+      const body = dereference(ownMember(operation, 'requestBody'));
+      if (body === CYCLE) return true;
+      if (body !== null) {
+        mediaSchemas(body);
+        if (encodingHeaderSchemas(body)) return true;
+      }
+      const responses = ownMember(operation, 'responses');
+      if (!isRecord(responses) || expandedResponses.has(responses)) continue;
+      expandedResponses.add(responses);
+      for (const response of Object.values(responses)) {
+        const resolved = dereference(response);
+        if (resolved === CYCLE) return true;
+        if (resolved !== null) mediaSchemas(resolved);
+      }
+    }
+  }
+
+  // Depth-first over schemas: a schema's subschemas, and its `$ref` target.
+  // Members alone never loop (a YAML alias cycle is refused on upload), so a
+  // loop is a reference re-entering a schema still open on the walk.
+  const subschemas = (
+    schema: Record<string, unknown>,
+    base: string,
+  ): { node: unknown; base: string }[] => {
+    if (Array.isArray(schema)) return [];
+    let own = base;
+    const id = identifier(schema);
+    if (id !== undefined) {
+      charge(textSteps(id.length + base.length));
+      try {
+        own = key(withoutFragment(new URL(key(id), base)));
+      } catch (error) {
+        // As above.
+        if (error === GIVE_UP) throw error;
+      }
+    }
+    const next = schemaMembers(schema, charge).map((node) => ({ node, base: own }));
+    const ref = ownMember(schema, '$ref');
+    if (typeof ref === 'string') {
+      const resolved = resolve(ref, own);
+      if (resolved !== null) next.push({ node: resolved.target, base: resolved.base });
+    }
+    return next;
+  };
+  // By schema and the base it is read against: a YAML alias may place one
+  // schema in two resources, where Edge expands two copies.
+  const OPEN = 1;
+  const DONE = 2;
+  const state = new Map<object, Map<string, typeof OPEN | typeof DONE>>();
+  const stateOf = (node: object, base: string): typeof OPEN | typeof DONE | undefined =>
+    state.get(node)?.get(base);
+  const mark = (node: object, base: string, value: typeof OPEN | typeof DONE): void => {
+    let byBase = state.get(node);
+    if (byBase === undefined) {
+      byBase = new Map();
+      state.set(node, byBase);
+    }
+    byBase.set(base, value);
+  };
+  const stack: {
+    node: object;
+    base: string;
+    next: { node: unknown; base: string }[];
+    index: number;
+  }[] = [];
+  for (const root of roots) {
+    charge();
+    if (!isRecord(root)) continue;
+    const rootBase = enclosing.get(root) ?? DOCUMENT_URI;
+    if (stateOf(root, rootBase) !== undefined) continue;
+    mark(root, rootBase, OPEN);
+    stack.push({ node: root, base: rootBase, next: subschemas(root, rootBase), index: 0 });
+    while (stack.length > 0) {
+      charge();
+      const frame = stack[stack.length - 1]!;
+      if (frame.index >= frame.next.length) {
+        mark(frame.node, frame.base, DONE);
+        stack.pop();
+        continue;
+      }
+      const { node: child, base } = frame.next[frame.index]!;
+      frame.index += 1;
+      if (!isRecord(child)) continue;
+      const seen = stateOf(child, base);
+      if (seen === OPEN) return true;
+      if (seen === DONE) continue;
+      mark(child, base, OPEN);
+      stack.push({ node: child, base, next: subschemas(child, base), index: 0 });
+    }
+  }
+  return false;
+}
+
+/**
+ * The provider's document reduced to what `routes` enforcement reads: which
+ * methods each path template has. Every operation becomes a stub with one
+ * `default` response, keeping only its `callbacks` (stubbed the same way,
+ * since a path may be a `$ref` to a callback's Path Item); Path Item
+ * parameter lists go (every `paths` entry, an `x-` one included, is read as a
+ * Path Item), and so does every `components` member but `pathItems` and
+ * `callbacks` (stubbed). No schema is left for the gateway to expand, and
+ * every Path Item a `$ref` may name is still there. The root keys and
+ * everything else on a Path Item stay, so the same templates, methods and
+ * references reach the importer.
+ *
+ * Used only for a document {@link hasOperationReferenceCycle} finds a loop
+ * in, and never for an agent deployment, whose tools are built from the
+ * operation schemas. The stored revision and the catalog document are not
+ * built from this copy.
+ */
+export function routeSkeleton(document: Record<string, unknown>): Record<string, unknown> {
+  const operations: ReadonlySet<string> = new Set(OPENAPI_OPERATION_KEYS);
+  // Every copy is built with `Object.fromEntries`, never by assignment, so a
+  // key such as `__proto__` stays a name.
+  const mapValues = (value: unknown, child: (key: string, member: unknown) => unknown): unknown =>
+    isRecord(value)
+      ? Object.fromEntries(Object.entries(value).map(([key, member]) => [key, child(key, member)]))
+      : value;
+  // A Callback Object: runtime expressions to Path Items, or a `$ref`.
+  const stubCallback = (callback: unknown): unknown =>
+    mapValues(callback, (key, member) =>
+      key === '$ref' || key.startsWith('x-') ? member : stubItem(member),
+    );
+  const stubOperation = (operation: Record<string, unknown>): Record<string, unknown> => {
+    const callbacks = ownMember(operation, 'callbacks');
+    return {
+      responses: { default: { description: 'Route only' } },
+      ...(isRecord(callbacks)
+        ? { callbacks: mapValues(callbacks, (_name, callback) => stubCallback(callback)) }
+        : {}),
+    };
+  };
+  const stubItem = (item: unknown): unknown =>
+    isRecord(item)
+      ? Object.fromEntries(
+          // A parameter list goes; anything else under `parameters` is no
+          // parameter list (Edge refuses one beside an operation) and may be
+          // what another path's `$ref` points into, so it stays.
+          Object.entries(item)
+            .filter(([key, value]) => key !== 'parameters' || !Array.isArray(value))
+            .map(([key, value]) => [
+              key,
+              operations.has(key) && isRecord(value) ? stubOperation(value) : value,
+            ]),
+        )
+      : item;
+  // Edge's importer reads every `paths` entry as a Path Item, an `x-` one
+  // included, so each is stubbed (one with no operations comes out equal).
+  const stubItems = (items: unknown): unknown => mapValues(items, (_name, item) => stubItem(item));
+  const components = ownMember(document, 'components');
+  const kept: [string, unknown][] = [];
+  if (isRecord(components)) {
+    const pathItems = ownMember(components, 'pathItems');
+    const callbacks = ownMember(components, 'callbacks');
+    if (pathItems !== undefined) kept.push(['pathItems', stubItems(pathItems)]);
+    if (callbacks !== undefined) {
+      kept.push(['callbacks', mapValues(callbacks, (_name, callback) => stubCallback(callback))]);
+    }
+  }
+  return Object.fromEntries(
+    Object.entries(document).flatMap(([key, value]): [string, unknown][] => {
+      if (key === 'paths') return [[key, stubItems(value)]];
+      if (key === 'webhooks') return [[key, stubItems(value)]];
+      if (key !== 'components') return [[key, value]];
+      return kept.length === 0 ? [] : [[key, Object.fromEntries(kept)]];
+    }),
+  );
+}
+
 /** Inputs beyond the provider's document. */
 export interface RoutesSpecDocumentOptions {
   /**
@@ -345,7 +1073,7 @@ export interface RoutesSpecDocumentOptions {
 /**
  * The document Nexus submits to `POST` / `PUT /api-specs`.
  *
- * Three edits to the provider's own document, and nothing else:
+ * Three edits to the provider's own document, and one reduction:
  *
  * 1. every root `x-ferrum-*` key is **stripped**. A provider's document is
  *    input, not configuration: one that shipped its own `x-ferrum-proxy` would
@@ -356,7 +1084,11 @@ export interface RoutesSpecDocumentOptions {
  *    exactly once to the operation matchers (see the module docblock),
  *    and every **nested** `servers` is stripped so nothing can override that
  *    replacement back to a path no client can reach;
- * 3. `x-ferrum-proxy` and `x-ferrum-validate` are stamped on.
+ * 3. `x-ferrum-proxy` and `x-ferrum-validate` are stamped on;
+ * 4. a document with a schema reference cycle ({@link hasOperationReferenceCycle}),
+ *    which Edge's importer refuses even though `routes` validates no schema,
+ *    is submitted as its {@link routeSkeleton} when no agent deployment needs
+ *    the schemas. Every other document is submitted whole, as before.
  *
  * ## What the `servers` strip reaches, and what it deliberately does not
  *
@@ -398,7 +1130,15 @@ export function routesSpecDocument(
     if (key.startsWith('x-ferrum-')) continue;
     submitted[key] = value;
   }
-  const rewritten = rewriteSpecServers(submitted, '/');
+  // Edge expands every operation schema however little it enforces, and
+  // refuses a recursive one. `routes` reads only paths and methods, so a
+  // document with a reference cycle is submitted as its route skeleton
+  // (issue #856). Agents build their tools from the schemas and need it whole.
+  const routable =
+    !options.agentDeployment && hasOperationReferenceCycle(submitted)
+      ? routeSkeleton(submitted)
+      : submitted;
+  const rewritten = rewriteSpecServers(routable, '/');
   rewritten['x-ferrum-proxy'] = options.proxy;
   rewritten['x-ferrum-validate'] = { ...ROUTES_VALIDATE_EXTENSION };
   if (options.agentDeployment) {

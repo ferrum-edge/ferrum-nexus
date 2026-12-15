@@ -347,6 +347,7 @@ import {
   routesSpecDocument,
   submittableProxyBody,
 } from './spec-document.js';
+import { isExactHttpOrigin } from './cors-origins.js';
 import {
   assertJournalAuthorityFormat,
   deleteRecoveryJournal,
@@ -356,7 +357,6 @@ import {
   writeRecoveryJournal,
 } from './recovery-storage.js';
 
-const SCHEME_ORIGIN = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^*\s]+$/;
 const REGEX_SPECIAL_CHARACTERS = /[\\.+*?()|[\]{}^$#&\-~]/g;
 
 /** What a spec revision's gateway-and-store step committed. */
@@ -810,7 +810,7 @@ export function proxyAllowedMethods(
 export function wsOriginsFor(cors: CorsConfig | null): string[] {
   if (!cors || cors.enforce_websocket_origins === false) return [];
   if (cors.allowed_origins.includes('*')) return [];
-  return cors.allowed_origins.filter((origin) => SCHEME_ORIGIN.test(origin));
+  return cors.allowed_origins.filter(isExactHttpOrigin);
 }
 
 /** The proxy fields the three timeout settings map onto. */
@@ -1107,9 +1107,20 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
     getGatewayPublicUrls: () => settings.listGatewayPublicUrls(),
   };
 
+  /**
+   * Refuse a caller who neither owns `api` nor administers the portal.
+   *
+   * A `private` API answers such a caller exactly as an unknown id does
+   * (`404`, the same body `loadApi` gives), so `/api/apis/:id` and every route
+   * under it cannot confirm that a private API exists (ferrum-nexus#811). Only
+   * the owner and administrators reach these routes, so the refusal does not
+   * depend on the caller's grants or viewer authorizations. `public` and
+   * `internal` APIs keep the explanatory `403`: their existence is no secret.
+   */
   function assertCanAdminister(actor: UserRecord, api: ApiRecord): void {
     if (api.owner_user_id === actor.id) return;
     if (roleAtLeast(actor.role, 'admin')) return;
+    if (api.visibility === 'private') throw notFound('API', api.id);
     throw forbidden('Only the API owner or an administrator can change this API');
   }
 
@@ -6387,7 +6398,16 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
 
   /* ── Spec-owned proxies (`routes` mode) ───────────────────────────────── */
 
-  /** Carry generated resource/config fields; the owner alone regenerates operation schemas. */
+  /**
+   * Carry generated resource/config fields; the owner alone regenerates operation schemas.
+   *
+   * Every caller builds an API with agents off, whose route gate has no
+   * exemption: `bypass` is dropped. The live validator may still be the one an
+   * agents-on build wrote, whose bypass let the MCP endpoint past the gate for
+   * `mcp_gateway` to claim. With no `mcp_gateway` left, carrying it would
+   * forward that path to the backend undeclared. {@link deploymentMatches}
+   * likewise refuses any bypass on an agents-off validator.
+   */
   function preserveRouteValidator(
     document: Record<string, unknown>,
     plugins: EdgePluginConfig[],
@@ -6402,6 +6422,7 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
     if (!validator) return document;
     const config = { ...(validator.config as Record<string, unknown>) };
     delete config.operations;
+    delete config.bypass;
     return {
       ...document,
       'x-ferrum-plugins': [
