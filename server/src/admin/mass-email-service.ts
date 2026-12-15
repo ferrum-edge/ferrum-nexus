@@ -64,6 +64,7 @@
 import { createHash } from 'node:crypto';
 
 import {
+  audienceFilterNarrows,
   escapeHtml,
   type MassEmailAudience,
   type MassEmailRequest,
@@ -340,6 +341,14 @@ export function createMassEmailService(deps: MassEmailServiceDeps): MassEmailSer
       }
       case 'filtered':
       default: {
+        // The routes refuse this already; the service repeats it so no caller
+        // can reach "every active account" through a filter that names none.
+        if (!audienceFilterNarrows(audience)) {
+          throw validationFailed(
+            "A filtered audience needs some roles (not all), an organization or status 'disabled'; " +
+              "use scope 'all' for every active account",
+          );
+        }
         const filter: UserFilter = {
           status: audience.status ?? 'active',
           ...(audience.roles && audience.roles.length > 0 ? { roles: audience.roles } : {}),

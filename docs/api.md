@@ -1567,14 +1567,22 @@ _admin_ — enqueues **one outbox row per recipient**, never a BCC blast.
 | `subject`           | string                            | 1–300                                                            |
 | `body_html`         | string                            | optional, ≤ 100 000; at least one of html/text must be non-empty |
 | `body_text`         | string                            | optional, ≤ 100 000                                              |
-| `audience.scope`    | `all` \| `filtered` \| `explicit` | `all` ignores the filters below                                  |
-| `audience.roles`    | Role[]                            | `filtered` only                                                  |
+| `audience.scope`    | `all` \| `filtered` \| `explicit` | `all` takes no other audience field                              |
+| `audience.roles`    | Role[]                            | `filtered` only; any of these roles                              |
 | `audience.status`   | `active` \| `disabled`            | `filtered` only; default `active`                                |
 | `audience.org_id`   | id                                | `filtered` only                                                  |
-| `audience.user_ids` | id[] (≤ 5000)                     | required and non-empty for `explicit`                            |
+| `audience.user_ids` | id[] (1–5000)                     | `explicit` only, and required there                              |
 | `idempotency_key`   | string, 8–128                     | reuse makes the send at-most-once                                |
 
-`all` and `explicit` only ever reach **active** accounts.
+`all` and `explicit` only ever reach **active** accounts. The body and the
+audience are strict: any other field, or a field the scope does not take (a
+filter under `all`, `roles` beside `user_ids`), is `400 VALIDATION_FAILED`
+with `details` naming it, before anything is resolved or queued. A misspelt
+filter such as `orgId` can therefore never widen a send to every account. A
+`filtered` audience must narrow it: `roles` naming some but not every role,
+an `org_id` or `status: "disabled"`; `{ "scope": "filtered" }` alone, with only
+`status: "active"`, or with every role, is `400` — send every active account
+with `scope: "all"`.
 
 ```json
 { "enqueued": 240, "recipients": 251, "batch_id": "c3f0…" }
@@ -1627,8 +1635,9 @@ Three bounds are checked before anything is written, each refused with
 `0` disables any of them. With `NEXUS_RATE_LIMIT_ENABLED`, the route also allows
 10 requests per minute per account (`429 RATE_LIMITED`).
 
-Errors: `400 VALIDATION_FAILED` (empty subject/body, an audience that matches
-nobody, one message too large for a 4 MiB chunk on its own),
+Errors: `400 VALIDATION_FAILED` (empty subject/body, an unknown or
+misplaced field, a `filtered` audience that narrows nothing, an audience that
+matches nobody, one message too large for a 4 MiB chunk on its own),
 `429 QUOTA_EXCEEDED` (above), `409 CONFLICT` (contention, another campaign from
 the same administrator still in flight, or a reused key; `batch_id` always,
 `enqueued` once queueing started, and `reason` for a reused key, in
@@ -1715,8 +1724,9 @@ including yourself), `409 CONFLICT` (disabling yourself otherwise).
 #### `POST /api/admin/god/broadcast`
 
 Body: `subject` (1–300), `body` (1–20 000), `audience` (the `MassEmailAudience`
-of [mass email](#post-apiadminmass-email)), optional `send_email` (boolean),
-optional `idempotency_key` (8–128).
+of [mass email](#post-apiadminmass-email), strict in the same way), optional
+`send_email` (boolean), optional `idempotency_key` (8–128). Any other field is
+`400 VALIDATION_FAILED`.
 
 ```json
 { "notified": 251, "emails_enqueued": 251, "threads_created": 88, "delivered": 251, "failed": 0 }
@@ -1742,7 +1752,8 @@ attempt still counts; `god.broadcast_complete` follows with the counts.
 Broadcast messages carry `broadcast: true` and do not count against the
 sender's daily message budget.
 
-Errors: `400 VALIDATION_FAILED` (empty subject/body, or an audience matching
+Errors: `400 VALIDATION_FAILED` (empty subject/body, an unknown or misplaced
+field, a `filtered` audience that narrows nothing, or an audience matching
 nobody), `429 QUOTA_EXCEEDED` (either ceiling; `details` names the limit,
 audience size and setting), `409 CONFLICT` (another broadcast from this
 account has held its lease for more than 30 seconds — retry).

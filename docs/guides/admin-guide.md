@@ -441,7 +441,10 @@ is audited as `admin.template_reset`.
 | **Filtered**          | Any combination of **Roles**, **Account status** and **Organization**. |
 | **Specific accounts** | Accounts you pick with **Find an account**, up to 5000.                |
 
-Under **Filtered**, leave every role unticked to include all roles.
+Under **Filtered**, leave every role unticked to include all roles. A filtered
+audience must narrow the send: tick some roles (not all four), choose an
+organization or choose **Disabled accounts**. Until it does, **Send** stays unavailable; to reach every
+active account, choose **Everyone**.
 **Admin and Super Admin are separate roles**: ticking only Admin misses every
 super admin. **All administrative roles** ticks both.
 

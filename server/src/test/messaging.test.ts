@@ -242,7 +242,6 @@ describe('messaging access follows the current role, not the thread’s creator'
         subject: 'Maintenance window',
         body: 'The gateway is unavailable on Sunday.',
         audience: { scope: 'all' },
-        reason: 'Maintenance window',
       },
     });
     assert.equal(broadcast.statusCode, 200, broadcast.body);
