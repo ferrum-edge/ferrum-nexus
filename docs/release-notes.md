@@ -54,7 +54,8 @@ API and an authenticated request through the gateway.
   Edge together, upgrade Edge (control plane, then every data plane, in one window), run
   the `v1.2.0` migrate command, and start Nexus; see
   [Upgrading to Edge v1.2.0](operations.md#upgrading-to-edge-v120), which also covers
-  `v1.0.0`.
+  `v1.0.0`. On the Compose stack, build the new Nexus image: `docker compose up -d`
+  does not ([Upgrading the Compose stack](operations.md#upgrading-the-compose-stack)).
 - **Check before upgrading from `v1.1.0`.** Edge `v1.2.0` refuses more configurations, so
   validate the gateway's with the new binary first. Nexus `v1.2.0` refuses some email sender
   spellings that `v1.1.0` accepted ([Email](operations.md#email)), sends the built-in email

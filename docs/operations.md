@@ -893,7 +893,9 @@ backup's `namespace_registry` section. What changes for Nexus when moving from
 
 Edge `v1.2.0` also refuses a proxy `backend_path` with a query, a fragment or
 whitespace, and a plugin config without `config` for more plugins. Nexus writes
-neither, so only resources written by hand need checking.
+neither, so only resources written by hand need checking. A stored proxy with
+such a path keeps serving as before, but Edge answers `400` to the next write to
+it until the path is corrected, and refuses to restore a backup that holds it.
 
 Procedure, following [upgrading Nexus](#upgrading-nexus):
 
@@ -901,7 +903,16 @@ Procedure, following [upgrading Nexus](#upgrading-nexus):
    - Run the new Edge binary's `ferrum-edge validate` with the gateway's
      production settings, and `ferrum-edge validate -m database --backup <file>`
      (`-m cp` on a control plane) on a recent `GET /backup` export. Fix what
-     either refuses.
+     either refuses. The command does not print the id of a refused proxy or
+     upstream. This lists those whose path has a query, a fragment or
+     whitespace:
+
+     ```bash
+     jq -r '(.proxies[] | select((.backend_path // "") | test("[?#\\s]"))),
+            (.upstreams[] | select(any(.targets[]; (.path // "") | test("[?#\\s]"))))
+            | .id' ferrum-backup.json
+     ```
+
    - Check every API with a wildcard CORS policy and `allow_credentials: true`,
      as described above.
    - Check that `NEXUS_EMAIL_FROM` and the stored From address do not use a
@@ -919,7 +930,9 @@ Procedure, following [upgrading Nexus](#upgrading-nexus):
    upgrade.
 3. **Upgrade Edge to `v1.2.0`** in place on the same database, the control
    plane first and then every data plane immediately afterwards.
-4. **Move Nexus to `v1.2.0`**: run its migrate command
+4. **Move Nexus to `v1.2.0`** (on the Compose stack, build its image first;
+   steps 3 and 4 are then the block in
+   [Upgrading the Compose stack](#upgrading-the-compose-stack)): run its migrate command
    (`node server/dist/db/migrate-cli.js`; it adds no migrations and prints
    `Schema ready (driver: …).`), start Nexus on every instance, and check
    `GET /api/health/edge` as an admin.
@@ -1808,10 +1821,10 @@ it.
 
 Never edit `schema_migrations` to get past a refusal: Nexus would then run
 against, or apply migrations over, a schema it was not written for. Do not point
-an older release at a database a newer one upgraded either: from `v0.6.0` on, it
-refuses such a database. Give Nexus a dedicated database; creating the schema in
-one that already holds unrelated tables or indexes with the same names is not
-supported.
+an older release at a database a newer one used either: from `v0.6.0` on, it
+refuses a database with migrations it does not know. Give Nexus a dedicated
+database; creating the schema in one that already holds unrelated tables or
+indexes with the same names is not supported.
 
 #### Upgrading Nexus
 
@@ -1832,8 +1845,10 @@ supported.
 2. Stop every Nexus instance.
 3. **Back up Nexus and Edge together**, as one point in time, and record their
    secrets ([§5](#5-backup-and-restore)). This backup is your rollback:
-   migrations only move forward, and the release you are leaving refuses the
-   upgraded database.
+   migrations only move forward, and a release refuses a database with
+   migrations it does not know. After an upgrade without migrations the
+   release you are leaving still opens the database, but that is not
+   supported either: restore the backup.
 4. If the new release pairs with a newer Edge release, upgrade Edge now, the
    control plane and every data plane together.
 5. Apply the migrations once from the **new** image with the production
@@ -1865,6 +1880,34 @@ supported.
    and the release's migrations with their checksums, an administrator can
    sign in, and a known client can call an API through the gateway (see
    [verifying a restore](#verifying-a-restore)).
+
+#### Upgrading the Compose stack
+
+The [Compose example](#compose) builds the Nexus image from your checkout, and
+`docker compose up -d` does not rebuild it. Without the `build` below, the old
+release keeps running after the checkout, and its migrate command reports the
+schema as ready too.
+
+Do steps 1 to 3 above first (`docker compose stop nexus` stops the portal). Then,
+from the repository root, in a shell that has the stack's own four secrets
+exported (do not generate new ones):
+
+```bash
+git checkout --detach v1.2.0
+cp docker/docker-compose.example.yml docker-compose.yml
+set -a
+. ./release/compatibility.env
+set +a
+docker compose up -d ferrum-edge
+docker compose build nexus
+docker compose run --rm nexus node server/dist/db/migrate-cli.js
+docker compose up -d nexus
+```
+
+The `cp` replaces your `docker-compose.yml`; carry over any changes you made to
+it. The gateway answers nothing for the few seconds its container is replaced.
+To roll back, restore the paired backup as described below, and check out and
+build the old release in the same way.
 
 #### Upgrade failures and rollback
 
@@ -2560,7 +2603,8 @@ rotated in that window ([§12](#12-the-credential-mirror)).
   (including its Edge preflight checks), and only then cut over with
   [Upgrading to Edge v1.0.1](#upgrading-to-edge-v101) and move on with
   [Upgrading to Edge v1.2.0](#upgrading-to-edge-v120). Never restore into an
-  older release: it refuses a database a newer release upgraded.
+  older release: it refuses a database with migrations it does not know, and
+  is not supported on any other database a newer release used.
 - **Ferrum Edge:** restore into the Edge release that wrote it, or one Edge
   documents as compatible. Nexus is validated against the release pinned in
   [`release/compatibility.env`](../release/compatibility.env).
