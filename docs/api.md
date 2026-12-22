@@ -272,7 +272,7 @@ Example for an admin session:
 ```json
 {
   "status": "ok",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "uptime_seconds": 1284,
   "checked_at": "2026-08-31T09:12:44.117Z",
   "database": { "status": "ok", "latency_ms": 1, "error": null, "driver": "postgres" },
@@ -387,10 +387,10 @@ writes without changing that verdict. Egress policy schema 1 (Edge v0.9.12 and e
 `unsupported_egress_policy_schema`.
 See the
 [topology decision](operations.md#backend-egress-admission-and-the-public-only-guarantee).
-The published Edge v1.1.0 image and `contracts-edge-1.1.0` are pinned in
+The published Edge v1.2.0 image and `contracts-edge-1.2.0` are pinned in
 [`release/compatibility.env`](../release/compatibility.env) and
 [`contracts/ferrum-contracts/PIN`](../contracts/ferrum-contracts/PIN); see
-[upgrading to Edge v1.1.0](operations.md#upgrading-to-edge-v110).
+[upgrading to Edge v1.2.0](operations.md#upgrading-to-edge-v120).
 
 Whole-consumer metadata replacements pair complete server-only verification with
 the original strong row `If-Match`, using Edge's masked projection and hidden-type
@@ -2410,7 +2410,7 @@ IP.
   "latency_ms": { "p50": 7.5, "p95": 375, "p99": 475 },
   "backend": {
     "status": "healthy",
-    "detail": "The gateway's circuit breaker is closed; traffic is flowing to the backend."
+    "detail": "The gateway's circuit breaker is closed for target api.internal.example:443; traffic is flowing to the backend."
   }
 }
 ```

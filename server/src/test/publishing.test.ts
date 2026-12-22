@@ -4790,7 +4790,7 @@ describe('publishing', () => {
     });
 
     // docs/architecture.md, "Staged cutover": the publish write sequence. Edge
-    // v1.1.0 lists a proxy-scoped config in the proxy's `plugins[]` when it is
+    // v1.2.0 lists a proxy-scoped config in the proxy's `plugins[]` when it is
     // created, so the association write finds nothing to add and is skipped; a
     // gateway that does not still gets it, before the cutover (#828).
     for (const associateOnCreate of [true, false]) {

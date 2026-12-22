@@ -343,13 +343,23 @@ export const CONSUMER_KEYS = new Set([
 /**
  * Keys Edge's `prometheus_metrics` closed list names but its constructor
  * refuses (transaction-log schema customization applies only to log-shipping
- * plugins), with Edge v1.1.0's refusal.
+ * plugins), with Edge v1.2.0's refusal.
  */
 export const PROMETHEUS_METRICS_UNSUPPORTED_KEYS = ['schema', 'schema_ref'] as const;
 export const PROMETHEUS_METRICS_SCHEMA_UNSUPPORTED =
   'prometheus_metrics: `schema` / `schema_ref` is not supported ' +
   '(transaction-log schema customization applies only to log-shipping plugins; ' +
   'see docs/plugins.md)';
+
+/**
+ * A `Proxy.backend_path` Edge admits (v1.2.0, `is_backend_path_prefix`): no
+ * `?`, `#` or whitespace, since the forwarded path is appended to it as text.
+ */
+export const BACKEND_PATH_PREFIX = /^[^?#\s]*$/;
+/** Edge's refusal of any other `backend_path`. */
+export const BACKEND_PATH_PREFIX_REFUSAL =
+  'backend_path must be a path prefix: it must not contain `?`, `#` or whitespace ' +
+  '(query strings and fragments are not supported)';
 
 /** `Proxy.allowed_methods` entries, from the openapi enum. */
 export const PROXY_HTTP_METHODS = new Set([

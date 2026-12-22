@@ -69,7 +69,7 @@ function oneSpecSnapshot(document: Record<string, unknown> | string): EdgeDeploy
   return snapshot;
 }
 
-describe('published contracts-edge-1.1.0 deployment fixtures', () => {
+describe('published contracts-edge-1.2.0 deployment fixtures', () => {
   for (const contract of [
     { name: 'admin-deployment-snapshot/v2', accepts: isDeploymentSnapshot },
     { name: 'admin-deployment-mutation-acknowledgement', accepts: isDeploymentAcknowledgement },
@@ -172,6 +172,7 @@ describe('published contracts-edge-1.1.0 deployment fixtures', () => {
       'snapshot-too-large-not-started.json',
       'stale.json',
       'store-failure-not-committed.json',
+      'unsupported-store-not-started.json',
     ];
     const directory = 'fixtures/admin-deployment-mutation-acknowledgement/';
     for (const validity of ['valid', 'invalid']) {

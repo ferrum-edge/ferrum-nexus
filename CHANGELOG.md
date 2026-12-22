@@ -7,8 +7,44 @@ notes remain at their respective git tags.
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-22
+
+`v1.2.0` is a minor release of Ferrum Nexus on the 1.x line, paired with
+published Ferrum Edge `v1.2.0`
+([release](https://github.com/ferrum-edge/ferrum-edge/releases/tag/v1.2.0),
+source `409d89d65fa3df52f014e669d43735337dbd9865`, image
+`ferrumedge/ferrum-edge:v1.2.0@sha256:c9bc8fad24a31737db1e265c99f166a2ea313beea39e2bccb1d15ce374af7add`)
+and signed contract release `contracts-edge-1.2.0`
+(`119cafd9bb306fb0bad461cd97b5189134538935`). It adds no schema migrations. From `v1.1.0` on
+Edge `v1.1.0`, back up Nexus and Edge together, upgrade Edge in place (control
+plane first, then every data plane in the same window), run the migrate
+command and start Nexus; see
+[Upgrading to Edge v1.2.0](docs/operations.md#upgrading-to-edge-v120), which
+lists what to check first. The entries marked **Upgrade note** below refuse
+input that `v1.1.0` accepted.
+
 ### Changed
 
+- **Requires Ferrum Edge `v1.2.0`.** Pinned Ferrum Edge `v1.2.0`
+  (`409d89d65fa3df52f014e669d43735337dbd9865`) in `release/compatibility.env`
+  and re-vendored `contracts/ferrum-contracts/` from `contracts-edge-1.2.0`
+  (`119cafd9bb306fb0bad461cd97b5189134538935`, 157 pinned files). No contract schema has a new
+  major, and the shapes Nexus reads and the plugin configs it writes are
+  unchanged. The mock gateway and the acceptance suite now also hold Edge's
+  `backend_path` rule: no query, fragment or whitespace. The base paths Nexus
+  derives from an upstream URL already follow it.
+  **Upgrade note:** Edge `v1.2.0` refuses configurations and requests that
+  `v1.1.0` accepted. The ones that concern a portal are listed under
+  [Upgrading to Edge v1.2.0](docs/operations.md#upgrading-to-edge-v120).
+- **`168.63.129.16` is refused as a private upstream.** Edge `v1.2.0` counts this
+  Azure platform address as private when it serves public backends only, so
+  Nexus now refuses it when an API is published or its upstream changes, also
+  when a host name resolves to it or an IPv6 address carries it. The
+  neighbouring addresses stay public. **Upgrade note:** an API with that
+  upstream needs `NEXUS_ALLOW_PRIVATE_UPSTREAMS=true` on Nexus and the address
+  in `FERRUM_BACKEND_ALLOW_CIDRS` on the gateway.
+- The **Usage** card names the backend a circuit breaker guards, because Edge
+  `v1.2.0` reports it for the direct proxies Nexus writes.
 - **An email sender is refused by Nexus's own grammar, whatever Nodemailer reads.**
   `NEXUS_EMAIL_FROM` and the stored From address are now checked by that grammar alone before
   Nodemailer's parser is consulted as a second check, so a Nodemailer update can no longer make
@@ -45,10 +81,9 @@ notes remain at their respective git tags.
 
 ### Fixed
 
-- The packaged public-only DNS-rebinding fixture (`e2e/public-only`) passes again on the pinned
-  Edge v1.1.0. It required the egress refusal to carry `X-Gateway-Error: connection_failure`,
-  which that Edge labels `backend_error` (ferrum-edge/ferrum-edge#7645); it now accepts either
-  token and still requires the `502`, the delivered private answer and an untouched canary
+- The packaged public-only DNS-rebinding fixture (`e2e/public-only`) matches the pinned Edge
+  again. It requires the egress refusal to carry `X-Gateway-Error: connection_failure`, which
+  Edge `v1.2.0` sends and `v1.1.0` did not (ferrum-edge/ferrum-edge#7645)
   ([#845](https://github.com/ferrum-edge/ferrum-nexus/issues/845)).
 - **A YAML specification is read in time that grows with its size, whatever its shape.** Checking a
   mapping for repeated keys compared every pair of its keys, so a document with one very wide

@@ -563,7 +563,7 @@ config }` **and then associated**. A proxy-scoped config does not run until
 the proxy's own `plugins[]` lists `{ plugin_config_id }` for it. So every
 create is followed by an association step on the proxy, and every removal is
 preceded by a disassociation, both through `mutateProxy`. The association step
-writes only what is missing: Edge v1.1.0 already lists a proxy-scoped config
+writes only what is missing: Edge v1.2.0 already lists a proxy-scoped config
 when it creates it, so against it the step reads the proxy and writes nothing.
 
 **The portal owns configs by id, not by name.** `api_gateway_plugins` holds one
@@ -708,7 +708,7 @@ authorization (the holding account, not a reviewer) and the notice differ.
 Edge has no cross-resource transaction. `publish` creates the proxy, then each
 plugin config, then associates them all in **one** step: a single
 `PUT /proxies/{id}` when the gateway has not already listed them, none when it
-has (Edge v1.1.0; see [below](#the-listen-path-is-written-last)). If any
+has (Edge v1.2.0; see [below](#the-listen-path-is-written-last)). If any
 step fails it **rolls back what it created**, best effort, and rethrows: the
 proxy first (which cascades its configs, association rows and, for `routes`,
 the spec), then any config the cascade missed. Nexus rows are written last, so
@@ -756,7 +756,7 @@ is the final gateway call. `stagingListenPath()` mints
 | 2   | `POST /plugins/config` × N                          | `POST /plugins/config` × N                |
 | 3   | `PUT /proxies/{id}` — **cutover** to `/<ns>/<slug>` | `PUT /api-specs/{id}` — **cutover**       |
 
-Each config is attached to the proxy before the cutover. Edge v1.1.0, the
+Each config is attached to the proxy before the cutover. Edge v1.2.0, the
 pinned release, lists a proxy-scoped config in the proxy's `plugins[]` when it
 creates it, so Nexus's association step finds nothing to add and writes
 nothing: against it a publish makes exactly the writes above, and a `routes`
@@ -1436,5 +1436,5 @@ are never interpreted as omission. Local presentation/reference budgets further 
 accepted input. The configured Edge namespace is the authorization boundary for this
 single-namespace portal. The service returns an allow-listed redacted DTO from `shared/`
 and has no store, gateway, network or source-file reader dependency. The shared v1 format
-is implemented in published `contracts-edge-1.1.0`. Preview cannot invoke publishing or
+is implemented in published `contracts-edge-1.2.0`. Preview cannot invoke publishing or
 install agent policy.

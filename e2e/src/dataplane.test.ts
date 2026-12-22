@@ -31,6 +31,8 @@ import {
   SPEC_VALIDATION_FAILED,
 } from '../../server/src/ferrum-admin/edge-vocabulary.js';
 import {
+  BACKEND_PATH_PREFIX,
+  BACKEND_PATH_PREFIX_REFUSAL,
   CONSUMER_KEYS,
   EDGE_MAX_ACL_GROUPS,
   PLUGIN_CONFIG_ALLOWED_KEYS,
@@ -2631,12 +2633,12 @@ describe('packaged Nexus against a real Ferrum Edge', { concurrency: false }, ()
     }
     assert.deepEqual(inventoryAfter, inventoryBefore, 'Edge restores every id it exported');
 
-    // Edge v1.1.0 backups carry the `namespace_registry` section
+    // Edge v1.2.0 backups carry the `namespace_registry` section
     // (ferrum-edge#7539), so the namespace description comes back verbatim on
     // restore into a fresh database.
     assert.ok(
       Object.hasOwn(backup, 'namespace_registry'),
-      'Edge v1.1.0 backup must carry namespace_registry',
+      'Edge v1.2.0 backup must carry namespace_registry',
     );
     const registryAfter = await namespaceRecord();
     assert.equal(registryAfter.description, registryBefore.description);
@@ -2773,9 +2775,22 @@ describe('packaged Nexus against a real Ferrum Edge', { concurrency: false }, ()
         ...parityProxy('semicolon'),
         listen_path: `/nexus-parity-semicolon-${RUN};v=1`,
       });
+      for (const [label, backendPath] of [
+        ['query', '/base?key=value'],
+        ['fragment', '/base#part'],
+        ['space', '/a b'],
+      ] as const) {
+        assert.doesNotMatch(backendPath, BACKEND_PATH_PREFIX);
+        const text = await expectRefused('/proxies', {
+          ...parityProxy(label),
+          backend_path: backendPath,
+        });
+        assert.ok(text.includes(BACKEND_PATH_PREFIX_REFUSAL), text);
+      }
       const created = await gatewayAdmin('POST', '/proxies', {
         ...probeProxy,
         allowed_methods: [...PROXY_HTTP_METHODS],
+        backend_path: '/a%20b/v1',
       });
       assert.equal(created.status, 201, messagesOf(await adminBody(created)));
     } finally {
@@ -3010,13 +3025,14 @@ function unknownKeysNamed(message: string): string[] {
 async function expectRefused(
   path: string,
   document: { id: string; [field: string]: unknown },
-): Promise<void> {
+): Promise<string> {
   const response = await gatewayAdmin('POST', path, document);
   const text = messagesOf(await adminBody(response));
   if (response.status < 300) {
     await gatewayAdmin('DELETE', `${path}/${encodeURIComponent(document.id)}`);
   }
   assert.equal(response.status, 400, `${path} accepted ${JSON.stringify(document)}: ${text}`);
+  return text;
 }
 
 /** Edge's list routes for each resource kind, with each route's page cap. */
