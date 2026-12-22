@@ -237,7 +237,8 @@ container image.
 workers on isolated git worktrees. `.claude/skills/` holds thin Claude Code wrappers that point at
 them. The tree mirrors [ferrum-edge](https://github.com/ferrum-edge/ferrum-edge)'s
 `.agents/skills`, adapted to this repository. The shared binary resolver is
-`.agents/skills/_lib/resolve-agent-bin.sh`.
+`.agents/skills/_lib/resolve-agent-bin.sh`; `worktree-isolation.sh` beside it keeps CLI
+configuration found in the worktree out of the session.
 
 | Skill (directory)         | Worker model (pinned by the launcher)         | CLI        | `--effort` / `--fast`                                             |
 | ------------------------- | --------------------------------------------- | ---------- | ----------------------------------------------------------------- |

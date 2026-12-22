@@ -35,6 +35,13 @@ jobs:
       # Python only, so it runs once here rather than in every Node leg of `checks`.
       - name: Require digests for container images
         run: bash ci/check-image-pins.sh
+      # Stub executables only: no agent CLI is installed, no model request is made.
+      - name: Test the agent launchers
+        run: |
+          python3 -I .agents/skills/_lib/test_resolve_agent_bin.py
+          python3 -I .agents/skills/_lib/test_worktree_isolation.py
+          python3 -I .agents/skills/sol-agents/scripts/test_dispatch.py
+          python3 -I .agents/skills/antigravity-neon-agents/scripts/test_dispatch.py
 
   checks:
     runs-on: ubuntu-26.04
