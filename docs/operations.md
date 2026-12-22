@@ -1893,6 +1893,7 @@ from the repository root, in a shell that has the stack's own four secrets
 exported (do not generate new ones):
 
 ```bash
+git fetch --tags origin
 git checkout --detach v1.2.0
 cp docker/docker-compose.example.yml docker-compose.yml
 set -a
