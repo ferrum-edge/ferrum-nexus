@@ -287,6 +287,16 @@ export const EMAIL_TEMPLATE_KEYS = [
   'spec_updated',
 ] as const satisfies readonly EmailTemplateKey[];
 
+/**
+ * Templates whose message carries a single-use sign-in link (email verification,
+ * password reset). Their queued mail is stored sealed, and only a `super_admin`
+ * may change their wording, as with the SMTP settings that deliver it.
+ */
+export const BEARER_EMAIL_TEMPLATE_KEYS: readonly EmailTemplateKey[] = [
+  'verification',
+  'password_reset',
+];
+
 /** Human-readable labels for {@link EmailTemplateKey}. */
 export const EMAIL_TEMPLATE_LABELS: Readonly<Record<EmailTemplateKey, string>> = {
   verification: 'Email verification',

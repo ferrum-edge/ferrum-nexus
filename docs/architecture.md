@@ -1248,7 +1248,11 @@ each with a built-in default in `email/templates.ts` and an optional admin
 override in `email_templates`. Resolution is override-first, never a mix.
 `{{placeholder}}` values are HTML-escaped in `body_html`; subject and
 `body_text` are plain text. Only variables named in `rawHtmlVars` (the
-mass-email body) skip escaping.
+mass-email body) skip escaping. Every render compiles the template first
+(`email/template-links.ts`): `body_html` is tokenized as HTML, checked against a
+closed set of elements, attributes (`template-html.ts`) and styles
+(`template-css.ts`), and written again from the checked tokens. See
+[security.md](security.md#email-template-link-policy).
 
 ### 7.1 Gateway teardown jobs
 

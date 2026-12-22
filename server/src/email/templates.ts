@@ -52,7 +52,8 @@ export const COMMON_TEMPLATE_VARIABLES = [
   'year',
 ] as const satisfies readonly string[];
 
-const PLACEHOLDER = /\{\{\s*([A-Za-z0-9_]+)\s*\}\}/g;
+/** A `{{name}}` placeholder, for the renderer and every check that reads a template. */
+export const PLACEHOLDER = /\{\{\s*([A-Za-z0-9_]+)\s*\}\}/g;
 
 /** Retired secret placeholders are refused on save and always render empty. */
 const REMOVED_TEMPLATE_VARIABLES: readonly string[] = ['reset_token', 'verification_token'];

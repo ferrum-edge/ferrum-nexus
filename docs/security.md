@@ -33,7 +33,7 @@ Related: [`architecture.md`](architecture.md) · [`operations.md`](operations.md
 | Anonymous internet         | Reach the portal; register if open         | Rate limiting, CAPTCHA, registration policy, bootstrap token; nothing readable beyond branding, health (`/api/health`, `/api/health/edge`) and the sign-in page's CAPTCHA and single sign-on configuration (`GET /api/auth/captcha`, `GET /api/auth/sso`) |
 | Registered `client`        | A valid session                            | RBAC, row-level ownership checks, catalog visibility, credentials scoped to their own consumer, per-account budgets                                                                                                                                       |
 | Registered `provider`      | A valid session; owns some APIs            | Ownership checks on every API mutation, public-upstream check, publishing quotas                                                                                                                                                                          |
-| Malicious/careless `admin` | Broad portal authority                     | Audit log; only a `super_admin` may confer or remove admin power or change SMTP/CAPTCHA/gateway/single sign-on settings                                                                                                                                   |
+| Malicious/careless `admin` | Broad portal authority                     | Audit log; only a `super_admin` may confer or remove admin power or change SMTP/CAPTCHA/gateway/single sign-on settings or the verification and password-reset email templates                                                                            |
 | Cross-site attacker        | Can make a victim's browser issue requests | Session-bound CSRF double-submit; `SameSite=Lax`; `frame-ancestors 'none'`                                                                                                                                                                                |
 | Network attacker           | Sees or modifies traffic                   | TLS at the proxy; `Secure` cookies; HSTS; Admin API over TLS or a private network                                                                                                                                                                         |
 | Compromised database       | Reads every row                            | Passwords scrypt-hashed; session and email-link tokens stored as HMAC; settings secrets and queued single-use links AES-256-GCM under keys held only in the environment                                                                                   |
@@ -907,11 +907,12 @@ Route guards check the **role**; services check **row-level ownership**.
 | Rotate another account's credential (receives its secret) | —      | —        | —     | —           |
 | Read/reply in the platform inbox; read any thread         | —      | —        | ✓     | ✓           |
 | Portal settings: branding, registration policy            | —      | —        | ✓     | ✓           |
-| Email templates, mass email, SMTP test to own address     | —      | —        | ✓     | ✓           |
+| Other email templates, mass email, SMTP test to self      | —      | —        | ✓     | ✓           |
 | Read the audit log                                        | —      | —        | ✓     | ✓           |
 | Read single sign-on settings (never client secrets)       | —      | —        | ✓     | ✓           |
 | Portal settings: **SMTP, CAPTCHA and gateway URL**        | —      | —        | **—** | ✓           |
 | Change **single sign-on** settings (providers, mappings)  | —      | —        | **—** | ✓           |
+| Change the **verification, password-reset** templates     | —      | —        | **—** | ✓           |
 | SMTP test message to **another** address                  | —      | —        | **—** | ✓           |
 | Grant or revoke `admin` / `super_admin`                   | —      | —        | **—** | ✓           |
 | Disable or re-enable an `admin` or `super_admin`          | —      | —        | **—** | ✓           |
@@ -939,6 +940,12 @@ The check lives in the settings service, so it holds however `updateSettings` is
 reached. `PUT /api/admin/sso` answers an `admin` `403 FORBIDDEN` too;
 `GET /api/admin/sso` is readable by any admin and never includes client secrets.
 
+The `verification` and `password_reset` email templates
+(`BEARER_EMAIL_TEMPLATE_KEYS` in `shared/src/constants.ts`) follow the same rule:
+their messages carry a live sign-in link, so their wording takes the role of the
+relay that delivers them. `PUT` and `DELETE /api/admin/email-templates/:key`
+answer an `admin` `403 FORBIDDEN` for those two keys; every admin can read them.
+
 The SMTP test sends straight through the relay, outside the outbox, so an
 `admin` may aim it only at their own address; another `to_email` is
 `403 FORBIDDEN`. Every administrator is limited to 10 tests per rolling hour,
@@ -953,7 +960,27 @@ share one transaction.
 
 ### Email template link policy
 
-Email templates are `admin`-editable, so their links are constrained:
+Email templates are editable in the portal, so what they may contain is a closed
+set, and the HTML that is mailed is built from what was checked:
+
+- `body_html` is read by a WHATWG-conforming HTML tokenizer (`parse5`), so tags,
+  attributes and character references are split exactly as a mail client splits
+  them. HTML with a parse error, a comment or a doctype is refused, never
+  repaired.
+- Only the elements and attributes listed in `email/template-html.ts` are
+  accepted: text, headings, lists, tables, images and links, with their
+  presentational attributes. There is no script, style sheet, form, frame, SVG,
+  `meta`, `base` or event handler, and an attribute is accepted only on the
+  elements it is listed for.
+- `style` accepts the properties, functions and value types listed in
+  `email/template-css.ts`. `url(...)` is accepted in `background` and
+  `background-image` only.
+- The message is then written from the checked tokens: lower-case names, every
+  value quoted and escaped, every link absolute. No other form of the source
+  reaches the outbox. The stored template and its audit digests keep the text as
+  it was typed.
+
+Links are constrained further:
 
 - Render contexts expose server-built `reset_url` and `verification_url`, never
   raw tokens. The retired `reset_token` and `verification_token` placeholders
@@ -964,12 +991,14 @@ Email templates are `admin`-editable, so their links are constrained:
 - Only `*_url` placeholders may fill a URL or attribute. Every other value is
   HTML-escaped text; at send time it is refused only if it carries an explicit
   off-policy `http(s)://` URL a mail client would autolink.
-- HTTP(S) links, protocol-relative URLs, URL attributes and CSS `url(...)` must
-  resolve to the `NEXUS_PUBLIC_URL` origin or a host listed in
-  `NEXUS_EMAIL_TEMPLATE_ALLOWED_LINK_HOSTS` (exact hosts, empty by default).
-  `javascript:` and `data:` are always refused; ambiguous HTML/CSS is refused
-  rather than interpreted. Raw HTML from the mass-email composer must be
-  complete markup on its own.
+- Every `href`, `src`, `background` and CSS `url(...)` must resolve to the
+  `NEXUS_PUBLIC_URL` origin or a host listed in
+  `NEXUS_EMAIL_TEMPLATE_ALLOWED_LINK_HOSTS` (exact hosts, empty by default), and
+  so must an explicit `http(s)://` URL in text. Every scheme but `http` and
+  `https` is refused, and so is one of those without its `//`. The subject and
+  text body are checked as text, including protocol-relative URLs. Raw HTML from
+  the mass-email composer obeys the same rules, on its own: it must be complete
+  markup.
 - Templates are checked on save, again before rendering, and substituted
   destinations before enqueueing. A stored override that violates the policy is
   replaced by the built-in template with a warning, so recovery mail still
@@ -1928,9 +1957,11 @@ including repeated and percent-encoded forms. Cookie, `Authorization`, CSRF and
 `Set-Cookie` headers are redacted too.
 
 **Admin-authored HTML.** Email templates and the mass-email composer accept
-HTML. Every interpolated value is HTML-escaped unless its variable is listed in
-`rawHtmlVars`. The HTML renders in recipients' mail clients, not the portal,
-and the capability is `admin`-only.
+HTML, limited to the elements, attributes and styles above and rebuilt before it
+is mailed. Every interpolated value is HTML-escaped unless its variable is listed
+in `rawHtmlVars`. The HTML renders in recipients' mail clients, not the portal,
+and the capability is `admin`-only (`super_admin` for the two templates that
+carry a sign-in link).
 
 ---
 

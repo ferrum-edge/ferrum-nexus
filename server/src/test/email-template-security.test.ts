@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { after, before, describe, it, mock } from 'node:test';
 
 import {
+  BEARER_EMAIL_TEMPLATE_KEYS,
   EMAIL_TEMPLATE_KEYS,
   type ApiErrorBody,
   type GetEmailTemplateResponse,
@@ -72,7 +73,7 @@ describe('email template token boundaries', () => {
     for (const key of EMAIL_TEMPLATE_KEYS) {
       for (const field of ['subject', 'body_html', 'body_text'] as const) {
         for (const variable of ['reset_token', 'verification_token']) {
-          const response = await harness.authed(admin, {
+          const response = await harness.authed(founder, {
             method: 'PUT',
             url: `/api/admin/email-templates/${key}`,
             payload: {
@@ -94,20 +95,20 @@ describe('email template token boundaries', () => {
     assert.equal((await harness.auditRows('admin.template_update')).length, 0);
   });
 
-  it('keeps an admin-edited reset URL working after refusing a raw-token edit', async () => {
+  it('keeps an edited reset URL working after refusing a raw-token edit', async () => {
     const content = {
       subject: 'Recover your account',
       body_html: '<p>Résumé</p><a href="{{reset_url}}">Continue</a>',
       body_text: 'Résumé\n{{reset_url}}',
     };
-    const saved = await harness.authed(admin, {
+    const saved = await harness.authed(founder, {
       method: 'PUT',
       url: '/api/admin/email-templates/password_reset',
       payload: content,
     });
     assert.equal(saved.statusCode, 200, saved.body);
 
-    const rejected = await harness.authed(admin, {
+    const rejected = await harness.authed(founder, {
       method: 'PUT',
       url: '/api/admin/email-templates/password_reset',
       payload: { ...content, body_html: '<p>{{reset_token}}</p>' },
@@ -134,7 +135,7 @@ describe('email template token boundaries', () => {
 
     const rows = await harness.auditRows('admin.template_update');
     assert.equal(rows.length, 1, 'the refused edit did not write an audit event');
-    assert.equal(rows[0]?.actor_user_id, admin.user.id);
+    assert.equal(rows[0]?.actor_user_id, founder.user.id);
     assert.equal(rows[0]?.target_id, 'password_reset');
     assert.deepEqual(rows[0]?.details, {
       key: 'password_reset',
@@ -219,7 +220,6 @@ describe('email template token boundaries', () => {
 describe('email template destination boundaries', () => {
   let harness: TestApp;
   let founder: TestSession;
-  let admin: TestSession;
   const safe = {
     subject: 'Account action',
     body_html: '<a href="{{reset_url}}">Continue</a>',
@@ -234,15 +234,6 @@ describe('email template destination boundaries', () => {
       },
     });
     founder = await harness.registerUser({ email: 'link-founder@example.test' });
-    const editor = await harness.registerUser({ email: 'link-editor@example.test' });
-    const promoted = await harness.authed(founder, {
-      method: 'PATCH',
-      url: `/api/users/${editor.user.id}`,
-      payload: { role: 'admin' },
-    });
-    assert.equal(promoted.statusCode, 200, promoted.body);
-    admin = await harness.loginUser(editor.user.email);
-    assert.equal(admin.user.role, 'admin');
   });
 
   after(async () => {
@@ -271,7 +262,7 @@ describe('email template destination boundaries', () => {
       '<meta http-equiv="refresh" content="0;url=https://attacker.example/">',
     ];
     for (const body_html of attacks) {
-      const response = await harness.authed(admin, {
+      const response = await harness.authed(founder, {
         method: 'PUT',
         url: '/api/admin/email-templates/password_reset',
         payload: { ...safe, body_html },
@@ -289,7 +280,7 @@ describe('email template destination boundaries', () => {
 
   it('checks every field and refuses action URLs in every non-anchor attribute', async () => {
     for (const field of ['subject', 'body_html', 'body_text'] as const) {
-      const response = await harness.authed(admin, {
+      const response = await harness.authed(founder, {
         method: 'PUT',
         url: '/api/admin/email-templates/password_reset',
         payload: { ...safe, [field]: 'HTTPS://attacker.example/pixel' },
@@ -312,7 +303,7 @@ describe('email template destination boundaries', () => {
       'title',
     ]) {
       for (const variable of ['reset_url', 'verification_url']) {
-        const response = await harness.authed(admin, {
+        const response = await harness.authed(founder, {
           method: 'PUT',
           url: '/api/admin/email-templates/password_reset',
           payload: { ...safe, body_html: `<a ${attribute}="{{${variable}}}">Open</a>` },
@@ -337,7 +328,7 @@ describe('email template destination boundaries', () => {
       '<a href="{{reset_url}}" onclick="alert(1)">Open</a>',
       '<a {{reset_url}}="value">Open</a>',
     ]) {
-      const response = await harness.authed(admin, {
+      const response = await harness.authed(founder, {
         method: 'PUT',
         url: '/api/admin/email-templates/password_reset',
         payload: { ...safe, body_html },
@@ -351,7 +342,7 @@ describe('email template destination boundaries', () => {
       'href="{{reset_url}}"',
       'hre&#102;="ftp://attacker.example/file"',
     ]) {
-      const response = await harness.authed(admin, {
+      const response = await harness.authed(founder, {
         method: 'PUT',
         url: '/api/admin/email-templates/password_reset',
         payload: { ...safe, body_text },
@@ -362,7 +353,7 @@ describe('email template destination boundaries', () => {
 
   it('saves and renders defaults and an allowlisted image with an action link', async () => {
     for (const key of EMAIL_TEMPLATE_KEYS) {
-      const saved = await harness.authed(admin, {
+      const saved = await harness.authed(founder, {
         method: 'PUT',
         url: `/api/admin/email-templates/${key}`,
         payload: DEFAULT_EMAIL_TEMPLATES[key],
@@ -382,7 +373,7 @@ describe('email template destination boundaries', () => {
         '<p style="background:url(https://assets.example.test/banner.png)">Hello</p>' +
         '<a HREF="{{ \nreset_url\t }}">Continue</a>',
     };
-    const saved = await harness.authed(admin, {
+    const saved = await harness.authed(founder, {
       method: 'PUT',
       url: '/api/admin/email-templates/password_reset',
       payload: content,
@@ -395,7 +386,7 @@ describe('email template destination boundaries', () => {
     });
     assert.equal((await harness.tick()).sent, 1);
     const mail = harness.mailbox.sent.at(-1) ?? assert.fail('the reset mail must be delivered');
-    assert.ok(mail.html.includes('HREF="https://portal.test/reset-password?token=reset-secret"'));
+    assert.ok(mail.html.includes('href="https://portal.test/reset-password?token=reset-secret"'));
     assert.equal(mail.text, 'Continue: https://portal.test/reset-password?token=reset-secret\n');
   });
 
@@ -467,6 +458,105 @@ describe('email template destination boundaries', () => {
       assert.ok(calls.some((args) => args[1] === FALLBACK_WARNING));
     } finally {
       warning.mock.restore();
+    }
+  });
+});
+
+describe('email templates that carry a sign-in link', () => {
+  let harness: TestApp;
+  let founder: TestSession;
+  let admin: TestSession;
+
+  before(async () => {
+    harness = await buildTestApp({ env: { NEXUS_PUBLIC_URL: 'https://portal.test' } });
+    founder = await harness.registerUser({ email: 'role-founder@example.test' });
+    const editor = await harness.registerUser({ email: 'role-editor@example.test' });
+    const promoted = await harness.authed(founder, {
+      method: 'PATCH',
+      url: `/api/users/${editor.user.id}`,
+      payload: { role: 'admin' },
+    });
+    assert.equal(promoted.statusCode, 200, promoted.body);
+    admin = await harness.loginUser(editor.user.email);
+  });
+
+  after(async () => {
+    await harness.close();
+  });
+
+  it('are changed by a super admin only, unlike the others', async () => {
+    for (const key of EMAIL_TEMPLATE_KEYS) {
+      const url = `/api/admin/email-templates/${key}`;
+      const restricted = BEARER_EMAIL_TEMPLATE_KEYS.includes(key);
+      const saved = await harness.authed(admin, {
+        method: 'PUT',
+        url,
+        payload: DEFAULT_EMAIL_TEMPLATES[key],
+      });
+      assert.equal(saved.statusCode, restricted ? 403 : 200, saved.body);
+      if (restricted) {
+        assert.equal(saved.json<ApiErrorBody>().error.code, 'FORBIDDEN');
+        assert.equal(await harness.store.emailTemplates.get(key), null);
+        const byFounder = await harness.authed(founder, {
+          method: 'PUT',
+          url,
+          payload: DEFAULT_EMAIL_TEMPLATES[key],
+        });
+        assert.equal(byFounder.statusCode, 200, byFounder.body);
+      }
+      const reset = await harness.authed(admin, { method: 'DELETE', url });
+      assert.equal(reset.statusCode, restricted ? 403 : 200, reset.body);
+      if (restricted) {
+        assert.ok(await harness.store.emailTemplates.get(key), 'the override is still in force');
+        const byFounder = await harness.authed(founder, { method: 'DELETE', url });
+        assert.equal(byFounder.statusCode, 200, byFounder.body);
+      }
+      assert.equal(await harness.store.emailTemplates.get(key), null);
+    }
+  });
+
+  it('are mailed as rebuilt, whatever spelling was stored', async () => {
+    const reset_url = 'https://portal.test/reset-password?token=t&next=1';
+    await harness.store.emailTemplates.upsert('password_reset', {
+      subject: 'Reset',
+      body_html:
+        "<P>Hi</P><A Title='a \"b\"' HREF='{{ reset_url }}'>Reset</A><a href=/help>Help</a>",
+      body_text: '{{reset_url}}',
+    });
+    const rendered = await harness.services.email.render('password_reset', { reset_url });
+    assert.deepEqual(rendered, {
+      subject: 'Reset',
+      html:
+        '<p>Hi</p><a title="a &quot;b&quot;" ' +
+        'href="https://portal.test/reset-password?token=t&amp;next=1">Reset</a>' +
+        '<a href="https://portal.test/help">Help</a>',
+      text: reset_url,
+    });
+  });
+
+  it('fall back to the built-in for a stored template the rules now refuse', async () => {
+    const reset_url = 'https://portal.test/reset-password?token=reset-secret';
+    for (const body_html of [
+      '<p>Hi</p>\n<a\u00a0title="x"\u00a0href="{{reset_url}}">Reset</a>',
+      '<a title="x"\u00a0href="{{reset_url}}">Reset</a>',
+      '<p style=\'background:image-set("/a.png" 1x)\'>Hi</p>',
+      '<a href="https:portal.test/help">Help</a>',
+      '<form><a href="{{reset_url}}">Reset</a></form>',
+    ]) {
+      const saved = await harness.authed(founder, {
+        method: 'PUT',
+        url: '/api/admin/email-templates/password_reset',
+        payload: { subject: 'Reset', body_html, body_text: '{{reset_url}}' },
+      });
+      assert.equal(saved.statusCode, 400, body_html);
+      await harness.store.emailTemplates.upsert('password_reset', {
+        subject: 'Custom',
+        body_html,
+        body_text: '{{reset_url}}',
+      });
+      const rendered = await harness.services.email.render('password_reset', { reset_url });
+      assert.notEqual(rendered.subject, 'Custom', body_html);
+      assert.ok(rendered.html.includes(`<a href="${reset_url}">Set a new password</a>`), body_html);
     }
   });
 });
@@ -735,13 +825,15 @@ describe('email template plain-text values', () => {
       'mass',
       {
         subject: 'Data: news',
-        // Raw HTML is judged like a template, so only the plain-text parts may
-        // carry a `Data:` that would read as a scheme in markup.
-        body_html: '<p>Release notes</p><a href="https://portal.test/news">Read</a>',
+        // `Data:` is a scheme only where markup expects a URL, never in text.
+        body_html: '<p>Big Data: Ops</p><a href="https://portal.test/news">Read</a>',
         body_text: 'Big Data: Ops',
       },
       raw,
     );
-    assert.ok(sent.html.includes('<a href="https://portal.test/news">Read</a>'));
+    assert.ok(
+      sent.html.includes('<p>Big Data: Ops</p><a href="https://portal.test/news">Read</a>'),
+      sent.html,
+    );
   });
 });

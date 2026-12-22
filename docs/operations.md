@@ -1209,8 +1209,11 @@ wildcards fail startup. Subdomains and other ports need their own entries.
 Changing it requires a restart.
 
 Email templates may link to the `NEXUS_PUBLIC_URL` origin and to these hosts
-only. The check covers every template field, URL attribute and CSS URL, and
-re-runs after substitution. `javascript:` and `data:` are never allowed.
+only, with the `http` and `https` schemes only. The check covers every template
+field, URL attribute and CSS URL, and re-runs after substitution. `body_html` is
+limited to a [listed set of elements, attributes and
+styles](guides/admin-guide.md#html-you-can-use) and rebuilt from them before it is
+sent.
 
 - A stored template that breaks the policy is not used: the server logs
   `Stored email template refused by the link policy; sending the built-in

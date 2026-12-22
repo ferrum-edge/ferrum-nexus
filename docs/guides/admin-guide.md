@@ -42,8 +42,10 @@ super admin.
 - **Only a super admin changes SMTP, CAPTCHA or the gateway address.** Whoever
   controls the mail relay receives every verification and password-reset link;
   whoever controls the gateway address decides where clients send their
-  credentials. Admins can still edit branding, registration policy, email
-  templates and send mass email.
+  credentials. The **Email verification** and **Password reset** templates, whose
+  messages carry those links, are super-admin-only for the same reason. Admins can
+  still edit branding, registration policy and the other email templates, and send
+  mass email.
 - **The last active super admin cannot be demoted or disabled.** The request is
   refused with `409 LAST_SUPER_ADMIN`.
 - **Nobody can disable their own account**, through the Users page or god mode.
@@ -354,14 +356,16 @@ every revision. `{{summary}}` and `{{changes}}` quote names from the provider's
 document as plain text. It is off by default: users turn it on on their
 profile page.
 
-Handle three templates with care:
+Only a super admin can save or reset `verification` and `password_reset`; an
+admin sees them read-only. Handle three templates with care:
 
 - `verification` must keep `{{verification_url}}`, or new users cannot finish
   signing up.
 - `password_reset` must keep `{{reset_url}}`, or nobody can recover a password.
   The default also says the link expires in an hour, works once, and signs the
   user out everywhere. Keep those facts in any rewrite.
-- In `mass`, `{{body_html}}` is inserted as HTML without escaping.
+- In `mass`, `{{body_html}}` is inserted as HTML, under the
+  [same rules](#html-you-can-use) as a template.
 
 #### Placeholders
 
@@ -402,11 +406,36 @@ and saving a template that contains either is refused. Use `{{reset_url}}` and
 - Absolute links must point at the portal's own origin or a host the operator
   approved with `NEXUS_EMAIL_TEMPLATE_ALLOWED_LINK_HOSTS` (comma-separated exact
   `host[:port]`; empty by default; not editable in Settings). Subdomains and
-  other ports are not implied.
-- Always refused: `javascript:` and `data:` URLs, active HTML, HTML comments,
-  malformed tags or attributes, CSS escapes, comments and imports, and
-  unsupported named entities (use literal characters or numeric entities).
-  Simple inline styles and approved CSS `url(...)` work.
+  other ports are not implied. A relative link such as `/catalog` is mailed as an
+  absolute link to the portal.
+- Only `http` and `https` links work: `mailto:`, `javascript:` and `data:` are
+  refused, and so is `https:` without `//`.
+
+#### HTML you can use
+
+The HTML body is rebuilt from the elements, attributes and styles below, and
+anything else is refused when you save:
+
+- **Text and structure:** paragraphs, headings, lists, `div`, `span`, `br`, `hr`,
+  `pre`, `blockquote`, sectioning elements, and inline text elements such as
+  `strong`, `em`, `code` and `font`. `html`, `head` and `body` are accepted as
+  wrappers.
+- **Tables:** `table`, `caption`, `colgroup`, `col`, `thead`, `tbody`, `tfoot`,
+  `tr`, `th` and `td`, with the usual layout attributes (`width`, `cellpadding`,
+  `bgcolor`, `background`, `valign`, `colspan`, …).
+- **Links and images:** `a` (`href`, `name`, `target`, `rel`) and `img` (`src`,
+  `alt`, `width`, `height`, `border`, `hspace`, `vspace`).
+- **On any element:** `align`, `class`, `dir`, `id`, `lang`, `role`, `style`,
+  `title`, `aria-label` and `aria-hidden`.
+- **Inline styles:** colours, backgrounds, borders, fonts, text, spacing, sizes,
+  `display`, `float`, lists and tables, plus the `mso-` properties Outlook needs.
+  `url(...)` works in `background` and `background-image`. CSS escapes,
+  comments, variables and `position` do not work.
+
+Style sheets (`<style>`, `<link>`), scripts, forms, `srcset`, `data-*`
+attributes, comments and `<!DOCTYPE>` are refused. So is HTML with a syntax
+error: an unclosed tag or quote, a duplicate attribute, no space between two
+attributes, a stray `<` in text (write `&lt;`) or an unknown entity.
 
 A refused save names the field and the host or construct. Templates are checked
 again before each email is queued, including mass-email HTML. A stored template
