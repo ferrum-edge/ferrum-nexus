@@ -7,13 +7,13 @@ notes remain at their respective git tags.
 
 ## [Unreleased]
 
-## [1.2.0] - @@RELEASE_DATE@@
+## [1.2.0] - 2026-12-22
 
 `v1.2.0` is a minor release of Ferrum Nexus on the 1.x line, paired with
 published Ferrum Edge `v1.2.0`
 ([release](https://github.com/ferrum-edge/ferrum-edge/releases/tag/v1.2.0),
 source `409d89d65fa3df52f014e669d43735337dbd9865`, image
-`ferrumedge/ferrum-edge:v1.2.0@sha256:@@EDGE_IMAGE_DIGEST@@`)
+`ferrumedge/ferrum-edge:v1.2.0@sha256:c9bc8fad24a31737db1e265c99f166a2ea313beea39e2bccb1d15ce374af7add`)
 and signed contract release `contracts-edge-1.2.0`
 (`119cafd9bb306fb0bad461cd97b5189134538935`). It adds no schema migrations. From `v1.1.0` on
 Edge `v1.1.0`, back up Nexus and Edge together, upgrade Edge in place (control

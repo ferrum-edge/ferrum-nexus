@@ -2,7 +2,7 @@
 
 This fixture runs against published Edge `v1.2.0`, source
 `409d89d65fa3df52f014e669d43735337dbd9865`, through the multi-architecture image
-`ferrumedge/ferrum-edge:v1.2.0@sha256:@@EDGE_IMAGE_DIGEST@@`
+`ferrumedge/ferrum-edge:v1.2.0@sha256:c9bc8fad24a31737db1e265c99f166a2ea313beea39e2bccb1d15ce374af7add`
 that the compatibility record pins. Canonical
 `contracts-edge-1.2.0` at `119cafd9bb306fb0bad461cd97b5189134538935` is adopted
 byte-for-byte. See
