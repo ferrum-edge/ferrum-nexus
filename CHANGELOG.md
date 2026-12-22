@@ -28,6 +28,20 @@ notes remain at their respective git tags.
   before upgrading and rewrite such a value as shown. An invalid `NEXUS_EMAIL_FROM` stops startup
   and the migrate command; an invalid stored From address holds mail until it is corrected
   ([Email](docs/operations.md#email)).
+- **Email template HTML is rebuilt from a fixed set of elements, attributes and styles.** The HTML
+  body of a template, and of a mass email, is now read by a standards-conforming HTML tokenizer,
+  checked against a closed list, and mailed as written again from what was checked: names in lower
+  case, values quoted, links absolute. Only `http` and `https` links are accepted, and always with
+  `//`. HTML with a syntax error is refused instead of being interpreted. The stored template keeps
+  the text as typed. The **Email verification** and **Password reset** templates, whose messages
+  carry a sign-in link, can now be saved or reset by a `super_admin` only, like the SMTP settings;
+  any `admin` can still read them and edit the others
+  ([HTML you can use](docs/guides/admin-guide.md#html-you-can-use)). **Upgrade note:** a stored
+  template that uses anything outside the list (`srcset`, `data-*` attributes, form elements, a
+  style property such as `position`) is no longer sent: Nexus logs a warning and sends the
+  built-in one until the template is edited or reset, and a mass email with such HTML is refused
+  with `400 VALIDATION_FAILED`. After upgrading, have a `super_admin` review any override of the
+  two sign-in link templates, and give that role to whoever maintains them through the API.
 
 ### Fixed
 

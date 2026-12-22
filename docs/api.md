@@ -1100,8 +1100,10 @@ _session_ — body **either** `ids` (≤ 500 ids) **or** `all: true`; neither is
 
 Registered under `/api/admin`; every route needs _admin_. These additionally
 need **_super_admin_**: the `smtp`, `captcha` and `gateway` sections of
-`PUT /settings`, `PUT /sso`, `POST /gateway/reconcile`, `POST /gateway/repair`,
-an SMTP test to another address, and the four `god/*` routes.
+`PUT /settings`, `PUT /sso`, `PUT` and `DELETE /email-templates/:key` for
+`verification` and `password_reset`, `POST /gateway/reconcile`,
+`POST /gateway/repair`, an SMTP test to another address, and the four `god/*`
+routes.
 
 ### `POST /api/admin/credentials/reconcile`
 
@@ -1522,29 +1524,34 @@ Every template has `portal_name`, `portal_url`, `recipient_name`,
 
 ### `PUT /api/admin/email-templates/:key`
 
-_admin_ — body `subject` (1–300), `body_html` (1–100 000), `body_text`
-(1–100 000), all required → `{ "template": EmailTemplate }`. The
-`admin.template_update` audit row records `body_html_sha256` and
-`body_text_sha256`.
+_admin_ (_super_admin_ for `verification` and `password_reset`, otherwise
+`403 FORBIDDEN`) — body `subject` (1–300), `body_html` (1–100 000), `body_text`
+(1–100 000), all required → `{ "template": EmailTemplate }`. The template is
+stored and returned as sent; the `admin.template_update` audit row records
+`body_html_sha256` and `body_text_sha256` of that text. The HTML that is mailed
+is rebuilt from it: same content, one spelling, links made absolute.
 
 Each rule below is a `400 VALIDATION_FAILED` and nothing is saved:
 
 - `{{reset_token}}` or `{{verification_token}}` anywhere (retired;
   `details: { field, variable }`). Use `{{reset_url}}` / `{{verification_url}}`.
   Other unknown placeholders render empty.
-- **Link policy.** Absolute and protocol-relative URLs, URL attributes (`href`,
-  `src`, `action`, `srcset`, `data`, `poster`, `formaction`, `background`,
-  `xlink:href`) and CSS `url(...)` must point at the `NEXUS_PUBLIC_URL` origin
-  or an exact host in `NEXUS_EMAIL_TEMPLATE_ALLOWED_LINK_HOSTS` (empty by
-  default). `javascript:` and `data:` are always refused, as is ambiguous or
-  active HTML/CSS.
+- **HTML.** `body_html` must parse without an error and use only the
+  [listed elements, attributes and styles](guides/admin-guide.md#html-you-can-use).
+  Comments and doctypes are refused.
+- **Link policy.** `href`, `src`, `background`, CSS `url(...)` and explicit
+  `http(s)://` URLs in text must point at the `NEXUS_PUBLIC_URL` origin or an
+  exact host in `NEXUS_EMAIL_TEMPLATE_ALLOWED_LINK_HOSTS` (empty by default).
+  Schemes other than `http` and `https`, and `https:` without `//`, are refused.
+  `subject` and `body_text` are checked for the same links, for
+  protocol-relative ones, and for `javascript:` and `data:`.
 - `{{reset_url}}` and `{{verification_url}}` may only be the whole `href` of an
   anchor, or a whitespace-delimited URL in `body_text`. Any placeholder inside a
   URL or attribute must be the entire value and name a `*_url` variable.
 
 A policy error's `details` carries `field`, `construct` and `setting`, never URL
 paths, query strings or tokens. Stored templates are revalidated before each
-send: one the link policy refuses is not used. The server logs `Stored email
+send: one these rules refuse is not used. The server logs `Stored email
 template refused by the link policy; sending the built-in template` at warn
 level and sends the built-in template instead, so verification and reset mail
 keep flowing. A rendered message that breaks the policy is logged and not
@@ -1553,8 +1560,9 @@ queued. See the
 
 ### `DELETE /api/admin/email-templates/:key`
 
-_admin_ — removes the override for `key` → `{ "template": EmailTemplate }`, the
-built-in default now in force (with a synthetic id). Removing an override writes
+_admin_ (_super_admin_ for `verification` and `password_reset`) — removes the
+override for `key` → `{ "template": EmailTemplate }`, the built-in default now in
+force (with a synthetic id). Removing an override writes
 an `admin.template_reset` audit row; a key with no override is left as it is,
 answers the same and writes nothing.
 

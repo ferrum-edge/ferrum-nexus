@@ -4,7 +4,8 @@
  * The whole plugin is behind `requireRole('admin')`; god-mode endpoints add a
  * `super_admin` check of their own (see the marked section at the bottom), and
  * so do the `smtp`/`captcha`/`gateway` sections of `PUT /settings`, which are escalation
- * surfaces rather than preferences. Secrets are write-only everywhere here:
+ * surfaces rather than preferences, and writes to the two email templates that
+ * carry a sign-in link. Secrets are write-only everywhere here:
  * `smtp.password` and `captcha.secret_key` go in and are never read back out.
  *
  * A `captcha` section that turns the challenge on, or moves it, also has to

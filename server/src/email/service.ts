@@ -49,9 +49,11 @@ import {
 import { readBoundToSetting } from '../lib/setting-generation.js';
 import { isBearerTemplate, sealedEnqueueInput } from './sealed-outbox.js';
 import {
-  isUrlVariable,
+  checkUrlVariables,
+  compileRawHtml,
+  compileTemplate,
+  templateUrlVariables,
   validateRenderedTextLinks,
-  validateTemplateLinks,
 } from './template-links.js';
 import {
   DEFAULT_EMAIL_TEMPLATES,
@@ -720,33 +722,28 @@ export function createEmailService(deps: EmailServiceDeps): EmailService {
   }
 
   /**
-   * The template `render` actually uses: the stored override when it satisfies
-   * the link policy, otherwise the built-in template.
+   * The content `render` actually uses, compiled from the stored override when
+   * it satisfies the template policy and from the built-in template otherwise.
    *
-   * An override saved before the policy existed can name a destination the
-   * policy now refuses. Refusing to send at all would turn one stale template
-   * into an account-recovery outage (no verification or reset mail), so the
-   * built-in template — which the policy always accepts — is sent instead and
-   * the refusal is logged for the operator. Saves are still rejected outright
-   * by `updateEmailTemplate`, so this fallback only ever covers legacy rows.
+   * An override saved before the policy existed, or before it was tightened,
+   * can hold something the policy now refuses. Refusing to send at all would
+   * turn one stale template into an account-recovery outage (no verification or
+   * reset mail), so the built-in template — which the policy always accepts —
+   * is sent instead and the refusal is logged for the operator. Saves are still
+   * rejected outright by `upsertEmailTemplate`, so this fallback only ever
+   * covers older rows.
    */
   async function usableTemplate(key: EmailTemplateKey): Promise<EmailTemplateContent> {
     const override = await store.emailTemplates.get(key);
-    if (!override) return DEFAULT_EMAIL_TEMPLATES[key];
-    const content = {
-      subject: override.subject,
-      body_html: override.body_html,
-      body_text: override.body_text,
-    };
+    if (!override) return compileTemplate(DEFAULT_EMAIL_TEMPLATES[key], config);
     try {
-      validateTemplateLinks(content, config);
-      return content;
+      return compileTemplate(override, config);
     } catch (error) {
       deps.log?.(
         { template: key, error: error instanceof Error ? error.message : 'validation failed' },
         'Stored email template refused by the link policy; sending the built-in template',
       );
-      return DEFAULT_EMAIL_TEMPLATES[key];
+      return compileTemplate(DEFAULT_EMAIL_TEMPLATES[key], config);
     }
   }
 
@@ -765,39 +762,32 @@ export function createEmailService(deps: EmailServiceDeps): EmailService {
   ): Promise<(vars?: TemplateVars) => RenderedEmail> {
     const content = await usableTemplate(templateKey);
     const common = await commonVars();
+    const urlVariables = templateUrlVariables(content);
+    // A campaign renders the same raw HTML for every recipient: compile it once.
+    const compiledRaw = new Map<string, { source: string; html: string }>();
     return (vars: TemplateVars = {}) => {
       try {
-        const merged = { ...common, ...vars };
-        const rendered = renderTemplate(content, merged, { rawHtmlVars });
-        // Recheck substituted destinations, including raw HTML from the composer.
-        // Plain-text values are escaped text, not destinations, so they are
-        // judged as an inert stand-in: rechecking them for real read a display
-        // name like `Big Data: Ops` as a `data:` URL and dropped the mail (#324).
-        // Template validation already confines them to text, since only a
-        // `*_url` placeholder may fill a link or attribute.
-        const standIn: TemplateVars = {};
-        for (const [name, value] of Object.entries(merged)) {
-          const inert =
-            value !== undefined &&
-            value !== null &&
-            !isUrlVariable(name) &&
-            !rawHtmlVars.includes(name);
-          standIn[name] = inert ? 'x' : value;
-        }
-        // Each raw-HTML value must also stand alone as complete markup. In
-        // context it is judged next to stand-ins, so a value ending inside an
-        // open tag or attribute (`<a href="`) would pass there and let the
-        // plain-text value that follows it become the link.
+        const merged: TemplateVars = { ...common, ...vars };
+        // Raw HTML (the composer's body) obeys the template rules, on its own:
+        // a value ending inside an open tag or attribute (`<a href="`) would
+        // otherwise let the plain-text value that follows it become the link.
         for (const name of rawHtmlVars) {
           const value = merged[name];
           if (value === undefined || value === null) continue;
-          validateTemplateLinks({ subject: '', body_html: String(value), body_text: '' }, config);
+          const source = String(value);
+          let compiled = compiledRaw.get(name);
+          if (compiled?.source !== source) {
+            compiled = { source, html: compileRawHtml(source, config) };
+            compiledRaw.set(name, compiled);
+          }
+          merged[name] = compiled.html;
         }
-        const checked = renderTemplate(content, standIn, { rawHtmlVars });
-        validateTemplateLinks(
-          { subject: checked.subject, body_html: checked.html, body_text: checked.text },
-          config,
-        );
+        // The compiled template admits only a `*_url` value to a link, and only
+        // as the whole of it, so those are the destinations left to check.
+        // Every other value is escaped text: a display name like
+        // `Big Data: Ops` is not a `data:` URL (#324).
+        checkUrlVariables(urlVariables, merged, config);
+        const rendered = renderTemplate(content, merged, { rawHtmlVars });
         // An explicit off-portal URL in text is still autolinked by mail clients.
         validateRenderedTextLinks(
           { subject: rendered.subject, body_html: rendered.html, body_text: rendered.text },

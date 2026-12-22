@@ -6,6 +6,9 @@
  *
  * It also resets an overridden template to the built-in default, and offers
  * that only for a template that has an override.
+ *
+ * The templates that carry a single-use sign-in link are read-only below
+ * `super_admin`, as the server enforces.
  */
 
 import { cleanup, fireEvent, screen, waitFor } from '@testing-library/react';
@@ -19,6 +22,10 @@ import { changeField, clearClients, renderPage } from '../../../test/helpers';
 import { adminApi } from '../../lib/api';
 import { TemplatesTab } from './AdminSettingsPage';
 
+const ONLY_A_SUPER_ADMIN = /Only a super admin can change/;
+
+const session = vi.hoisted(() => ({ canSuperAdmin: true }));
+vi.mock('../../stores/auth', () => ({ useAuth: () => session }));
 vi.mock('../../components/ui/Select', async () => {
   const { NativeLabeledSelect } = await import('../../../test/helpers');
   return { LabeledSelect: NativeLabeledSelect };
@@ -41,6 +48,7 @@ let failing: Set<EmailTemplateKey>;
 let overridden: Set<EmailTemplateKey>;
 
 beforeEach(() => {
+  session.canSuperAdmin = true;
   failing = new Set();
   overridden = new Set();
   vi.spyOn(adminApi, 'listEmailTemplates').mockImplementation(async () => ({
@@ -132,5 +140,31 @@ describe('email template editor', () => {
     // The list is read again, and with the override gone there is nothing left
     // to reset.
     await waitFor(() => expect(resetButton()).toBeDisabled());
+  });
+
+  it('shows an admin the sign-in link templates read-only and leaves the others editable', async () => {
+    session.canSuperAdmin = false;
+    overridden.add('verification');
+    renderPage(<TemplatesTab />);
+    for (const [key, subject] of [
+      ['verification', 'Verify your email'],
+      ['password_reset', 'Reset your password'],
+    ] as const) {
+      changeField('Template', key);
+      expect(await screen.findByDisplayValue(subject)).toBeDisabled();
+      expect(screen.getByLabelText('HTML body')).toBeDisabled();
+      expect(screen.getByLabelText('Plain-text body')).toBeDisabled();
+      expect(screen.getByRole('status')).toHaveTextContent(ONLY_A_SUPER_ADMIN);
+      expect(screen.queryByRole('button', { name: 'Save template' })).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Reset to default' })).not.toBeInTheDocument();
+    }
+
+    changeField('Template', 'access_denied');
+    await waitFor(() => expect(save()).toBeEnabled());
+    expect(screen.getByLabelText('HTML body')).toBeEnabled();
+    fireEvent.click(save());
+    await waitFor(() =>
+      expect(adminApi.updateEmailTemplate).toHaveBeenCalledWith('access_denied', expect.anything()),
+    );
   });
 });

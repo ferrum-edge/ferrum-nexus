@@ -1,6 +1,7 @@
 import { Link } from '@tanstack/react-router';
 import { useCallback, useEffect, useState, type ReactElement, type ReactNode } from 'react';
 import {
+  BEARER_EMAIL_TEMPLATE_KEYS,
   EMAIL_TEMPLATE_KEYS,
   EMAIL_TEMPLATE_LABELS,
   REGISTRABLE_ROLES,
@@ -88,7 +89,8 @@ export const CAPTCHA_SELF_TEST_LOAD_FAILURE =
  * preferences: whoever owns the SMTP relay receives every verification and
  * password-reset link the portal sends, and whoever owns CAPTCHA owns the
  * registration brake, and whoever controls the gateway address can redirect
- * client credentials. The fields stay visible but disabled rather than hidden —
+ * client credentials. The email templates that carry a sign-in link follow the
+ * same rule. The fields stay visible but disabled rather than hidden —
  * an admin is still allowed to *read* the configuration, and needs to when
  * diagnosing mail that is not arriving.
  */
@@ -1034,6 +1036,10 @@ export function TemplatesTab(): ReactElement {
   // Only a saved override can be reset; the default is what the editor shows
   // for every other key.
   const overridden = overrides.data?.templates.some((template) => template.key === key) ?? false;
+  // The templates that carry a single-use sign-in link are super_admin-only,
+  // like the SMTP settings that deliver them; an admin may still read them.
+  const { canSuperAdmin } = useAuth();
+  const canEdit = canSuperAdmin || !BEARER_EMAIL_TEMPLATE_KEYS.includes(key);
 
   return (
     <Card>
@@ -1079,6 +1085,7 @@ export function TemplatesTab(): ReactElement {
             <LabeledInput
               label="Subject"
               value={subject}
+              disabled={!canEdit}
               onChange={(event) => setSubject(event.target.value)}
             />
             <LabeledTextarea
@@ -1086,6 +1093,7 @@ export function TemplatesTab(): ReactElement {
               mono
               rows={10}
               value={bodyHtml}
+              disabled={!canEdit}
               onChange={(event) => setBodyHtml(event.target.value)}
             />
             <LabeledTextarea
@@ -1093,33 +1101,40 @@ export function TemplatesTab(): ReactElement {
               mono
               rows={6}
               value={bodyText}
+              disabled={!canEdit}
               onChange={(event) => setBodyText(event.target.value)}
             />
           </>
         )}
       </CardBody>
       <CardFooter>
-        <Button
-          variant="primary"
-          loading={update.isPending}
-          disabled={!editorReady}
-          onClick={() => {
-            if (!editorReady) return;
-            update.mutate(
-              { key, body: { subject, body_html: bodyHtml, body_text: bodyText } },
-              { onSuccess: () => toast.success('Template saved') },
-            );
-          }}
-        >
-          Save template
-        </Button>
-        <Button
-          variant="secondary"
-          disabled={!editorReady || !overridden || update.isPending}
-          onClick={() => setConfirmReset(true)}
-        >
-          Reset to default
-        </Button>
+        {canEdit ? (
+          <>
+            <Button
+              variant="primary"
+              loading={update.isPending}
+              disabled={!editorReady}
+              onClick={() => {
+                if (!editorReady) return;
+                update.mutate(
+                  { key, body: { subject, body_html: bodyHtml, body_text: bodyText } },
+                  { onSuccess: () => toast.success('Template saved') },
+                );
+              }}
+            >
+              Save template
+            </Button>
+            <Button
+              variant="secondary"
+              disabled={!editorReady || !overridden || update.isPending}
+              onClick={() => setConfirmReset(true)}
+            >
+              Reset to default
+            </Button>
+          </>
+        ) : (
+          <SuperAdminOnlyNotice what={`the ${EMAIL_TEMPLATE_LABELS[key]} template`} />
+        )}
       </CardFooter>
       <ConfirmDialog
         open={confirmReset}

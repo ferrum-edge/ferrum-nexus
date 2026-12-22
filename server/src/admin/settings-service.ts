@@ -22,8 +22,9 @@
  *    `admin.settings_update` with touched keys and password-source transitions, so
  *    the audit log can be read by anyone allowed to read audit logs.
  * 3. **`smtp`, `captcha`, and `gateway` are `super_admin`-only** (see
- *    {@link PRIVILEGED_SETTINGS_SECTIONS}); `branding` and `registration` are
- *    editable by any `admin`.
+ *    {@link PRIVILEGED_SETTINGS_SECTIONS}), and so are the two email templates
+ *    that carry a single-use sign-in link; `branding`, `registration` and the
+ *    other templates are editable by any `admin`.
  * 4. **A CAPTCHA activation proves itself before it is stored.** Turning
  *    CAPTCHA on — or moving its provider, site key or secret while it is on —
  *    makes register *and login* demand a token from every account, the
@@ -74,7 +75,8 @@ import {
 } from '../auth/service.js';
 import type { NexusConfig } from '../config/index.js';
 import type { NexusStore, SettingRecord } from '../db/store.js';
-import { validateTemplateLinks } from '../email/template-links.js';
+import { isBearerTemplate } from '../email/sealed-outbox.js';
+import { compileTemplate } from '../email/template-links.js';
 import { readBoundToSetting } from '../lib/setting-generation.js';
 import {
   DEFAULT_EMAIL_TEMPLATES,
@@ -419,7 +421,10 @@ export interface SettingsService {
   }>;
   /** Every template an admin has overridden, plus the full key list. */
   listEmailTemplates(): Promise<{ templates: EmailTemplate[]; keys: EmailTemplateKey[] }>;
-  /** Replace the template for a key. */
+  /**
+   * Replace the template for a key. The templates that carry a single-use
+   * sign-in link (`BEARER_EMAIL_TEMPLATE_KEYS`) need a `super_admin`.
+   */
   upsertEmailTemplate(
     actor: AuditActor,
     key: EmailTemplateKey,
@@ -429,7 +434,8 @@ export interface SettingsService {
   /**
    * Remove the override for a key, so the built-in default is used again, and
    * return that default. Audited only when an override was actually removed;
-   * resetting a key that has none changes nothing.
+   * resetting a key that has none changes nothing. Needs the role that saving
+   * the same template does.
    */
   resetEmailTemplate(
     actor: AuditActor,
@@ -681,6 +687,16 @@ export function createSettingsService(deps: SettingsServiceDeps): SettingsServic
       registration,
       gateway: await readGateway(),
     };
+  }
+
+  /**
+   * The templates that carry a single-use sign-in link take the same role as
+   * the SMTP settings that deliver it; any `admin` may change the others.
+   */
+  function assertMayChangeTemplate(actor: AuditActor, key: EmailTemplateKey): void {
+    if (isBearerTemplate(key) && !roleAtLeast(actor.role ?? 'client', 'super_admin')) {
+      throw forbidden(`Only a super admin can change the ${key} email template`);
+    }
   }
 
   /** Materialise a template row for a key that has no admin override. */
@@ -953,6 +969,7 @@ export function createSettingsService(deps: SettingsServiceDeps): SettingsServic
     },
 
     async upsertEmailTemplate(actor, key, value, ip = null): Promise<EmailTemplate> {
+      assertMayChangeTemplate(actor, key);
       for (const field of ['subject', 'body_html', 'body_text'] as const) {
         const variable = removedTemplateVariable(value[field]);
         if (variable) {
@@ -962,7 +979,8 @@ export function createSettingsService(deps: SettingsServiceDeps): SettingsServic
           });
         }
       }
-      validateTemplateLinks(value, config);
+      // Stored as written, for the editor; every render compiles it again.
+      compileTemplate(value, config);
       // The template and its audit record commit together, like every other
       // settings write: a failed audit insert must not leave an unaudited
       // template in force (#334). The body only writes through `tx`, so a
@@ -985,6 +1003,7 @@ export function createSettingsService(deps: SettingsServiceDeps): SettingsServic
     },
 
     async resetEmailTemplate(actor, key, ip = null): Promise<EmailTemplate> {
+      assertMayChangeTemplate(actor, key);
       // The delete and its audit record commit together, like the save.
       await store.transaction(async (tx) => {
         if (!(await tx.emailTemplates.delete(key))) return;

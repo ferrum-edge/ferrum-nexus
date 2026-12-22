@@ -7,7 +7,7 @@
  * text — pending until the worker sent it, and retained after. Anyone who
  * could read that table could lift a live password-reset link and set the
  * account's password without ever touching the mailbox. So a message rendered
- * from a {@link BEARER_TEMPLATE_KEYS bearer template} is sealed before it is
+ * from a {@link BEARER_EMAIL_TEMPLATE_KEYS bearer template} is sealed before it is
  * inserted:
  *
  * - `subject` holds {@link OUTBOX_SEALED_SUBJECT}, `body_html` is empty, and
@@ -23,7 +23,7 @@
  *   token anyway) is failed, never delivered and never retried.
  */
 
-import type { EmailTemplateKey } from '@ferrum-nexus/shared';
+import { BEARER_EMAIL_TEMPLATE_KEYS, type EmailTemplateKey } from '@ferrum-nexus/shared';
 
 import {
   OUTBOX_PRIORITY,
@@ -33,9 +33,6 @@ import {
 } from '../db/store.js';
 import type { NexusCrypto } from '../lib/crypto.js';
 import { newId } from '../lib/ids.js';
-
-/** Templates whose rendered message carries a single-use link and is therefore sealed. */
-export const BEARER_TEMPLATE_KEYS: readonly EmailTemplateKey[] = ['verification', 'password_reset'];
 
 /** Leads `body_text` of a sealed row; the envelope follows it. */
 export const SEALED_BODY_PREFIX = 'nexus-sealed-v1:';
@@ -55,9 +52,9 @@ export class SealedOutboxError extends Error {
   }
 }
 
-/** True when `templateKey` renders a message that must be sealed. */
+/** True when `templateKey` renders a message that carries a single-use link and must be sealed. */
 export function isBearerTemplate(templateKey: EmailTemplateKey): boolean {
-  return BEARER_TEMPLATE_KEYS.includes(templateKey);
+  return BEARER_EMAIL_TEMPLATE_KEYS.includes(templateKey);
 }
 
 /** The additional authenticated data binding an envelope to its row. */
