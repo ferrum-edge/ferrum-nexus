@@ -172,6 +172,7 @@ describe('published contracts-edge-1.2.0 deployment fixtures', () => {
       'snapshot-too-large-not-started.json',
       'stale.json',
       'store-failure-not-committed.json',
+      'unsupported-store-not-started.json',
     ];
     const directory = 'fixtures/admin-deployment-mutation-acknowledgement/';
     for (const validity of ['valid', 'invalid']) {

@@ -12,10 +12,10 @@ notes remain at their respective git tags.
 `v1.2.0` is a minor release of Ferrum Nexus on the 1.x line, paired with
 published Ferrum Edge `v1.2.0`
 ([release](https://github.com/ferrum-edge/ferrum-edge/releases/tag/v1.2.0),
-source `@@EDGE_COMMIT@@`, image
+source `409d89d65fa3df52f014e669d43735337dbd9865`, image
 `ferrumedge/ferrum-edge:v1.2.0@sha256:@@EDGE_IMAGE_DIGEST@@`)
 and signed contract release `contracts-edge-1.2.0`
-(`@@CONTRACTS_COMMIT@@`). It adds no schema migrations. From `v1.1.0` on
+(`119cafd9bb306fb0bad461cd97b5189134538935`). It adds no schema migrations. From `v1.1.0` on
 Edge `v1.1.0`, back up Nexus and Edge together, upgrade Edge in place (control
 plane first, then every data plane in the same window), run the migrate
 command and start Nexus; see
@@ -26,9 +26,9 @@ input that `v1.1.0` accepted.
 ### Changed
 
 - **Requires Ferrum Edge `v1.2.0`.** Pinned Ferrum Edge `v1.2.0`
-  (`@@EDGE_COMMIT@@`) in `release/compatibility.env`
+  (`409d89d65fa3df52f014e669d43735337dbd9865`) in `release/compatibility.env`
   and re-vendored `contracts/ferrum-contracts/` from `contracts-edge-1.2.0`
-  (`@@CONTRACTS_COMMIT@@`, @@CONTRACTS_FILE_COUNT@@ pinned files). No contract schema has a new
+  (`119cafd9bb306fb0bad461cd97b5189134538935`, 157 pinned files). No contract schema has a new
   major, and the shapes Nexus reads and the plugin configs it writes are
   unchanged. The mock gateway and the acceptance suite now also hold Edge's
   `backend_path` rule: no query, fragment or whitespace. The base paths Nexus

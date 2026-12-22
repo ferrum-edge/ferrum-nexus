@@ -1,10 +1,10 @@
 # Public-only DNS rebinding fixture
 
 This fixture runs against published Edge `v1.2.0`, source
-`@@EDGE_COMMIT@@`, through the multi-architecture image
+`409d89d65fa3df52f014e669d43735337dbd9865`, through the multi-architecture image
 `ferrumedge/ferrum-edge:v1.2.0@sha256:@@EDGE_IMAGE_DIGEST@@`
 that the compatibility record pins. Canonical
-`contracts-edge-1.2.0` at `@@CONTRACTS_COMMIT@@` is adopted
+`contracts-edge-1.2.0` at `119cafd9bb306fb0bad461cd97b5189134538935` is adopted
 byte-for-byte. See
 [upgrading to Edge v1.2.0](../../docs/operations.md#upgrading-to-edge-v120). It needs a
 packaged Nexus image and runs on demand; it is not part of the required CI checks. The

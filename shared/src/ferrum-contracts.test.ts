@@ -147,7 +147,7 @@ describe('pinned Ferrum contracts', () => {
   it('parses PIN under the consumer-pins.md rules', () => {
     const pin = parsePin(readFileSync(join(contractsDirectory, 'PIN'), 'utf8'));
     assert.equal(pin.tag, 'contracts-edge-1.2.0');
-    assert.equal(pin.commit, '@@CONTRACTS_COMMIT@@');
+    assert.equal(pin.commit, '119cafd9bb306fb0bad461cd97b5189134538935');
     assert.equal(pin.edgeVersion, null);
   });
 

@@ -2,13 +2,13 @@
   "$schema": "https://github.com/ferrum-edge/ferrum-contracts/schemas/vocabulary-backend-egress-policy/v2.schema.json",
   "vocabulary": "backend-egress-policy",
   "version": 2,
-  "edge_release": "v1.1.0",
+  "edge_release": "v1.2.0",
   "description": "Labels for process-scoped, immutable loaded backend policy metadata, response schema_version 2 (Edge v0.9.13 and later), and for the CP-only data_plane_attestation object Edge v0.9.14 adds within schema_version 2. Mode lists describe the final evaluation stage, not unconditional effective allows. Classifier meaning changes require versioned coordination.",
   "provenance": [
     {
       "repo": "ferrum-edge/ferrum-edge",
-      "ref": "v1.1.0",
-      "commit": "2835498fa6b0f270ea3e1110553fed55e2fc3c0c",
+      "ref": "v1.2.0",
+      "commit": "409d89d65fa3df52f014e669d43735337dbd9865",
       "path": "openapi.yaml",
       "symbols": [
         "components.schemas.BackendEgressPolicyResponse",
@@ -18,8 +18,8 @@
     },
     {
       "repo": "ferrum-edge/ferrum-edge",
-      "ref": "v1.1.0",
-      "commit": "2835498fa6b0f270ea3e1110553fed55e2fc3c0c",
+      "ref": "v1.2.0",
+      "commit": "409d89d65fa3df52f014e669d43735337dbd9865",
       "path": "src/admin/backend_egress_policy.rs",
       "symbols": [
         "BackendEgressPolicyResponse",
@@ -30,8 +30,8 @@
     },
     {
       "repo": "ferrum-edge/ferrum-edge",
-      "ref": "v1.1.0",
-      "commit": "2835498fa6b0f270ea3e1110553fed55e2fc3c0c",
+      "ref": "v1.2.0",
+      "commit": "409d89d65fa3df52f014e669d43735337dbd9865",
       "path": "src/grpc/backend_egress_attestation.rs",
       "symbols": [
         "ATTESTATION_REPORTED",
@@ -42,20 +42,21 @@
     },
     {
       "repo": "ferrum-edge/ferrum-edge",
-      "ref": "v1.1.0",
-      "commit": "2835498fa6b0f270ea3e1110553fed55e2fc3c0c",
+      "ref": "v1.2.0",
+      "commit": "409d89d65fa3df52f014e669d43735337dbd9865",
       "path": "src/config/env_config.rs",
       "symbols": [
         "BackendEgressPolicy",
         "BackendEgressPolicy::metadata",
         "BackendEgressPolicy::deny_reason",
         "is_private_ip"
-      ]
+      ],
+      "note": "From v1.2.0 is_private_ip classifies the single host 168.63.129.16, a cloud platform service address in a public block, as private-reserved (Edge #8143); no other class changes. Edge keeps the ferrum-private-reserved-v1 label and schema_version 2. mode=public therefore refuses that host, and public_only_guaranteed keeps its meaning. The dangerous-ranges stage covers more cloud metadata hosts outside link-local; docs/configuration.md lists them."
     },
     {
       "repo": "ferrum-edge/ferrum-edge",
-      "ref": "v1.1.0",
-      "commit": "2835498fa6b0f270ea3e1110553fed55e2fc3c0c",
+      "ref": "v1.2.0",
+      "commit": "409d89d65fa3df52f014e669d43735337dbd9865",
       "path": "docs/admin_api.md",
       "note": "Transcribed GET /backend-egress-policy labels, scope limits, v1 classifier, schema_version 2 and its local-enforcement guarantee rule, and the \"Data-plane attestation on a control plane\" rules; no raw CIDRs or credentials."
     }
