@@ -179,7 +179,7 @@ function* parserTokens(yaml: YamlPackage, text: string): Generator<unknown, void
 
   for (const lexeme of new yaml.Lexer().lex(text)) {
     // A scalar's text is a key or value whatever character it starts with.
-    const token = scalarText ? '' : lexeme;
+    const token: string = scalarText ? '' : lexeme;
     const first = token.charAt(0);
     scalarText = token === SCALAR_MARKER;
     if (first === '\n' || first === '\r') {
