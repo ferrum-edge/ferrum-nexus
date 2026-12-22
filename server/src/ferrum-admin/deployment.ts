@@ -5,9 +5,9 @@
 import { createHash } from 'node:crypto';
 import { gunzipSync } from 'node:zlib';
 import { isDeepStrictEqual } from 'node:util';
-import { parseDocument } from 'yaml';
 
 import { conflict, edgeError, type NexusError } from '../lib/errors.js';
+import { parseYamlSpec } from '../lib/yaml-spec.js';
 import type {
   EdgeDeploymentAcknowledgement,
   EdgeDeploymentSnapshot,
@@ -355,9 +355,7 @@ export function deploymentSpecDocument(
       throw new Error('Invalid stored spec digest');
     }
     const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
-    const yaml = spec.spec_format === 'yaml' ? parseDocument(text, { uniqueKeys: true }) : null;
-    if (yaml && yaml.errors.length > 0) throw new Error('Invalid stored YAML');
-    const document: unknown = yaml ? yaml.toJS({ maxAliasCount: 100 }) : JSON.parse(text);
+    const document: unknown = spec.spec_format === 'yaml' ? parseYamlSpec(text) : JSON.parse(text);
     if (!record(document)) throw new Error('Invalid stored document');
     return document;
   } catch {

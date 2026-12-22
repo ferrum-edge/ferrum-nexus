@@ -34,16 +34,21 @@ function invalidAuthority(error: unknown): boolean {
   return true;
 }
 
-/** A complete v2 snapshot holding one stored spec, with its bytes in api_spec_contents. */
-function oneSpecSnapshot(document: Record<string, unknown>): EdgeDeploymentSnapshot {
+/**
+ * A complete v2 snapshot holding one stored spec, with its bytes in
+ * api_spec_contents: JSON for a document, YAML for text.
+ */
+function oneSpecSnapshot(document: Record<string, unknown> | string): EdgeDeploymentSnapshot {
   const snapshot = fixture<EdgeDeploymentSnapshot>(
     'fixtures/admin-deployment-snapshot/v2/valid/one-spec-sql.json',
   );
-  const bytes = Buffer.from(JSON.stringify(document));
+  const yaml = typeof document === 'string';
+  const bytes = Buffer.from(yaml ? document : JSON.stringify(document));
   const stored = gzipSync(bytes);
   const original = snapshot.api_specs[0] as unknown as Record<string, unknown>;
   const spec = {
     ...original,
+    spec_format: yaml ? 'yaml' : 'json',
     spec_content: {
       sha256: createHash('sha256').update(stored).digest('hex'),
       len: stored.length,
@@ -115,6 +120,20 @@ describe('published contracts-edge-1.1.0 deployment fixtures', () => {
       () => checkRetainedAuthority(() => assertDeploymentEvidence(broken, broken.namespace)),
       invalidAuthority,
     );
+  });
+
+  it('reads a stored YAML specification, however wide, and refuses a repeated key', () => {
+    const wide = Array.from({ length: 120_000 }, (_, index) => `  k${index}: 1`);
+    const text = ['openapi: 3.1.0', 'paths: {}', 'x-wide:', ...wide, ''].join('\n');
+    const snapshot = oneSpecSnapshot(text);
+    const started = performance.now();
+    const document = deploymentSpecDocument(snapshot, snapshot.api_specs[0]!);
+    // Far above one pass over the document, far below one per key.
+    assert.ok(performance.now() - started < 20_000);
+    assert.equal(Object.keys(document['x-wide'] as object).length, wide.length);
+
+    const repeated = oneSpecSnapshot(`${text}openapi: 3.1.0\n`);
+    assert.throws(() => deploymentSpecDocument(repeated, repeated.api_specs[0]!), CANNOT_VERIFIED);
   });
 
   it('treats only a not-committed 507 acknowledgement as a definite refusal', () => {

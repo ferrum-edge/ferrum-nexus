@@ -15,6 +15,8 @@ import { after, before, describe, it } from 'node:test';
 import { isAlias, parseDocument, stringify, visit } from 'yaml';
 
 import {
+  MAX_SPEC_ALIASES,
+  MAX_SPEC_ANCHOR_USES,
   MAX_SPEC_BYTES,
   MAX_SPEC_EXPANDED_BYTES,
   type ApiErrorBody,
@@ -242,6 +244,29 @@ describe('YAML read as plain data whatever its directive', () => {
     }
   });
 
+  it('names the alias limit a document is over', () => {
+    const uses = Array.from({ length: MAX_SPEC_ANCHOR_USES }, () => '  - *one');
+    const spec = [SAMPLE_SPEC_YAML.trimEnd(), 'x-one: &one { a: 1 }', 'x-uses:', ...uses, ''];
+    expectSpecInvalid(() => parseOpenApiSpec(spec.join('\n')), {
+      reason: 'too_many_aliases',
+      limit: MAX_SPEC_ANCHOR_USES,
+    });
+
+    const anchored = (count: number): string =>
+      [
+        SAMPLE_SPEC_YAML.trimEnd(),
+        'x-many:',
+        ...Array.from({ length: count }, (_, index) => `  - [&a${index} {}, *a${index}]`),
+        '',
+      ].join('\n');
+    // Read, and written out for the catalog, at the limit.
+    assert.equal(parseUploadedOpenApiSpec(anchored(MAX_SPEC_ALIASES)).title, 'Billing API');
+    expectSpecInvalid(() => parseOpenApiSpec(anchored(MAX_SPEC_ALIASES + 1)), {
+      reason: 'too_many_aliases',
+      limit: MAX_SPEC_ALIASES,
+    });
+  });
+
   it('accepts an alias key that names a scalar', () => {
     const spec = [
       SAMPLE_SPEC_YAML.trimEnd(),
@@ -271,6 +296,17 @@ describe('an upload measured as the catalog will serve it', () => {
       reason: 'expanded_too_large',
       limit: MAX_SPEC_EXPANDED_BYTES,
     });
+  });
+
+  it('accepts a mapping of many keys without comparing them pairwise', () => {
+    const keys = Array.from({ length: 120_000 }, (_, index) => `  k${index}: 1`);
+    const spec = [SAMPLE_SPEC_YAML.trimEnd(), 'x-wide:', ...keys, ''].join('\n');
+    assert.ok(Buffer.byteLength(spec) < MAX_SPEC_BYTES);
+    const started = performance.now();
+    const parsed = parseUploadedOpenApiSpec(spec);
+    // Far above the passes an upload takes, far below one per key.
+    assert.ok(performance.now() - started < 30_000);
+    assert.equal(Object.keys(parsed.document['x-wide'] as object).length, keys.length);
   });
 
   it('accepts a document whose formatted form fits', () => {

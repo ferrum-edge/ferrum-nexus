@@ -1417,6 +1417,7 @@ Full reference: [`api.md`](api.md).
 | Role ordering and capability derivation     | `shared/src/roles.ts`, `auth/service.ts` (`capabilitiesFor`)                         |
 | Error codes and their HTTP statuses         | `shared/src/error-codes.ts`                                                          |
 | ACL group / consumer / listen-path naming   | `shared/src/constants.ts`                                                            |
+| How a YAML specification is read            | `shared/src/yaml-spec.ts` — the server's and the web app's only YAML reader          |
 | Session, sliding expiry, CSRF, RBAC guards  | `middleware/auth-plugin.ts`                                                          |
 | Password hashing, settings encryption, HMAC | `lib/crypto.ts`                                                                      |
 | Edge HTTP shape and error classification    | `ferrum-admin/client.ts`                                                             |

@@ -6,12 +6,12 @@
  * result the UI renders as a panel.
  *
  * JSON is tried first, exactly as the server's `parseDocument` does. The `yaml`
- * parser accepts JSON too, but its flow-mapping parse is quadratic in mapping
- * width, so routing a JSON document through it turns a millisecond parse into a
- * multi-second freeze of the viewer's main thread on a document the server
- * happily accepts. Documents that open with `{` or `[` are therefore JSON, and
- * a JSON syntax error in one is reported as such rather than retried as YAML —
- * the same documents the server would reject, refused here for the same reason.
+ * parser accepts JSON too, but takes many times as long as `JSON.parse`, all of
+ * it on the viewer's main thread. Documents that open with `{` or `[` are
+ * therefore JSON, and a JSON syntax error in one is reported as such rather than
+ * retried as YAML — the same documents the server would reject, refused here for
+ * the same reason. Anything else is read by the server's own YAML reader,
+ * `readYamlSpec`.
  */
 
 import {
@@ -25,6 +25,7 @@ import {
   keyOpenApiParameters,
   mergeOpenApiParameters,
   openApiRefSiblingsApply,
+  readYamlSpec,
   resolveAgentPathItem,
   resolveOpenApiPointer,
   type AgentPathItem,
@@ -35,7 +36,7 @@ import {
   type OpenApiParameterKeyer,
   type OpenApiRefResolver,
 } from '@ferrum-nexus/shared';
-import { parse as parseYaml } from 'yaml';
+import { Composer, Lexer, Parser, isAlias, isMap, isScalar, isSeq } from 'yaml';
 import { formatBytes } from '../../lib/format';
 
 /** A `$ref` that could not be resolved locally. */
@@ -438,22 +439,14 @@ export function specByteLength(text: string, limit = Number.POSITIVE_INFINITY): 
   return new TextEncoder().encode(text).length;
 }
 
-/** How much text {@link parseSpecText} parses, and how many YAML aliases it resolves. */
+/** How much text {@link parseSpecText} parses. */
 export interface SpecParseLimits {
   /** Largest document, in UTF-8 bytes, that is parsed at all. */
   maxBytes: number;
-  /** yaml's `maxAliasCount`. */
-  maxAliasCount: number;
 }
 
-/**
- * The server's upload limits (`MAX_SPEC_BYTES`, and `YAML_MAX_ALIAS_COUNT` in
- * `server/src/publishing/oas.ts`), which the publish forms mirror.
- */
-export const UPLOAD_SPEC_LIMITS: SpecParseLimits = {
-  maxBytes: MAX_SPEC_BYTES,
-  maxAliasCount: 100,
-};
+/** The server's upload limit, which the publish forms mirror. */
+export const UPLOAD_SPEC_LIMITS: SpecParseLimits = { maxBytes: MAX_SPEC_BYTES };
 
 /**
  * What the catalog serves: a re-serialization of the stored upload
@@ -461,20 +454,10 @@ export const UPLOAD_SPEC_LIMITS: SpecParseLimits = {
  * `MAX_SPEC_EXPANDED_BYTES`, twice the upload limit. The catalog writes YAML
  * without anchors or aliases unless written out in full it would exceed
  * `MAX_SPEC_EXPANDED_BYTES` (then it is served aliased, as before), so the
- * server's upload alias limit of 100 refuses no other served document.
+ * alias limits an upload is read with (`MAX_SPEC_ANCHOR_USES`,
+ * `MAX_SPEC_ALIASES`) refuse no other served document.
  */
-export const CATALOG_SPEC_LIMITS: SpecParseLimits = {
-  maxBytes: MAX_SPEC_EXPANDED_BYTES,
-  maxAliasCount: 100,
-};
-
-/**
- * How YAML is read: the server's options (`YAML_SPEC_OPTIONS` in
- * `server/src/publishing/oas.ts`) — the core schema whatever a `%YAML 1.1`
- * directive says, no merge keys and no `!!omap`/`!!set`/`!!binary`/`!!timestamp`
- * resolution — so a document reads here as the server read it.
- */
-const YAML_SPEC_OPTIONS = { schema: 'core', merge: false, resolveKnownTags: false } as const;
+export const CATALOG_SPEC_LIMITS: SpecParseLimits = { maxBytes: MAX_SPEC_EXPANDED_BYTES };
 
 /**
  * The server's OpenAPI 3.x version test (`OPENAPI_3_VERSION` in
@@ -550,10 +533,7 @@ function parseSpecTextUncached(text: string, limits: SpecParseLimits): SpecParse
     }
   } else {
     try {
-      parsed = parseYaml(trimmed, {
-        ...YAML_SPEC_OPTIONS,
-        maxAliasCount: limits.maxAliasCount,
-      }) as unknown;
+      parsed = readYamlSpec({ Composer, Lexer, Parser, isAlias, isMap, isScalar, isSeq }, trimmed);
     } catch (error) {
       return { ok: false, error: `Could not parse the specification: ${reason(error)}` };
     }

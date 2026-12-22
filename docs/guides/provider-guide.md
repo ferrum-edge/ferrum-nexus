@@ -61,6 +61,8 @@ Schema correctness and other `$ref` resolution are not checked. Size limits:
 | ---------------------------------------------------------- | ------- |
 | Document size                                              | 2 MiB   |
 | Nesting depth (the root is level one)                      | 200     |
+| YAML aliases in the document                               | 2,000   |
+| YAML aliases of one anchor                                 | 99      |
 | Paths                                                      | 2,000   |
 | Operations                                                 | 3,000   |
 | Schema nodes + parameters + media types + responses + tags | 100,000 |
