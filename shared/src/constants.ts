@@ -382,6 +382,20 @@ export const MAX_SPEC_BYTES = 2 * 1024 * 1024;
 /** Maximum object/array nesting, counting the document root as level one. */
 export const MAX_SPEC_DEPTH = 200;
 
+/**
+ * Maximum number of aliases in one YAML document, whatever they name.
+ *
+ * Writing a document out again names every shared object with an anchor, and
+ * the serializer looks for each free name from the first one on.
+ */
+export const MAX_SPEC_ALIASES = 2_000;
+
+/**
+ * Maximum number of places one YAML anchor may be used at, its own included,
+ * counting an alias inside an aliased node once for each use of that node.
+ */
+export const MAX_SPEC_ANCHOR_USES = 100;
+
 /** Maximum schema nesting depth the OpenAPI documentation viewer expands. */
 export const MAX_OPENAPI_SCHEMA_RENDER_DEPTH = 12;
 

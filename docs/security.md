@@ -1598,19 +1598,32 @@ also accounts for bytes repeated at each alias occurrence and estimated
 serialization indentation. This iterative estimate is checked before
 rendering; the rendered byte length is then checked as a backstop for quoting,
 line breaks, and other serialization costs. One large anchored scalar aliased
-a hundred times — about a hundredfold expansion under the YAML parser's own
-per-anchor alias count — is refused. JSON cannot alias but is counted with its
+99 times — a hundredfold expansion, and the most uses of one anchor that are
+read at all — is refused. JSON cannot alias but is counted with its
 own indentation estimate. Two YAML features would bypass that count, and
 neither is honoured:
 the YAML 1.1 schema a `%YAML 1.1` directive selects decodes `!!omap` and
 `!!set` into a `Map` or `Set` whose contents a walk over plain objects cannot
 see, and applies merge keys (`<<: *a`) without charging them against the
-parser's alias count. Every document is read with the YAML 1.2 core schema,
+alias limits. Every document is read with the YAML 1.2 core schema,
 merge keys off and those tags unresolved, whatever directive it carries; the
 walk refuses any value that is not a plain object, array or scalar
 (`reason = "unsupported_node"`); and a mapping key must be a scalar
 (`reason = "non_scalar_key"`), since a collection key is stringified once per
 occurrence at a cost that grows with the document's anchors.
+
+Reading a document takes time that grows with its size, not with its shape. JSON
+is read by `JSON.parse`. YAML is read by one shared reader
+(`shared/src/yaml-spec.ts`), used for an upload, a stored revision, the
+specification a gateway deployment snapshot holds, and the document the web app
+shows. It leaves tokenizing and composing to the `yaml` package, and refuses
+repeated keys, resolves aliases and locates a syntax error itself, in one pass
+over the composed document. Nesting is limited to `MAX_SPEC_DEPTH` while the text
+is still being tokenized, a document may hold at most `MAX_SPEC_ALIASES` (2,000)
+aliases and use one anchor at most `MAX_SPEC_ANCHOR_USES` (100) times
+(`reason = "too_many_aliases"`), and very long runs of blank and comment lines
+inside deep nesting are refused.
+
 Quoting and line breaks are not included in the estimate, so an upload (a
 publish, a spec revision, a rollback or a diff) is also rendered exactly as the
 catalog will serve it and refused with the same reason when that is larger than
@@ -1685,15 +1698,16 @@ opens the catalog entry. Its rendering cost is bounded in three places:
   summaries, paths, operation IDs, parameter names, media-type keys, property
   names, types and enum values at 200. A cut ends in `…` with a hint to
   download the specification. Documents starting with `{` or `[` are parsed
-  with `JSON.parse`, not the YAML parser, whose flow-mapping parse is
-  quadratic. The viewer parses what the catalog serves: documents up to
-  `MAX_SPEC_EXPANDED_BYTES`, read as YAML with the server's options (core
-  schema, no merge keys, no tag resolution) and the server's alias limit of 100. Served YAML carries no anchors or aliases unless written out in full it
-  would exceed `MAX_SPEC_EXPANDED_BYTES` (then it is served aliased, as
+  with `JSON.parse`, not the YAML parser, which takes many times as long. The
+  viewer parses what the catalog serves: documents up to
+  `MAX_SPEC_EXPANDED_BYTES`, YAML with the server's own reader (core schema, no
+  merge keys, no tag resolution, the same alias and nesting limits). Served YAML
+  carries no anchors or aliases unless written out in full it would exceed
+  `MAX_SPEC_EXPANDED_BYTES` (then it is served aliased, as
   before), so a `servers` array the server-URL rewrite shares across every
   path item and operation is normally written out in full rather than aliased
-  past that limit. The publish forms apply the upload limits: 2 MiB, checked
-  before parsing, and the alias limit of 100.
+  past that limit. The publish forms apply the upload limit of 2 MiB before
+  parsing.
 
 The render budget also protects readers from documents published before the
 publish-time ceiling existed.

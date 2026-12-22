@@ -2279,7 +2279,11 @@ the Edge proxy and plugins, then stores the API.
 - At most 200 levels of object/array nesting
   (`details.reason: "nesting_too_deep"`).
 - YAML mapping keys must be scalar (`details.reason: "non_scalar_key"`); an alias
-  key that names a scalar is accepted.
+  key that names a scalar is accepted. No two keys of a mapping may read the same,
+  `200` and `"200"` included.
+- At most 2 000 YAML aliases, and at most 100 places that use one anchor, its own
+  included; an alias inside an aliased node counts once for each use of that node
+  (`details.reason: "too_many_aliases"`, with the `limit`).
 - YAML values must be plain objects, arrays or scalars
   (`details.reason: "unsupported_node"`).
 - At most 100 000 render units (`details.reason: "too_much_to_render"`, with the

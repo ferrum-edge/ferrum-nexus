@@ -36,6 +36,21 @@ notes remain at their respective git tags.
   which that Edge labels `backend_error` (ferrum-edge/ferrum-edge#7645); it now accepts either
   token and still requires the `502`, the delivered private answer and an untouched canary
   ([#845](https://github.com/ferrum-edge/ferrum-nexus/issues/845)).
+- **A YAML specification is read in time that grows with its size, whatever its shape.** Checking a
+  mapping for repeated keys compared every pair of its keys, so a document with one very wide
+  mapping (a large example object, say) took far longer to publish or to show than another of its
+  size. Repeated keys, aliases, nesting and error positions are now handled in one pass by a single
+  reader, used for uploads, stored revisions, the specification in a gateway deployment snapshot and
+  the web app's documentation page and publish forms, so all of them agree on what a document says.
+  The limits are listed under [`POST /api/apis`](docs/api.md#post-apiapis).
+
+  **Upgrade note:** some YAML documents that were accepted are now `400 SPEC_INVALID`, and a stored
+  revision like that is no longer served until a corrected one is uploaded: a mapping with two keys
+  that read the same (`200` and `"200"`, of which only the last was kept); more than 2,000 aliases in
+  one document (`details.reason: "too_many_aliases"`, now also the reason for an anchor used at more
+  than 100 places); and very long runs of blank or comment lines inside deep nesting. JSON documents
+  are unaffected.
+
 - **Nexus no longer sends an environment-derived `env.agent` field to MongoDB.** The `mongodb`
   7.10 driver adds `env.agent` to the client metadata of every connection handshake, which the
   database server logs, taking it from the first of a list of environment variables that is set

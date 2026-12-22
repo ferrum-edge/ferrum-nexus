@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
+import { stringify as stringifyYaml } from 'yaml';
 import {
   MAX_SPEC_BYTES,
   MAX_SPEC_EXPANDED_BYTES,
@@ -20,20 +20,24 @@ const ALIAS_OR_ANCHOR = /[&*]a\d/;
 const GATEWAY_SERVER_URL = /url: https:\/\/gateway\.example\.test\/v1/g;
 const SERVERS_ALIAS = /servers: \*/g;
 const ALIAS_COUNT = /alias count/;
+const REPEATED_KEY = /Map keys must be unique at line 7, column 1/;
 const COULD_NOT_PARSE_SPECIFICATION = /Could not parse the specification as JSON/;
 
-// The YAML parser is spied on rather than timed: the defect this guards is not
-// "YAML is slow" but "a JSON document was handed to the YAML parser at all",
-// whose cost is quadratic in the width of a flow mapping and freezes the tab.
+// The YAML parser is counted rather than timed: what this guards is not "YAML is
+// slow" but "a JSON document was handed to the YAML parser at all".
+const parseYaml = vi.hoisted(() => vi.fn());
 vi.mock('yaml', async (importOriginal) => {
   const actual = await importOriginal<typeof import('yaml')>();
-  return { ...actual, parse: vi.fn(actual.parse) };
+  class Composer extends actual.Composer {
+    constructor(...args: ConstructorParameters<typeof actual.Composer>) {
+      super(...args);
+      parseYaml();
+    }
+  }
+  return { ...actual, Composer };
 });
 
-/**
- * A JSON document whose single operation declares one very wide flow mapping —
- * the shape whose YAML parse is quadratic while its JSON parse is linear.
- */
+/** A JSON document whose single operation declares one very wide mapping. */
 function wideJsonSpec(properties: number): string {
   const schema: Record<string, unknown> = {};
   for (let index = 0; index < properties; index += 1) {
@@ -154,7 +158,7 @@ describe('parseSpecText', () => {
   });
 
   it('parses a JSON document with JSON.parse, never through the YAML parser', () => {
-    vi.mocked(parseYaml).mockClear();
+    parseYaml.mockClear();
 
     const result = parseSpecText(wideJsonSpec(20_000));
 
@@ -166,8 +170,8 @@ describe('parseSpecText', () => {
   });
 
   it('applies the server upload limits by default and the rendered limit for the catalog', () => {
-    expect(UPLOAD_SPEC_LIMITS).toEqual({ maxBytes: MAX_SPEC_BYTES, maxAliasCount: 100 });
-    expect(CATALOG_SPEC_LIMITS).toEqual({ maxBytes: MAX_SPEC_EXPANDED_BYTES, maxAliasCount: 100 });
+    expect(UPLOAD_SPEC_LIMITS).toEqual({ maxBytes: MAX_SPEC_BYTES });
+    expect(CATALOG_SPEC_LIMITS).toEqual({ maxBytes: MAX_SPEC_EXPANDED_BYTES });
   });
 
   it('parses a catalog document just under the rendered limit, past the upload limit', () => {
@@ -196,7 +200,7 @@ describe('parseSpecText', () => {
   });
 
   it('refuses a document over the byte limit without parsing it', () => {
-    vi.mocked(parseYaml).mockClear();
+    parseYaml.mockClear();
     const json = vi.spyOn(JSON, 'parse');
 
     // Under the limit in UTF-16 code units, over it in UTF-8 bytes.
@@ -225,7 +229,7 @@ describe('parseSpecText', () => {
   });
 
   it('still parses YAML, which is what anything not opening with { or [ is', () => {
-    vi.mocked(parseYaml).mockClear();
+    parseYaml.mockClear();
 
     const lines = ['openapi: 3.0.3', 'info:', '  title: YAML API', "  version: '1.0.0'"];
     const result = parseSpecText([...lines, 'paths: {}'].join('\n'));
@@ -236,8 +240,31 @@ describe('parseSpecText', () => {
     expect(parseYaml).toHaveBeenCalledTimes(1);
   });
 
+  it('reads a YAML mapping of many keys, and refuses a repeated one as the server does', () => {
+    const lines = [
+      'openapi: 3.0.3',
+      'info:',
+      '  title: Wide API',
+      "  version: '1.0.0'",
+      'paths: {}',
+    ];
+    const keys = Array.from({ length: 120_000 }, (_, index) => `  k${index}: 1`);
+    const started = performance.now();
+    const result = parseSpecText([...lines, 'x-wide:', ...keys].join('\n'), CATALOG_SPEC_LIMITS);
+    // Far above one pass over the document, far below one per key.
+    expect(performance.now() - started).toBeLessThan(20_000);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(Object.keys(result.spec.doc['x-wide'] as object)).toHaveLength(keys.length);
+
+    const repeated = parseSpecText([...lines, 'x-a: 1', 'x-a: 2'].join('\n'));
+    expect(repeated.ok).toBe(false);
+    if (repeated.ok) return;
+    expect(repeated.error).toMatch(REPEATED_KEY);
+  }, 60_000);
+
   it('parses the same text once, however many callers read it', () => {
-    vi.mocked(parseYaml).mockClear();
+    parseYaml.mockClear();
     const text = [
       'openapi: 3.0.3',
       'info:',
@@ -305,7 +332,7 @@ describe('parseSpecText', () => {
         'paths: {}',
       ].join('\n');
 
-    // yaml counts the anchored node as one use, so 99 aliases is the most accepted.
+    // The anchored node is itself one use of the 100, so 99 aliases is the most accepted.
     for (const limits of [undefined, CATALOG_SPEC_LIMITS]) {
       expect(parseSpecText(aliasedSpec(99), limits).ok).toBe(true);
       for (const aliases of [100, 150]) {
@@ -395,7 +422,7 @@ describe('parseSpecText', () => {
   });
 
   it('reports a JSON syntax error as one instead of retrying it as YAML', () => {
-    vi.mocked(parseYaml).mockClear();
+    parseYaml.mockClear();
 
     const result = parseSpecText('{ "openapi": "3.0.3", }');
 

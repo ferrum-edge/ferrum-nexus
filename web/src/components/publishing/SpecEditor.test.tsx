@@ -186,8 +186,8 @@ describe('OpenAPI specification editor', () => {
         'paths: {}',
       ].join('\n');
 
-    // The server's alias limit is 100 (`YAML_MAX_ALIAS_COUNT`), and yaml counts the
-    // anchored node as one use, so 99 aliases is the most it accepts.
+    // An anchor may be used at 100 places (`MAX_SPEC_ANCHOR_USES`), its own
+    // included, so 99 aliases is the most the server accepts.
     expect(specProblem(aliasedSpec(99))).toBeNull();
     expect(specProblem(aliasedSpec(100))).toBe('The OpenAPI document could not be parsed.');
     expect(specProblem(aliasedSpec(150))).toBe('The OpenAPI document could not be parsed.');

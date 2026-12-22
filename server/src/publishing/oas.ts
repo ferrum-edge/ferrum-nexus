@@ -79,7 +79,6 @@ import { isIP, type LookupFunction } from 'node:net';
 
 import {
   isAlias,
-  isScalar,
   parseDocument as parseYamlDocument,
   stringify as stringifyYaml,
   visit,
@@ -99,6 +98,8 @@ import {
   MAX_SPEC_RENDER_UNITS,
   MAX_UPSTREAM_URL_LENGTH,
   OPENAPI_OPERATION_METHODS,
+  YAML_SPEC_OPTIONS,
+  YamlSpecError,
   agentPathItemMember,
   createOpenApiRefResolver,
   expandServerUrl,
@@ -111,8 +112,9 @@ import {
 
 export { slugify } from '@ferrum-nexus/shared';
 
-import { isNexusError, specInvalid, type NexusError } from '../lib/errors.js';
+import { specInvalid, type NexusError } from '../lib/errors.js';
 import { findNulPath } from '../lib/nul-character.js';
+import { parseYamlSpec } from '../lib/yaml-spec.js';
 
 const IPV6_BRACKETS = /^\[|\]$/g;
 const TRAILING_SLASHES = /\/+$/;
@@ -1018,7 +1020,12 @@ function parseHextets(part: string): number[] | null {
   return groups.map((group) => Number.parseInt(group, 16));
 }
 
-/** Parse `text` as JSON, falling back to YAML (JSON is a subset, so order matters). */
+/**
+ * Parse `text` as JSON, falling back to YAML (JSON is a subset, so order matters).
+ *
+ * @throws NexusError `SPEC_INVALID`, whose `reason` is a {@link YamlSpecError}'s
+ * code for a YAML limit and the parser's message for a syntax error
+ */
 function parseDocument(text: string): { value: unknown; contentType: ParsedSpec['contentType'] } {
   const looksJson = text.startsWith('{') || text.startsWith('[');
   if (looksJson) {
@@ -1033,66 +1040,16 @@ function parseDocument(text: string): { value: unknown; contentType: ParsedSpec[
   try {
     return { value: parseYamlSpec(text), contentType: 'application/yaml' };
   } catch (cause) {
-    if (isNexusError(cause)) throw cause;
+    if (cause instanceof YamlSpecError && cause.code !== 'syntax') {
+      throw specInvalid(cause.message, {
+        reason: cause.code,
+        ...(cause.limit === null ? {} : { limit: cause.limit }),
+      });
+    }
     throw specInvalid('The document is not valid YAML or JSON', {
       reason: cause instanceof Error ? cause.message : String(cause),
     });
   }
-}
-
-/**
- * How every OpenAPI document is read as YAML.
- *
- * Explicit options win over a `%YAML 1.1` directive, which would otherwise
- * switch the document to the YAML 1.1 schema: merge keys (`<<: *a`) copy an
- * anchor's entries without counting against the alias limit, and `!!omap`,
- * `!!set`, `!!binary` and `!!timestamp` decode to a `Map`, `Set`,
- * `Uint8Array` or `Date` whose contents a walk over plain objects cannot see.
- * `resolveKnownTags: false` keeps those tags from resolving under the core
- * schema too, where they are otherwise honoured when written explicitly. An
- * unknown tag is only a warning, and its node is read as the plain mapping,
- * sequence or string it is written as.
- */
-const YAML_SPEC_OPTIONS = { schema: 'core', merge: false, resolveKnownTags: false } as const;
-
-/** The alias limit yaml applies when converting a document, pinned rather than inherited. */
-const YAML_MAX_ALIAS_COUNT = 100;
-
-/**
- * Parse one YAML document into plain data.
- *
- * Parsed in two steps so every mapping key can be checked before anything is
- * converted: a key that is a mapping or a sequence becomes a JavaScript
- * property name only by being stringified, which the parser does once per
- * occurrence and at a cost that grows with the document's anchors. OpenAPI
- * keys are strings, so refusing anything but a scalar key loses no valid
- * document.
- *
- * @throws NexusError `SPEC_INVALID` with `reason: 'non_scalar_key'`; any other
- * throw is a parse failure the caller reports
- */
-function parseYamlSpec(text: string): unknown {
-  const doc = parseYamlDocument(text, YAML_SPEC_OPTIONS);
-  if (doc.errors.length > 0) throw doc.errors[0];
-
-  // An alias names the latest anchor of that name before it, and the visit is
-  // in document order, so an anchor is always recorded before an alias of it.
-  const anchors = new Map<string, YamlNode>();
-  visit(doc, {
-    Node(_key, node) {
-      if (!isAlias(node) && node.anchor) anchors.set(node.anchor, node);
-    },
-    Pair(_key, pair) {
-      const key = isAlias(pair.key) ? anchors.get(pair.key.source) : pair.key;
-      if (!isScalar(key)) {
-        throw specInvalid('Every mapping key in the OpenAPI document must be a string', {
-          reason: 'non_scalar_key',
-        });
-      }
-    },
-  });
-
-  return doc.toJS({ maxAliasCount: YAML_MAX_ALIAS_COUNT }) as unknown;
 }
 
 /** `SPEC_INVALID` for resolved text past {@link MAX_SPEC_EXPANDED_BYTES}. */
@@ -2003,7 +1960,7 @@ export function renderCatalogSpec(
  * limit means only that: over the limit.
  */
 export function estimateUnaliasedYamlBytes(aliased: string): number {
-  const doc = parseYamlDocument(aliased);
+  const doc = parseYamlDocument(aliased, YAML_SPEC_OPTIONS);
   if (doc.errors.length > 0) return Number.POSITIVE_INFINITY;
 
   // What the aliases inside each anchored node add to it, filled in document
