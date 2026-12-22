@@ -66,7 +66,7 @@ only lets a proxy point at a public destination
    like `api.internal`.
 2. **IP literals.** Refused (matching Ferrum Edge's `ferrum-private-reserved-v1`
    classifier): `0.0.0.0/8`, loopback, RFC 1918, carrier-grade NAT, link-local,
-   non-global `192.0.0.0/24` (excluding globally reachable `192.0.0.9` and
+   the Azure platform address `168.63.129.16`, non-global `192.0.0.0/24` (excluding globally reachable `192.0.0.9` and
    `192.0.0.10`), `192.0.2.0/24`, `192.88.99.0/24`, `198.18.0.0/15`,
    `198.51.100.0/24`, `203.0.113.0/24`, multicast and reserved IPv4; IPv6
    `100::/64`, `100:0:0:1::/64`, non-global `2001::/23`, `2001:db8::/32`,
@@ -1416,7 +1416,7 @@ of its secret, and deletes at that read's index with that read's consumer
 `ETag` as `If-Match`. No stored or remembered index ever chooses what is
 deleted. A secret on more than one entry, or a consumer that cannot be read, is
 refused with nothing sent. The secrets in that read stay inside the request.
-Edge `v0.9.21` and later (`v1.1.0` pins Edge `v1.1.0`) evaluates that `If-Match`
+Edge `v0.9.21` and later (`v1.2.0` pins Edge `v1.2.0`) evaluates that `If-Match`
 against the consumer's own `ETag` (ferrum-edge#7393) and refuses a consumer that
 changed since the read with `412`, deleting nothing. An older Edge refuses the
 header itself; Nexus treats that as a refusal and never sends the delete without

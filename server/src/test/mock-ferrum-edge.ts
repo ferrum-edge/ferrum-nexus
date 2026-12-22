@@ -69,6 +69,8 @@ import { FERRUM_PROVISIONED_BY_HEADER } from '@ferrum-nexus/shared';
 import { isExactHttpOrigin, isValidCorsOrigin } from '../publishing/cors-origins.js';
 
 import {
+  BACKEND_PATH_PREFIX,
+  BACKEND_PATH_PREFIX_REFUSAL,
   CONSUMER_KEYS,
   EDGE_MAX_ACL_GROUPS,
   PLUGIN_CONFIG_ALLOWED_KEYS,
@@ -380,7 +382,7 @@ export interface MockFerrumEdge {
   setConsumerTagIssued(issued: boolean): void;
   /**
    * Whether `POST /plugins/config` for a proxy-scoped config also appends its
-   * association to that proxy's `plugins[]`, as Edge v1.1.0 does in the same
+   * association to that proxy's `plugins[]`, as Edge v1.2.0 does in the same
    * transaction (ferrum-edge #4611). Off by default, so most tests see the
    * association written by Nexus itself. `reset()` turns it off.
    */
@@ -947,6 +949,11 @@ function importedValidatorConfig(
 function validateProxySettings(body: Record<string, unknown>): string | null {
   const listenPathProblem = literalListenPathProblem(body);
   if (listenPathProblem) return listenPathProblem;
+
+  const backendPath = body.backend_path;
+  if (typeof backendPath === 'string' && !BACKEND_PATH_PREFIX.test(backendPath)) {
+    return BACKEND_PATH_PREFIX_REFUSAL;
+  }
 
   const methods = body.allowed_methods;
   if (methods !== undefined && methods !== null) {
@@ -1873,10 +1880,15 @@ export function createMockFerrumEdge(options: MockFerrumEdgeOptions): MockFerrum
 
     for (const [stateKey, state] of backendStates) {
       const [namespace, proxyId] = stateKey.split('|');
+      const proxy = proxies.get(`${namespace}/${proxyId}`);
       if (state.breaker !== undefined) {
         circuitBreakers.push({
           namespace,
           proxy_id: proxyId,
+          // Edge v1.2.0 names the target of a direct-backend breaker too.
+          ...(proxy
+            ? { target: `${String(proxy.backend_host)}:${String(proxy.backend_port)}` }
+            : {}),
           state: state.breaker,
           failure_count: state.breaker === 'closed' ? 0 : 5,
           success_count: state.breaker === 'half_open' ? 1 : 0,
@@ -1899,7 +1911,7 @@ export function createMockFerrumEdge(options: MockFerrumEdgeOptions): MockFerrum
     return {
       gateway: {
         mode: 'database',
-        ferrum_version: '1.1.0',
+        ferrum_version: '1.2.0',
         uptime_seconds: MOCK_GATEWAY_UPTIME_SECONDS,
         total_requests: totalRequests,
         proxy_count: proxies.size,

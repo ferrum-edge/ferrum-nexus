@@ -11,6 +11,7 @@ import type { EdgeConfig } from '../config/index.js';
 import { isNexusError } from '../lib/errors.js';
 import { createEdgePluginBinder } from '../publishing/edge-plugins.js';
 import { handOwnedPlugins } from '../publishing/spec-document.js';
+import { BACKEND_PATH_PREFIX_REFUSAL } from '../test/edge-rules.js';
 import {
   createMockFerrumEdge,
   mockBasicPasswordHash,
@@ -1143,6 +1144,30 @@ describe('ferrum admin client', () => {
           return true;
         },
       );
+    });
+
+    it('surfaces Edge’s refusal of a `backend_path` that is not a path prefix', async () => {
+      for (const backendPath of ['/base?key=value', '/base#part', '/a b']) {
+        await assert.rejects(
+          () =>
+            client.proxies.create({
+              id: 'path-proxy',
+              listen_path: '/nexus/path',
+              backend_host: 'example.com',
+              backend_port: 443,
+              backend_path: backendPath,
+            }),
+          (error: unknown) => {
+            assert.ok(isNexusError(error));
+            assert.deepEqual(error.details, {
+              status: 400,
+              gateway_message: BACKEND_PATH_PREFIX_REFUSAL,
+            });
+            return true;
+          },
+          backendPath,
+        );
+      }
     });
 
     it('trims a runaway gateway message to 500 characters', async () => {

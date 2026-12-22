@@ -177,6 +177,14 @@ describe('api usage', () => {
 
       assert.equal(usage.backend.status, 'failing');
       assert.match(String(usage.backend.detail), CIRCUIT_BREAKER_OPEN);
+      // Edge v1.2.0 names the backend a direct proxy's breaker guards.
+      const proxy = harness.edge.proxies.get(`nexus/${proxyId}`);
+      assert.ok(
+        String(usage.backend.detail).includes(
+          `for target ${String(proxy?.backend_host)}:${String(proxy?.backend_port)};`,
+        ),
+        usage.backend.detail,
+      );
       // Only an ejected target carries a start time (provider guide, #813).
       assert.equal(usage.backend.since, undefined);
     });

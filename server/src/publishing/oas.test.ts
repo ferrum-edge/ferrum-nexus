@@ -17,6 +17,7 @@ import {
 } from '@ferrum-nexus/shared';
 
 import { isNexusError } from '../lib/errors.js';
+import { BACKEND_PATH_PREFIX } from '../test/edge-rules.js';
 import {
   assertRenderCost,
   assertUpstreamAllowed,
@@ -1359,6 +1360,20 @@ describe('upstream URL parsing', () => {
     assert.equal(parseUpstreamUrl('https://[2606:4700:4700::1111]')?.host, '2606:4700:4700::1111');
   });
 
+  it('yields a base path Edge accepts as `backend_path`', () => {
+    // Edge v1.2.0 refuses `?`, `#` and whitespace in it. The URL parser splits
+    // off the query and the fragment and percent-encodes the rest.
+    for (const [url, basePath] of [
+      ['https://example.com/v1/?key=value#part', '/v1'],
+      ['https://example.com/a b/\u3000c', '/a%20b/%E3%80%80c'],
+      ['https://example.com/?key=value', null],
+    ] as const) {
+      const parsed = parseUpstreamUrl(url)?.basePath;
+      assert.equal(parsed, basePath, url);
+      assert.ok(parsed == null || BACKEND_PATH_PREFIX.test(parsed), url);
+    }
+  });
+
   it('rejects embedded credentials and lower-cases the host', () => {
     assert.equal(parseUpstreamUrl('https://user:pw@example.com'), null);
     assert.equal(parseUpstreamUrl('https://API.Example.COM/v1')?.host, 'api.example.com');
@@ -1379,6 +1394,8 @@ describe('upstream destination policy', () => {
     '0.0.0.0',
     '10.0.0.1',
     '100.64.0.1',
+    // Azure's platform address: one host in otherwise public space (Edge v1.2.0).
+    '168.63.129.16',
     '169.254.169.254',
     '172.16.0.1',
     '172.31.255.254',
@@ -1399,6 +1416,7 @@ describe('upstream destination policy', () => {
     '::1',
     '::ffff:127.0.0.1',
     '::ffff:198.51.100.1',
+    '::ffff:168.63.129.16',
     'fc00::1',
     'fd12::1',
     'fe80::1',
@@ -1425,6 +1443,7 @@ describe('upstream destination policy', () => {
     '64:ff9b::10.0.0.1',
     '64:ff9b::7f00:1',
     '64:ff9b::a9fe:a9fe',
+    '64:ff9b::168.63.129.16',
     '64:ff9b::203.0.113.10',
     // Local-use NAT64 and the rest of 64:ff9b::/32, whatever they embed.
     '64:ff9b:1::a00:1',
@@ -1460,6 +1479,9 @@ describe('upstream destination policy', () => {
     '93.184.216.34',
     '172.32.0.1',
     '100.128.0.1',
+    // The neighbours of the refused 168.63.129.16.
+    '168.63.129.15',
+    '168.63.129.17',
     // Public ranges inside 192.0.0.0/16 and globally reachable anycast in 192.0.0.0/24.
     '192.0.78.24',
     '192.0.1.1',
@@ -1811,7 +1833,13 @@ describe('upstream destination policy — DNS resolution', () => {
   });
 
   it('refuses RFC 1918 and cloud-metadata answers', async () => {
-    for (const address of ['10.0.0.5', '169.254.169.254', '192.168.1.10', '172.16.4.4']) {
+    for (const address of [
+      '10.0.0.5',
+      '168.63.129.16',
+      '169.254.169.254',
+      '192.168.1.10',
+      '172.16.4.4',
+    ]) {
       const error = await refusal([{ address, family: 4 }]);
       assert.deepEqual(
         (error.details as { resolved: string[] }).resolved,

@@ -893,6 +893,7 @@ function isPublicIpv4(host: string): boolean {
     a === 10 || // 10.0.0.0/8 (RFC 1918)
     a === 127 || // 127.0.0.0/8 (loopback)
     (a === 100 && b >= 64 && b <= 127) || // 100.64.0.0/10 (CGNAT)
+    (a === 168 && b === 63 && c === 129 && d === 16) || // 168.63.129.16 (Azure platform address)
     (a === 169 && b === 254) || // 169.254.0.0/16 (link-local)
     (a === 172 && b >= 16 && b <= 31) || // 172.16.0.0/12 (RFC 1918)
     isNonGlobalIetfProtocolAssignmentV4(a, b, c, d) || // 192.0.0.0/24 minus .9/.10
