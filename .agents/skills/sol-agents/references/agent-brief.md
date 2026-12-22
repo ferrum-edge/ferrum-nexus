@@ -30,6 +30,8 @@ explicitly assigns that operation.
 
 ## Reconstruct the task
 
+- Do not assume that project instructions were loaded for you: the launcher keeps the worktree's
+  own CLI configuration out of this session. Open the files named in the next item yourself.
 - Read `AGENTS.md` (a symlink to `CLAUDE.md`) and the matching `docs/*.md` — `architecture.md`,
   `api.md`, `security.md`, `operations.md` — plus any documentation named by the issue or PR,
   before touching governed code.
