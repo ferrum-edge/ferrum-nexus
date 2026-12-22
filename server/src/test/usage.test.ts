@@ -183,7 +183,7 @@ describe('api usage', () => {
         String(usage.backend.detail).includes(
           `for target ${String(proxy?.backend_host)}:${String(proxy?.backend_port)};`,
         ),
-        usage.backend.detail,
+        String(usage.backend.detail),
       );
       // Only an ejected target carries a start time (provider guide, #813).
       assert.equal(usage.backend.since, undefined);
