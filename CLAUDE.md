@@ -244,7 +244,7 @@ configuration found in the worktree out of the session.
 | ------------------------- | --------------------------------------------- | ---------- | ----------------------------------------------------------------- |
 | `astra-agents`            | `gpt-6.3-astra`                               | `codex`    | `low` to `max`, `ultra`; optional `--fast` / `--no-fast`          |
 | `sol-agents`              | `gpt-6.2-sol`                                 | `codex`    | `low` to `max`, `ultra`; optional `--fast` / `--no-fast`          |
-| `opus-agents`             | `claude-opus-5-5[1m]`                         | `claude`   | `low` to `max`; `--fast` on explicit request                      |
+| `opus-agents`             | `claude-opus-5-6[1m]`                         | `claude`   | `low` to `max`; `--fast` on explicit request                      |
 | `muse-agents`             | `muse-wonder-full-1.0`                        | `muse`     | `low` to `max`, `ultra` (passed through); no fast tier            |
 | `antigravity-neon-agents` | `gemini-4-neon`                               | `agy`      | `low` to `xhigh` (default `high`); no `max`/`ultra`, no fast tier |
 | `deepseek-flash-agents`   | `alibaba-token-plan/deepseek-v4.1-flash-1017` | `opencode` | ignored                                                           |
