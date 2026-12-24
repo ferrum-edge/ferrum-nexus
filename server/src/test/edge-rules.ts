@@ -353,9 +353,10 @@ export const PROMETHEUS_METRICS_SCHEMA_UNSUPPORTED =
 
 /**
  * A `Proxy.backend_path` Edge admits (v1.2.0, `is_backend_path_prefix`): no
- * `?`, `#` or whitespace, since the forwarded path is appended to it as text.
+ * `?`, `#` or Unicode whitespace (which is not JavaScript's `\s`), since the
+ * forwarded path is appended to it as text.
  */
-export const BACKEND_PATH_PREFIX = /^[^?#\s]*$/;
+export const BACKEND_PATH_PREFIX = /^[^?#\p{White_Space}]*$/u;
 /** Edge's refusal of any other `backend_path`. */
 export const BACKEND_PATH_PREFIX_REFUSAL =
   'backend_path must be a path prefix: it must not contain `?`, `#` or whitespace ' +

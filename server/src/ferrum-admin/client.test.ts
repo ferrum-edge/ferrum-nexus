@@ -1147,7 +1147,7 @@ describe('ferrum admin client', () => {
     });
 
     it('surfaces Edge’s refusal of a `backend_path` that is not a path prefix', async () => {
-      for (const backendPath of ['/base?key=value', '/base#part', '/a b']) {
+      for (const backendPath of ['/base?key=value', '/base#part', '/a b', '/a\u0085b']) {
         await assert.rejects(
           () =>
             client.proxies.create({
@@ -1161,7 +1161,32 @@ describe('ferrum admin client', () => {
             assert.ok(isNexusError(error));
             assert.deepEqual(error.details, {
               status: 400,
-              gateway_message: BACKEND_PATH_PREFIX_REFUSAL,
+              gateway_message: `Invalid proxy fields: ${BACKEND_PATH_PREFIX_REFUSAL}`,
+            });
+            return true;
+          },
+          backendPath,
+        );
+        await assert.rejects(
+          () =>
+            client.apiSpecs.create({
+              openapi: '3.1.0',
+              info: { title: 'Path', version: '1' },
+              paths: {},
+              'x-ferrum-proxy': {
+                id: 'path-spec-proxy',
+                listen_path: '/nexus/path-spec',
+                backend_host: 'example.com',
+                backend_port: 443,
+                backend_path: backendPath,
+              },
+            }),
+          (error: unknown) => {
+            assert.ok(isNexusError(error));
+            assert.equal(error.code, 'EDGE_REJECTED_SPEC');
+            assert.deepEqual(error.details, {
+              status: 422,
+              gateway_message: `Spec validation failed; proxy: ${BACKEND_PATH_PREFIX_REFUSAL}`,
             });
             return true;
           },

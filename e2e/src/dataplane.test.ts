@@ -2779,13 +2779,14 @@ describe('packaged Nexus against a real Ferrum Edge', { concurrency: false }, ()
         ['query', '/base?key=value'],
         ['fragment', '/base#part'],
         ['space', '/a b'],
+        ['next-line', '/a\u0085b'],
       ] as const) {
         assert.doesNotMatch(backendPath, BACKEND_PATH_PREFIX);
         const text = await expectRefused('/proxies', {
           ...parityProxy(label),
           backend_path: backendPath,
         });
-        assert.ok(text.includes(BACKEND_PATH_PREFIX_REFUSAL), text);
+        assert.ok(text.includes(`Invalid proxy fields: ${BACKEND_PATH_PREFIX_REFUSAL}`), text);
       }
       const created = await gatewayAdmin('POST', '/proxies', {
         ...probeProxy,
