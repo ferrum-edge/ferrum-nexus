@@ -177,7 +177,7 @@ describe('api usage', () => {
 
       assert.equal(usage.backend.status, 'failing');
       assert.match(String(usage.backend.detail), CIRCUIT_BREAKER_OPEN);
-      // Edge v1.2.0 names the backend a direct proxy's breaker guards.
+      // Edge names the backend a direct proxy's breaker guards.
       const proxy = harness.edge.proxies.get(`nexus/${proxyId}`);
       assert.ok(
         String(usage.backend.detail).includes(

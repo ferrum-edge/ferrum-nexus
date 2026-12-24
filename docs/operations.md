@@ -873,9 +873,6 @@ backup's `namespace_registry` section. What changes for Nexus when moving from
   other underscore spellings of a header the gateway owns or removes no longer
   reach the upstream. That includes the credential: `X_Api_Key` is removed
   together with `X-API-Key`. Other underscore headers are forwarded as before.
-- **Usage card.** Edge now names the backend a direct proxy's circuit breaker
-  guards, so the card's backend state reads, for example, "The gateway's circuit
-  breaker is closed for target api.internal.example:443".
 - **Monitoring.** `X-Gateway-Error` on a refused backend address is now
   `connection_failure` (it was `backend_error`). `error_class` has two more
   values, `request_header_too_large` and `backend_protocol_mismatch`. A gRPC call
