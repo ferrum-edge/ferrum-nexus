@@ -1885,7 +1885,7 @@ export function createMockFerrumEdge(options: MockFerrumEdgeOptions): MockFerrum
         circuitBreakers.push({
           namespace,
           proxy_id: proxyId,
-          // Edge v1.2.0 names the target of a direct-backend breaker too.
+          // Edge names the target of a direct-backend breaker too.
           ...(proxy
             ? { target: `${String(proxy.backend_host)}:${String(proxy.backend_port)}` }
             : {}),

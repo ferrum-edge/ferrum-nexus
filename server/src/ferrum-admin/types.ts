@@ -800,11 +800,11 @@ export interface EdgeProxyMetrics {
 /**
  * One `circuit_breakers[]` entry from `GET /admin/metrics`.
  *
- * `target` is the `host:port` the breaker guards. Since Edge v1.2.0 it is set
- * for a proxy with a direct backend too, which is the only kind Nexus writes;
- * earlier releases left it out there. A proxy that has no
- * `circuit_breaker` config, or has one but has never been hit, does not appear
- * in the array at all — which is why "no breaker" cannot be read as "healthy".
+ * `target` is the `host:port` the breaker guards. Edge sets it for an HTTP proxy
+ * with a direct backend too, which is the only kind Nexus writes; Edge's own
+ * docs say so only since v1.2.0. A proxy that has no `circuit_breaker` config, or
+ * has one but has never been hit, does not appear in the array at all — which is
+ * why "no breaker" cannot be read as "healthy".
  */
 export interface EdgeCircuitBreaker {
   namespace?: string;

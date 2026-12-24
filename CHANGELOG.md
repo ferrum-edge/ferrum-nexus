@@ -7,6 +7,13 @@ notes remain at their respective git tags.
 
 ## [Unreleased]
 
+### Fixed
+
+- The 1.2.0 notes and the upgrade guide said that the **Usage** card names the
+  backend a circuit breaker guards since Edge `v1.2.0`. Edge reported it before
+  that release, so the card does not change with the upgrade. The guide no longer
+  lists it.
+
 ## [1.2.0] - 2026-12-22
 
 `v1.2.0` is a minor release of Ferrum Nexus on the 1.x line, paired with
