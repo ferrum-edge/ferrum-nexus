@@ -13,6 +13,10 @@ notes remain at their respective git tags.
   backend a circuit breaker guards since Edge `v1.2.0`. Edge reported it before
   that release, so the card does not change with the upgrade. The guide no longer
   lists it.
+- The upgrade guide loads the running release's `FERRUM_EDGE_IMAGE` before
+  `docker compose stop nexus`, which refuses to run without it. It also says that
+  a stored API spec can keep a `backend_path` that Edge `v1.2.0` refuses, and that
+  the ten plugins whose `config` is now required already needed it.
 
 ## [1.2.0] - 2026-12-22
 
