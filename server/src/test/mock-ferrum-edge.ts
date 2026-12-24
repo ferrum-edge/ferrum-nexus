@@ -950,11 +950,6 @@ function validateProxySettings(body: Record<string, unknown>): string | null {
   const listenPathProblem = literalListenPathProblem(body);
   if (listenPathProblem) return listenPathProblem;
 
-  const backendPath = body.backend_path;
-  if (typeof backendPath === 'string' && !BACKEND_PATH_PREFIX.test(backendPath)) {
-    return BACKEND_PATH_PREFIX_REFUSAL;
-  }
-
   const methods = body.allowed_methods;
   if (methods !== undefined && methods !== null) {
     if (!Array.isArray(methods)) return 'allowed_methods must be an array of HTTP methods or null';
@@ -991,6 +986,18 @@ function validateProxySettings(body: Record<string, unknown>): string | null {
   }
 
   return null;
+}
+
+/**
+ * Edge's refusal of a `backend_path` that is not a path prefix. A direct write
+ * answers `400` with the prefix `Invalid proxy fields: `; a spec write answers
+ * `422` with the bare text in `failures`.
+ */
+function backendPathProblem(body: Record<string, unknown>): string | null {
+  const backendPath = body.backend_path;
+  return typeof backendPath === 'string' && !BACKEND_PATH_PREFIX.test(backendPath)
+    ? BACKEND_PATH_PREFIX_REFUSAL
+    : null;
 }
 
 /** The part of a path segment before its first `;` path parameter. */
@@ -2516,6 +2523,8 @@ export function createMockFerrumEdge(options: MockFerrumEdgeOptions): MockFerrum
         }
         const settingsProblem = validateProxySettings(body);
         if (settingsProblem) return fail(res, 400, settingsProblem);
+        const pathProblem = backendPathProblem(body);
+        if (pathProblem) return fail(res, 400, `Invalid proxy fields: ${pathProblem}`);
         if (listenPathTaken(namespace, body.listen_path)) {
           return fail(res, 409, 'listen_path already exists in this namespace');
         }
@@ -2552,6 +2561,8 @@ export function createMockFerrumEdge(options: MockFerrumEdgeOptions): MockFerrum
       if (associationProblem) return fail(res, 400, associationProblem);
       const settingsProblem = validateProxySettings(body);
       if (settingsProblem) return fail(res, 400, settingsProblem);
+      const pathProblem = backendPathProblem(body);
+      if (pathProblem) return fail(res, 400, `Invalid proxy fields: ${pathProblem}`);
       // A whole-resource replace may move the proxy — that is how the staged
       // publish cuts a finished proxy over from its `.staging/…` path onto the
       // real one. The uniqueness check therefore excludes the proxy being
@@ -2800,6 +2811,7 @@ export function createMockFerrumEdge(options: MockFerrumEdgeOptions): MockFerrum
     body: unknown,
   ):
     | { error: string; code: string; details: string; status: number }
+    | { error: string; spec_version: string; failures: Record<string, unknown>[]; status: number }
     | { proxy: Record<string, unknown>; plugins: Record<string, unknown>[] } {
     const parseError = (code: string, details: string, status = 400) => ({
       error: 'Spec parse failed',
@@ -2961,6 +2973,16 @@ export function createMockFerrumEdge(options: MockFerrumEdgeOptions): MockFerrum
     const cycle = schemaReferenceCycle(body);
     if (cycle) {
       return parseError('SchemaReferenceCycle', `schema reference cycle detected: ${cycle}`, 422);
+    }
+    const pathProblem = backendPathProblem(proxy);
+    if (pathProblem) {
+      const id = typeof proxy.id === 'string' && proxy.id !== '' ? proxy.id : randomUUID();
+      return {
+        error: 'Spec validation failed',
+        spec_version: body.openapi,
+        failures: [{ resource_type: 'proxy', id, errors: [pathProblem] }],
+        status: 422,
+      };
     }
     return { proxy, plugins: embedded as Record<string, unknown>[] };
   }

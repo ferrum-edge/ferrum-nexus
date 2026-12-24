@@ -889,10 +889,11 @@ backup's `namespace_registry` section. What changes for Nexus when moving from
   ([Rotating `FERRUM_ADMIN_JWT_SECRET`](#rotating-ferrum_admin_jwt_secret)).
 
 Edge `v1.2.0` also refuses a proxy `backend_path` with a query, a fragment or
-whitespace, and a plugin config without `config` for more plugins. Nexus writes
-neither, so only resources written by hand need checking. A stored proxy with
-such a path keeps serving as before, but Edge answers `400` to the next write to
-it until the path is corrected, and refuses to restore a backup that holds it.
+whitespace. Nexus writes none, so only resources written by hand need checking. A
+stored proxy with such a path keeps serving as before, but Edge answers `400` to
+the next write to it until the path is corrected, and refuses to restore a backup
+that holds it. Edge's OpenAPI document now requires `config` for ten more
+plugins; the gateway already refused to enable them without it.
 
 Procedure, following [upgrading Nexus](#upgrading-nexus):
 
@@ -901,7 +902,7 @@ Procedure, following [upgrading Nexus](#upgrading-nexus):
      production settings, and `ferrum-edge validate -m database --backup <file>`
      (`-m cp` on a control plane) on a recent `GET /backup` export. Fix what
      either refuses. The command does not print the id of a refused proxy or
-     upstream. This lists those whose path has a query, a fragment or
+     upstream. This lists the stored ones whose path has a query, a fragment or
      whitespace:
 
      ```bash
@@ -909,6 +910,12 @@ Procedure, following [upgrading Nexus](#upgrading-nexus):
             (.upstreams[] | select(any(.targets[]; (.path // "") | test("[?#\\s]"))))
             | .id' ferrum-backup.json
      ```
+
+     `validate` also refuses such a path in the `x-ferrum-proxy` or
+     `x-ferrum-upstream` of a stored API spec, which can keep the old path after
+     its proxy was corrected directly. This command does not look there. Correct
+     the document with `PUT /api-specs/{id}`, take a new export and validate it
+     again.
 
    - Check every API with a wildcard CORS policy and `allow_credentials: true`,
      as described above.
@@ -1885,9 +1892,18 @@ The [Compose example](#compose) builds the Nexus image from your checkout, and
 release keeps running after the checkout, and its migrate command reports the
 schema as ready too.
 
-Do steps 1 to 3 above first (`docker compose stop nexus` stops the portal). Then,
-from the repository root, in a shell that has the stack's own four secrets
-exported (do not generate new ones):
+Work from the repository root, in a shell that has the stack's own four secrets
+exported (do not generate new ones). Do steps 1 to 3 above first. This stops the
+portal; Compose also needs the running release's `FERRUM_EDGE_IMAGE` for it:
+
+```bash
+set -a
+. ./release/compatibility.env
+set +a
+docker compose stop nexus
+```
+
+Then:
 
 ```bash
 git fetch --tags origin
