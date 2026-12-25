@@ -196,19 +196,31 @@ export function runSealedOutboxContract(
         await drain();
         const delivered = deliveredTo(email);
         assert.equal(delivered.length, 2, 'both links were delivered');
-        const token = VERIFY_TOKEN_LINK.exec(delivered.at(-1) ?? '')?.[1];
-        assert.ok(token, 'the delivered resend carries the verification link');
+        // Messages queued in the same millisecond are delivered in either order,
+        // so the position of a link does not tell which one it is.
+        const tokens = delivered.map((text) => {
+          const token = VERIFY_TOKEN_LINK.exec(text)?.[1];
+          assert.ok(token, 'each delivered message carries a verification link');
+          return token;
+        });
         for (const stored of await storedFor(email)) {
-          assert.ok(!storedText(stored).includes(token), 'the delivered token is stored nowhere');
+          for (const token of tokens) {
+            assert.ok(!storedText(stored).includes(token), 'no delivered token is stored');
+          }
         }
 
-        // Positive control: the delivered link verifies the address.
-        const verified = await harness.app.inject({
-          method: 'POST',
-          url: '/api/auth/verify-email',
-          payload: { token },
-        });
-        assert.equal(verified.statusCode, 200, verified.body);
+        // Positive control: the re-sent link verifies the address. The retired one
+        // of the registration does not.
+        const answers: number[] = [];
+        for (const token of tokens) {
+          const answer = await harness.app.inject({
+            method: 'POST',
+            url: '/api/auth/verify-email',
+            payload: { token },
+          });
+          answers.push(answer.statusCode);
+        }
+        assert.deepEqual(answers.sort(), [200, 400], 'exactly the re-sent link verifies');
       } finally {
         if (previous) {
           await harness.store.settings.set(previous.key, previous.value, previous.encrypted);
