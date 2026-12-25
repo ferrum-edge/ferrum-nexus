@@ -1258,6 +1258,7 @@ function runSmokeSuite(label: string, makeStore: () => Promise<SmokeTarget>): vo
         store.grants.create({
           api_id: apiId,
           user_id: userId,
+          acl_group: aclGroupForApi(apiId),
           status: 'active',
           granted_by: owner.id,
           ...overrides,
@@ -3931,6 +3932,7 @@ function runSmokeSuite(label: string, makeStore: () => Promise<SmokeTarget>): vo
         store.grants.create({
           api_id: apiId,
           user_id: client.id,
+          acl_group: aclGroupForApi(apiId),
           status: 'active',
           granted_by: owner.id,
           ...overrides,

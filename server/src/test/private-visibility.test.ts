@@ -802,18 +802,21 @@ describe('API summaries embedded in an account’s own rows', () => {
       description: 'Holds the grant',
       status: 'active',
     });
-    const grant = {
-      user_id: reader.user.id,
-      status: 'active' as const,
-      granted_by: provider.user.id,
-    };
-    await store.grants.create({
-      ...grant,
-      api_id: viaApplication.id,
-      application_id: application.id,
-    });
-    await store.grants.create({ ...grant, api_id: revoked.id, status: 'revoked' });
-    await store.grants.create({ ...grant, api_id: offPage.id });
+    const grant = (
+      apiId: string,
+      overrides: { application_id?: string; status?: 'active' | 'revoked' } = {},
+    ) =>
+      store.grants.create({
+        api_id: apiId,
+        user_id: reader.user.id,
+        acl_group: aclGroupForApi(apiId),
+        status: 'active',
+        granted_by: provider.user.id,
+        ...overrides,
+      });
+    await grant(viaApplication.id, { application_id: application.id });
+    await grant(revoked.id, { status: 'revoked' });
+    await grant(offPage.id);
     await store.apiViewers.upsert({
       api_id: authorized.id,
       user_id: reader.user.id,
