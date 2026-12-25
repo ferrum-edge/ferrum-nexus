@@ -468,7 +468,11 @@ describe('gateway reference scan bounds', () => {
   });
 
   it('discards the findings when a later probe fails', async () => {
-    harness.edge.queueFailure(500, { error: 'boom' }, '/proxies/bounds-proxy-b', 'GET');
+    // Newer than every other row here, so these two are the whole sample: the
+    // first is found orphaned before the second one's probe fails.
+    await seed('bounds-fails', 'bounds-proxy-fails', 100);
+    await seed('bounds-orphan', 'bounds-proxy-orphan', 101);
+    harness.edge.queueFailure(500, { error: 'boom' }, '/proxies/bounds-proxy-fails', 'GET');
     const report = await harness.services.reconciliation.scan();
     assert.equal(report.status, 'unknown');
     assert.deepEqual(report.proxies, { checked: 0, orphaned: 0, complete: false });
