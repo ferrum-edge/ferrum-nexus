@@ -221,6 +221,7 @@ import {
   type Row,
   type WhereClause,
 } from './sql.js';
+import { insertBatches } from '../insert-batches.js';
 
 /* ── Row mappers ────────────────────────────────────────────────────────── */
 
@@ -1005,6 +1006,27 @@ function threadMessagesWhere(threadId: Uuid, cursor: MessageCursor | undefined):
     );
   }
   return builder.build();
+}
+
+/** One `notifications` row in {@link NOTIFICATION_COLUMNS} order, its id first. */
+type NotificationValues = [id: string, ...rest: Param[]];
+
+const NOTIFICATION_COLUMNS =
+  'id, user_id, type, title, body, link, read_at, created_at, updated_at';
+
+function notificationValues(input: CreateInput<NotificationRecord>): NotificationValues {
+  const meta = stamps(input);
+  return [
+    meta.id,
+    input.user_id,
+    input.type,
+    input.title,
+    input.body,
+    input.link ?? null,
+    input.read_at ?? null,
+    meta.created_at,
+    meta.updated_at,
+  ];
 }
 
 /** Runs one repository call once its caller is entitled to the connection. */
@@ -3083,33 +3105,30 @@ class SqliteStore implements NexusStore {
 
     createMany: async (inputs) => {
       if (inputs.length === 0) return [];
-      const created: NotificationRecord[] = [];
+      const rows = inputs.map(notificationValues);
+      const stored = new Map<string, NotificationRecord>();
       const insertAll = this.db.transaction(() => {
-        for (const input of inputs) {
-          const meta = stamps(input);
+        for (const batch of insertBatches(rows)) {
           execute(
             this.db,
-            `INSERT INTO notifications
-               (id, user_id, type, title, body, link, read_at, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-            [
-              meta.id,
-              input.user_id,
-              input.type,
-              input.title,
-              input.body,
-              input.link ?? null,
-              input.read_at ?? null,
-              meta.created_at,
-              meta.updated_at,
-            ],
+            `INSERT INTO notifications (${NOTIFICATION_COLUMNS})
+             VALUES ${batch.map(() => '(?, ?, ?, ?, ?, ?, ?, ?, ?)').join(', ')}`,
+            batch.flat(),
           );
-          const row = queryOne(this.db, 'SELECT * FROM notifications WHERE id = ?', [meta.id]);
-          if (row) created.push(mapNotification(row));
+          const found = queryAll(
+            this.db,
+            `SELECT * FROM notifications WHERE id IN (${batch.map(() => '?').join(', ')})`,
+            batch.map((row) => row[0]),
+          );
+          for (const row of found) {
+            const record = mapNotification(row);
+            stored.set(record.id, record);
+          }
         }
       });
       insertAll();
-      return created;
+      // The read back answers in any order; the caller gets its own.
+      return rows.flatMap((row) => stored.get(row[0]) ?? []);
     },
 
     findById: async (id) => {

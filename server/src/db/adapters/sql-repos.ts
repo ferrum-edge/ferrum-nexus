@@ -173,6 +173,7 @@ import {
   type SqlTransactionRunner,
   type WhereClause,
 } from './sql-common.js';
+import { insertBatches } from './insert-batches.js';
 import type { SchemaOptions } from '../migrate.js';
 import { runWithTransactionRetry } from './transaction-retry.js';
 
@@ -930,6 +931,27 @@ function threadMessagesWhere(threadId: Uuid, cursor: MessageCursor | undefined):
     );
   }
   return builder.build();
+}
+
+/** One `notifications` row in {@link NOTIFICATION_COLUMNS} order, its id first. */
+type NotificationValues = [id: string, ...rest: SqlParam[]];
+
+const NOTIFICATION_COLUMNS =
+  'id, user_id, type, title, body, link, read_at, created_at, updated_at';
+
+function notificationValues(input: CreateInput<NotificationRecord>): NotificationValues {
+  const meta = stamps(input);
+  return [
+    meta.id,
+    input.user_id,
+    input.type,
+    input.title,
+    input.body,
+    input.link ?? null,
+    input.read_at ?? null,
+    meta.created_at,
+    meta.updated_at,
+  ];
 }
 
 /* ── The repositories ───────────────────────────────────────────────────── */
@@ -2898,30 +2920,27 @@ export function createSqlRepos(exec: SqlExecutor, inTransaction: SqlTransactionR
     createMany: async (inputs) => {
       if (inputs.length === 0) return [];
       return inTransaction(async (tx) => {
-        const created: NotificationRecord[] = [];
-        for (const input of inputs) {
-          const meta = stamps(input);
+        const rows = inputs.map(notificationValues);
+        const stored = new Map<string, NotificationRecord>();
+        for (const batch of insertBatches(rows)) {
           await execute(
             tx,
-            `INSERT INTO notifications
-               (id, user_id, type, title, body, link, read_at, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-            [
-              meta.id,
-              input.user_id,
-              input.type,
-              input.title,
-              input.body,
-              input.link ?? null,
-              input.read_at ?? null,
-              meta.created_at,
-              meta.updated_at,
-            ],
+            `INSERT INTO notifications (${NOTIFICATION_COLUMNS})
+             VALUES ${batch.map(() => '(?, ?, ?, ?, ?, ?, ?, ?, ?)').join(', ')}`,
+            batch.flat(),
           );
-          const row = await queryOne(tx, 'SELECT * FROM notifications WHERE id = ?', [meta.id]);
-          if (row) created.push(mapNotification(row));
+          const found = await queryAll(
+            tx,
+            `SELECT * FROM notifications WHERE id IN (${batch.map(() => '?').join(', ')})`,
+            batch.map((row) => row[0]),
+          );
+          for (const row of found) {
+            const record = mapNotification(row);
+            stored.set(record.id, record);
+          }
         }
-        return created;
+        // The read back answers in any order; the caller gets its own.
+        return rows.flatMap((row) => stored.get(row[0]) ?? []);
       });
     },
 

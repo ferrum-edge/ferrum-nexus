@@ -1617,7 +1617,10 @@ export interface MessageRepo {
 /** In-app notifications. */
 export interface NotificationRepo {
   create(input: CreateInput<NotificationRecord>): Promise<NotificationRecord>;
-  /** Bulk insert for broadcasts. Returns the created rows. */
+  /**
+   * Bulk insert for broadcasts, all or nothing, joining the caller's
+   * transaction when there is one. Returns the created rows in input order.
+   */
   createMany(inputs: CreateInput<NotificationRecord>[]): Promise<NotificationRecord[]>;
   findById(id: Uuid): Promise<NotificationRecord | null>;
   list(filter: NotificationFilter, options?: ListOptions): Promise<Paginated<NotificationRecord>>;

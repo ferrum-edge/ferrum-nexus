@@ -5862,6 +5862,68 @@ function runSmokeSuite(label: string, makeStore: () => Promise<SmokeTarget>): vo
       );
     });
 
+    it('notifications: createMany keeps input order, ids and stamps across statements', async () => {
+      const users = [await makeUser(), await makeUser()];
+      // More than two statements' worth, some rows pinning an id or a time.
+      const inputs = Array.from({ length: 250 }, (_, index) => ({
+        ...(index % 3 === 0 ? { id: newId() } : {}),
+        ...(index % 5 === 0 ? { created_at: isoInSeconds(-index) } : {}),
+        user_id: users[index % 2]!.id,
+        type: 'system' as const,
+        title: `Notice ${index}`,
+        body: 'é'.repeat(index),
+        link: index % 2 === 0 ? '/messages' : null,
+      }));
+      const created = await store.notifications.createMany(inputs);
+      assert.equal(created.length, inputs.length);
+      inputs.forEach((input, index) => {
+        const row = created[index];
+        assert.ok(row);
+        assert.equal(row.title, input.title);
+        assert.equal(row.user_id, input.user_id);
+        assert.equal(row.body, input.body);
+        assert.equal(row.link, input.link);
+        assert.equal(row.read_at, null);
+        if (input.id !== undefined) assert.equal(row.id, input.id);
+        if (input.created_at !== undefined) {
+          assert.equal(row.created_at, input.created_at);
+          assert.equal(row.updated_at, input.created_at);
+        }
+      });
+      assert.equal(new Set(created.map((row) => row.id)).size, inputs.length);
+      assert.deepEqual(await store.notifications.findById(created[249]!.id), created[249]);
+      assert.equal(await store.notifications.countUnread(users[0]!.id), 125);
+    });
+
+    it('notifications: a failure in a later statement rolls back the earlier ones', async () => {
+      const user = await makeUser();
+      const batch = Array.from({ length: 250 }, () => ({
+        id: newId(),
+        user_id: user.id,
+        type: 'system' as const,
+        title: 'One of many',
+        body: 'a',
+      }));
+      const duplicate = [...batch.slice(0, 249), { ...batch[249]!, id: batch[0]!.id }];
+      await assert.rejects(store.notifications.createMany(duplicate));
+      const stranger = [...batch.slice(0, 249), { ...batch[249]!, user_id: newId() }];
+      // MongoDB has no foreign keys, so only the SQL adapters refuse this one.
+      if (store.driver !== 'mongodb') {
+        await assert.rejects(store.notifications.createMany(stranger));
+      }
+      assert.equal(await store.notifications.countUnread(user.id), 0);
+
+      // Inside a caller's transaction the whole batch shares that one's fate.
+      await assert.rejects(
+        store.transaction(async (tx) => {
+          assert.equal((await tx.notifications.createMany(batch)).length, 250);
+          throw new Error('roll back');
+        }),
+        ROLL_BACK,
+      );
+      assert.equal(await store.notifications.countUnread(user.id), 0);
+    });
+
     it('settings: setMany is atomic — a failing entry rolls back the whole batch', async () => {
       const firstKey = `atomic-${newId().slice(0, 8)}`;
       // A BigInt is not JSON-serialisable, so the second upsert throws midway
