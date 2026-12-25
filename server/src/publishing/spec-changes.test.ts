@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
 import {
+  MAX_OPENAPI_REF_LENGTH,
   MAX_SPEC_CHANGE_TEXT,
   MAX_SPEC_CHANGE_UNITS,
   MAX_SPEC_OPERATIONS,
@@ -1957,7 +1958,11 @@ describe('consumer-facing revision comparison: siblings, booleans and requiredne
       'breaking | schema_type_changed | (component) | request | #/components/schemas/Base | name',
     ]);
     const loop = { $ref: '#/components/schemas/Loop' };
-    assert.deepEqual(changes(sent(loop, schemas('string')), sent(loop, schemas('string'))), []);
+    // A loop with nothing at its end is past the hop limit, siblings or not.
+    assert.deepEqual(
+      incomplete(sent(loop, schemas('string')), sent(loop, schemas('string'))),
+      [],
+    );
   });
 
   it('keeps many references with siblings within the budget (#902)', () => {
@@ -2114,6 +2119,81 @@ describe('consumer-facing revision comparison: siblings, booleans and requiredne
       `breaking | schema_type_changed | ${SENT} | oneOf[1]`,
     ]);
     incomplete(sent(oneOf(ORDER), { Order: false }), sent(oneOf(ORDER), { Order: true }));
+  });
+
+  it('sees a boolean behind a link with siblings inside `oneOf` (#902)', () => {
+    const oneOf = { oneOf: [{ type: 'string' }, { $ref: '#/components/schemas/Wrapper' }] };
+    const build = (base: unknown, link: Document = { type: 'string' }): Document =>
+      sent(oneOf, { Wrapper: { $ref: '#/components/schemas/Base', ...link }, Base: base });
+    incomplete(build(false), build({ type: 'string' }));
+    incomplete(build({ type: 'string' }), build(false));
+    assert.deepEqual(changes(build(false), build(false)), []);
+    // An entry that stops being a reference to `false` can also start to overlap.
+    const inline = sent({ oneOf: [{ type: 'string' }, { type: 'string' }] });
+    incomplete(build(false, {}), inline);
+  });
+
+  it('counts the hops of a chain across links with siblings (#902)', () => {
+    const build = (length: number): Document => {
+      const schemas: Document = {};
+      for (let index = 1; index < length; index += 1) {
+        schemas[`A${index}`] = { $ref: `#/components/schemas/A${index + 1}` };
+      }
+      schemas.A1 = { $ref: '#/components/schemas/A2', required: ['id'] };
+      schemas[`A${length}`] = { type: 'string' };
+      return sent({ $ref: '#/components/schemas/A1' }, schemas);
+    };
+    assert.deepEqual(changes(build(32), build(32)), []);
+    assert.deepEqual(incomplete(build(33), build(33)), []);
+  });
+
+  it('ignores annotations nested in the siblings of a reference (#902)', () => {
+    const beside = (id: Document, more: Document = {}): Document =>
+      sent({ ...ORDER, properties: { id, ...more }, items: { allOf: [id] } });
+    const id = { type: 'string' };
+    const noted = { ...id, description: 'The id', 'x-note': 1 };
+    assert.deepEqual(changes(beside(id), beside(noted)), []);
+    // A property with the name of an annotation is a property.
+    incomplete(beside(id), beside(id, { description: { type: 'string' } }));
+    incomplete(
+      beside(id, { description: { type: 'string' } }),
+      beside(id, { description: { type: 'integer' } }),
+    );
+    // Neither a reference nor a value is an annotation.
+    incomplete(beside(ORDER), beside({ $ref: '#/components/schemas/Other' }));
+    incomplete(beside({ const: { title: 'a' } }), beside({ const: { title: 'b' } }));
+  });
+
+  it('does not follow or queue a reference that is too long (#902)', () => {
+    const long = { $ref: `#/components/schemas/${'x'.repeat(MAX_OPENAPI_REF_LENGTH)}` };
+    const beside = { ...ORDER, properties: { id: long } };
+    const counters = stats();
+    const report = compareSpecRevisions(sent(beside), sent(structuredClone(beside)), {
+      stats: counters,
+    });
+    assert.equal(report.complete, false);
+    assert.deepEqual(lines(report), []);
+    // `Order` alone.
+    assert.equal(counters.componentPairs, 1);
+  });
+
+  it('follows a declared reference to a boolean against any value (#903)', () => {
+    const named = { type: 'object', required: ['id'] };
+    const declared = { ...named, properties: { id: ORDER } };
+    for (const build of [sent, read]) {
+      const at = build === sent ? SENT : READ;
+      const any = { Order: true };
+      assert.deepEqual(changes(build(declared, any), build(named, any)), [
+        `non_breaking | schema_property_removed | ${at} | id`,
+      ]);
+      assert.deepEqual(changes(build(named, any), build(declared, any)), [
+        `non_breaking | schema_property_added | ${at} | id`,
+      ]);
+    }
+    assert.deepEqual(changes(sent(named, { Order: false }), sent(declared, { Order: false })), [
+      `breaking | schema_type_changed | ${SENT} | id`,
+      `non_breaking | schema_property_added | ${SENT} | id`,
+    ]);
   });
 
   it('compares requiredness whether or not a property is declared (#903)', () => {

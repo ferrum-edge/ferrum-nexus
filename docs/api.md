@@ -2073,7 +2073,8 @@ from the targets:
   two are compared as well.
 - Any other keyword that differs (`allOf`, `not`, `const`, `minLength`, …) makes
   the result incomplete. Annotations such as `description` and `x-` extensions
-  never count.
+  never count, nor do those of the schemas inside `properties`, `items`, `oneOf`,
+  `anyOf` and `allOf`.
 - `properties`, `items`, `oneOf`, `anyOf` and `allOf` written the same on both
   sides are still followed, since a `$ref` inside them may lead to a component
   that changed.
@@ -2097,8 +2098,9 @@ the comparison met a difference it cannot judge:
   `true`;
 - a `oneOf` entry whose `$ref` starts or stops leading to a boolean schema, or
   an inline `true` against an untyped schema with other keywords;
-- schemas nested more than 200 levels deep across references, or a chain of more
-  than 32 schema `$ref`s;
+- schemas nested more than 200 levels deep across references, a chain of more
+  than 32 schema `$ref`s (a loop included), or a schema `$ref` longer than 2 048
+  characters;
 - the budget below running out, or a path item that cannot be followed.
 
 The comparison reads types (with `nullable`), properties, `required` (including
