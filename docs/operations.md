@@ -2138,6 +2138,9 @@ multi-document transactions credential rotation and grant approval depend on.
 Deploy a replica set …
 ```
 
+On a sharded cluster, leave Nexus's collections unsharded. Nexus joins them with
+`$lookup`, and MongoDB before 5.1 cannot join a sharded collection.
+
 `NEXUS_DB_ALLOW_STANDALONE=true` skips the check for development only. With it,
 transactions run their steps in order but without atomic commit, so a failure
 part-way (for example during an approval) leaves partial writes. Do not use it
