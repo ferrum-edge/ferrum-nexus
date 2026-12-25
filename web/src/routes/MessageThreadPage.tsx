@@ -1,5 +1,5 @@
 import { Link, useParams } from '@tanstack/react-router';
-import { useEffect, useState, type FormEvent, type ReactElement } from 'react';
+import { memo, useEffect, useState, type FormEvent, type ReactElement } from 'react';
 import type { Message, MessagePage } from '@ferrum-nexus/shared';
 import { formatDateTime, initials } from '../lib/format';
 import { useOlderMessages, useSendMessage, useThread } from '../hooks/useThreads';
@@ -104,6 +104,69 @@ export function adoptOlderPageCursors(
   }
   return { ...cursors, olderCursors };
 }
+
+/**
+ * The loaded messages, oldest first.
+ *
+ * Memoized because the page around it renders on every keystroke in the reply
+ * box, and a long conversation would format every timestamp again each time.
+ * Its props change only when the messages or the participants do.
+ */
+const Transcript = memo(function Transcript({
+  messages,
+  viewerId,
+  counterpartName,
+}: {
+  messages: Message[];
+  viewerId: string | undefined;
+  counterpartName: string | undefined;
+}): ReactElement {
+  return (
+    <>
+      {messages.map((message) => {
+        const mine = message.sender_user_id === viewerId;
+        const senderName = mine
+          ? 'You'
+          : (message.sender?.display_name ?? counterpartName ?? 'Participant');
+        return (
+          <div
+            key={message.id}
+            className={cn('flex items-start gap-2.5', mine && 'flex-row-reverse')}
+          >
+            {mine ? null : (
+              <span
+                aria-hidden="true"
+                className="mt-5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-neutral-soft text-[0.65rem] font-semibold text-fg-muted ring-1 ring-border"
+              >
+                {initials(senderName)}
+              </span>
+            )}
+            <div
+              className={cn(
+                'flex min-w-0 max-w-[75%] flex-col gap-1',
+                mine ? 'items-end' : 'items-start',
+              )}
+            >
+              <span className="px-1 text-[0.7rem] text-fg-subtle">
+                {senderName} · {formatDateTime(message.created_at)}
+              </span>
+              <p
+                className={cn(
+                  'rounded-2xl px-3.5 py-2.5 text-sm whitespace-pre-line text-fg',
+                  mine
+                    ? 'rounded-tr-sm bg-accent-soft ring-1 ring-accent/15'
+                    : 'rounded-tl-sm bg-inset ring-1 ring-border',
+                )}
+              >
+                {message.body}
+              </p>
+            </div>
+          </div>
+        );
+      })}
+    </>
+  );
+});
 
 /** One conversation with its messages and a reply composer. */
 export function MessageThreadPage(): ReactElement {
@@ -259,47 +322,11 @@ export function MessageThreadPage(): ReactElement {
               description="Write the first message in this conversation below."
             />
           ) : (
-            messages.map((message) => {
-              const mine = message.sender_user_id === user?.id;
-              const senderName = mine
-                ? 'You'
-                : (message.sender?.display_name ?? counterpart?.display_name ?? 'Participant');
-              return (
-                <div
-                  key={message.id}
-                  className={cn('flex items-start gap-2.5', mine && 'flex-row-reverse')}
-                >
-                  {mine ? null : (
-                    <span
-                      aria-hidden="true"
-                      className="mt-5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-neutral-soft text-[0.65rem] font-semibold text-fg-muted ring-1 ring-border"
-                    >
-                      {initials(senderName)}
-                    </span>
-                  )}
-                  <div
-                    className={cn(
-                      'flex min-w-0 max-w-[75%] flex-col gap-1',
-                      mine ? 'items-end' : 'items-start',
-                    )}
-                  >
-                    <span className="px-1 text-[0.7rem] text-fg-subtle">
-                      {senderName} · {formatDateTime(message.created_at)}
-                    </span>
-                    <p
-                      className={cn(
-                        'rounded-2xl px-3.5 py-2.5 text-sm whitespace-pre-line text-fg',
-                        mine
-                          ? 'rounded-tr-sm bg-accent-soft ring-1 ring-accent/15'
-                          : 'rounded-tl-sm bg-inset ring-1 ring-border',
-                      )}
-                    >
-                      {message.body}
-                    </p>
-                  </div>
-                </div>
-              );
-            })
+            <Transcript
+              messages={messages}
+              viewerId={user?.id}
+              counterpartName={counterpart?.display_name}
+            />
           )}
         </div>
 
