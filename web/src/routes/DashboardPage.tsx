@@ -132,20 +132,26 @@ const AUDIT_DOTS: Readonly<Record<AuditTone, string>> = {
   neutral: 'bg-fg-subtle',
 };
 
-/** Role-aware landing page assembled from the existing list endpoints. */
+/**
+ * Role-aware landing page assembled from the existing list endpoints.
+ *
+ * `limit: 0` asks a list for its total alone. A stat card shows nothing else,
+ * so only a query that a panel below also renders rows from asks for any.
+ */
 export function DashboardPage(): ReactElement {
   const { user, canProvider, canAdmin } = useAuth();
 
   const myRequests = useAccessRequests({ mine: true, limit: 5 });
-  const myGrants = useGrants({ mine: true, status: 'active', limit: 5 });
-  const myCredentials = useCredentials({ status: 'active', limit: 5 });
+  const myGrants = useGrants({ mine: true, status: 'active', limit: 0 });
+  // Providers see their request inbox where everybody else sees credentials.
+  const myCredentials = useCredentials({ status: 'active', limit: canProvider ? 0 : 5 });
 
   const providerRequests = useAccessRequests({ status: 'pending', limit: 5 }, canProvider);
   // Retired APIs are out of the catalog, so the "live" counts leave them out.
-  const providerApis = useMyApis({ status: 'published', limit: 5 }, canProvider);
+  const providerApis = useMyApis({ status: 'published', limit: 0 }, canProvider);
 
-  const allUsers = useUsers({ limit: 1 }, canAdmin);
-  const allApis = useApis({ mine: false, status: 'published', limit: 1 }, canAdmin);
+  const allUsers = useUsers({ limit: 0 }, canAdmin);
+  const allApis = useApis({ mine: false, status: 'published', limit: 0 }, canAdmin);
   const recentAudit = useAuditLogs({ limit: 6 }, canAdmin);
 
   return (

@@ -20,6 +20,15 @@ export const listQuerySchema = z.object({
 });
 
 /**
+ * {@link listQuerySchema} for a list whose service also answers `limit=0`: the
+ * total alone, counted without reading a row, for a caller that shows only the
+ * number.
+ */
+export const countableListQuerySchema = listQuerySchema.extend({
+  limit: z.coerce.number().int().min(0).max(MAX_PAGE_SIZE).optional(),
+});
+
+/**
  * A query-string boolean. Kept as a plain enum rather than a `transform` so the
  * schema's input and output types stay identical, which is what `parseOrThrow`
  * needs to infer a single result type.

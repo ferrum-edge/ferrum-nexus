@@ -31,6 +31,7 @@ import { clientIp, requireAuth, requireAuthHook } from '../middleware/auth-plugi
 import { parseOrThrow } from '../middleware/error-handler.js';
 import {
   booleanQuerySchema,
+  countableListQuerySchema,
   idParamSchema,
   listOptions,
   listQuerySchema,
@@ -70,7 +71,7 @@ const listRequestsQuery = listQuerySchema.extend({
   status: z.enum(['pending', 'approved', 'denied', 'revoked', 'cancelled']).optional(),
 });
 
-const listGrantsQuery = listQuerySchema.extend({
+const listGrantsQuery = countableListQuerySchema.extend({
   mine: booleanQuerySchema,
   api_id: z.string().trim().min(1).max(64).optional(),
   user_id: z.string().trim().min(1).max(64).optional(),

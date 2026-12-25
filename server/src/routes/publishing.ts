@@ -67,6 +67,7 @@ import type { PublishingService } from '../publishing/service.js';
 import type { UsageService } from '../usage/service.js';
 import {
   booleanQuerySchema,
+  countableListQuerySchema,
   idParamSchema,
   listOptions,
   listQuerySchema,
@@ -284,7 +285,7 @@ const timeoutsSchema = z.object({
   write_ms: timeoutMs,
 });
 
-const listApisQuery = listQuerySchema.extend({
+const listApisQuery = countableListQuerySchema.extend({
   mine: booleanQuerySchema,
   owner_user_id: z.string().trim().min(1).max(64).optional(),
   status: z.enum(['published', 'retired']).optional(),
