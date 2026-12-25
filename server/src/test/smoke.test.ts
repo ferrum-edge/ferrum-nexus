@@ -1623,6 +1623,76 @@ function runSmokeSuite(label: string, makeStore: () => Promise<SmokeTarget>): vo
       assert.equal(await store.apiSpecs.deleteByApi(api.id), 2);
     });
 
+    it('apiSpecs: two instances publishing at once keep the newest revision current', async (t) => {
+      if (!target.peer) return t.skip('one connection: two bodies cannot contend');
+      const owner = await makeUser({ role: 'provider' });
+      const api = await makeApi(owner.id);
+      const publish = (repos: NexusStore, version: string) =>
+        repos.apiSpecs.create({
+          api_id: api.id,
+          version,
+          raw_spec: `openapi: 3.1.0 # ${version}`,
+          is_current: true,
+        });
+      await publish(store, '1');
+      const peer = await target.peer();
+      let release = (): void => {};
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      try {
+        let peerPublished = (): void => {};
+        const published = new Promise<void>((resolve) => {
+          peerPublished = resolve;
+        });
+        const first = peer.transaction(async (tx) => {
+          const revision = await publish(tx, '2');
+          peerPublished();
+          await gate;
+          return revision;
+        });
+        await Promise.race([published, first]);
+
+        // Demoting revision 1 blocks on the peer's uncommitted demotion of it
+        // (MongoDB instead retries on the write conflict) until the gate opens.
+        let settled = false;
+        const second = Promise.allSettled([store.transaction((tx) => publish(tx, '3'))]).then(
+          ([result]) => {
+            settled = true;
+            return result;
+          },
+        );
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        assert.equal(settled, false, 'the two transactions overlap');
+        release();
+
+        const accepted = [(await first).id];
+        const outcome = await second;
+        // The engine decides whether the second lands after the first or is
+        // refused. It may not be lost, nor leave an older revision current.
+        if (outcome.status === 'fulfilled') {
+          accepted.push(outcome.value.id);
+        } else {
+          const reason: unknown = outcome.reason;
+          assert.ok(isNexusError(reason) && reason.code === 'CONFLICT', String(reason));
+        }
+        const { items } = await store.apiSpecs.list({ api_id: api.id });
+        assert.equal(items.length, 1 + accepted.length, 'accepted revisions, and no other');
+        const highest = items.reduce((top, spec) =>
+          spec.revision_seq > top.revision_seq ? spec : top,
+        );
+        assert.equal(highest.id, accepted.at(-1));
+        assert.deepEqual(
+          items.filter((spec) => spec.is_current).map((spec) => spec.id),
+          [highest.id],
+          'the highest committed revision is the only current one',
+        );
+      } finally {
+        release();
+        await peer.close();
+      }
+    });
+
     it('apiSpecs: creating a current revision writes only it and the one it replaces', async () => {
       const owner = await makeUser({ role: 'provider' });
       const api = await makeApi(owner.id);
@@ -1660,27 +1730,6 @@ function runSmokeSuite(label: string, makeStore: () => Promise<SmokeTarget>): vo
         ],
       );
       assert.equal(page.items[1]?.updated_at, third.updated_at, 'the replaced one is stamped');
-
-      // Racing publishes: each lands whole or is refused, and one is current.
-      const racing = await Promise.allSettled(
-        ['4', '5', '6'].map((version) => store.transaction((tx) => publish(tx, version))),
-      );
-      const landed = racing.flatMap((result) =>
-        result.status === 'fulfilled' ? [result.value.id] : [],
-      );
-      for (const result of racing) {
-        if (result.status === 'fulfilled') continue;
-        const reason: unknown = result.reason;
-        assert.ok(isNexusError(reason) && reason.code === 'CONFLICT', String(reason));
-      }
-      assert.ok(landed.length > 0);
-      const after = await store.apiSpecs.list({ api_id: api.id });
-      assert.equal(after.total, 3 + landed.length, 'no accepted revision is lost');
-      assert.deepEqual(
-        after.items.filter((spec) => spec.is_current).map((spec) => spec.id),
-        after.items.slice(0, 1).map((spec) => spec.id),
-      );
-      assert.ok(landed.includes(after.items[0]!.id));
     });
 
     it('apiSpecs: pruning clears only the links to the revisions it drops', async () => {
