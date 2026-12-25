@@ -212,6 +212,14 @@ const HOLDS_SCHEMAS: ReadonlySet<string> = new Set(['properties', 'items', ...CO
 /** Every keyword the comparison of two schemas reads. */
 const READ_KEYWORDS = new Set(['type', 'nullable', 'enum', 'required', ...HOLDS_SCHEMAS]);
 
+/** How `sameValue` reads a value, and what it finds under a key of it. */
+type ValueKind = 'value' | 'schema' | 'members';
+function kindOf(parent: ValueKind, key: string): ValueKind {
+  if (parent === 'members') return 'schema';
+  if (parent === 'value' || !HOLDS_SCHEMAS.has(key)) return 'value';
+  return key === 'properties' ? 'members' : 'schema';
+}
+
 /** Whether an untyped schema speaks of an object's members. */
 function untypedWithMembers(schema: Record<string, unknown>): boolean {
   if (own(schema, 'type') !== undefined) return false;
@@ -679,7 +687,7 @@ export function compareSpecRevisions(
     if (assertionsIn(schema).some((key) => !READ_KEYWORDS.has(key))) unjudged = true;
   };
 
-  /** Where a reference leads: the first link with assertions beside it, or the end. */
+  /** Where a reference leads, and the first link on the way with assertions beside it. */
   interface Followed {
     link: Record<string, unknown> | null;
     end: unknown;
@@ -689,27 +697,28 @@ export function compareSpecRevisions(
   const followed = { before: new Map<string, Followed>(), after: new Map<string, Followed>() };
 
   const followRef = (side: Side, ref: string): Followed => {
-    const visited: string[] = [];
+    const visited: [string, Followed['link']][] = [];
     let found: Followed | undefined;
     for (let next = ref; !found && visited.length < MAX_OPENAPI_REF_HOPS;) {
       found = followed[side].get(next);
       if (found) break;
       spend(1);
-      visited.push(next);
       const target = resolveOpenApiPointer(side === 'before' ? before : after, next);
       const onward = refOf(target);
+      const asserts = onward !== null && assertionsOf(side, target).length > 0;
+      visited.push([next, asserts && isRecord(target) ? target : null]);
       if (onward === null) found = { link: null, end: target, hops: 0 };
-      else if (isRecord(target) && assertionsOf(side, target).length > 0) {
-        found = { link: target, end: undefined, hops: 0 };
-      } else next = onward;
+      else next = onward;
     }
     // Only what is within the hop limit from a reference is kept for it, so the
     // answer does not depend on which one was followed first.
     if (found) {
-      let { hops } = found;
-      for (const link of visited.reverse()) {
+      let { link, hops } = found;
+      const { end } = found;
+      for (const [at, asserting] of visited.reverse()) {
         hops += 1;
-        if (hops <= MAX_OPENAPI_REF_HOPS) followed[side].set(link, { ...found, hops });
+        link = asserting ?? link;
+        if (hops <= MAX_OPENAPI_REF_HOPS) followed[side].set(at, { link, end, hops });
       }
     }
     const read = followed[side].get(ref);
@@ -717,8 +726,12 @@ export function compareSpecRevisions(
     return read ?? { link: null, end: undefined, hops: 0 };
   };
 
-  /** Whether two values are written the same; every part looked at is charged. */
-  const sameValue = (left: unknown, right: unknown): boolean => {
+  /**
+   * Whether two values are written the same, bar the annotations of a schema and
+   * of those it holds; every part looked at is charged. `members` is the value
+   * of `properties`, whose keys are names.
+   */
+  const sameValue = (left: unknown, right: unknown, as: ValueKind = 'value'): boolean => {
     spend(1);
     if (typeof left === 'string' && typeof right === 'string') {
       if (left.length !== right.length) return false;
@@ -727,15 +740,20 @@ export function compareSpecRevisions(
     }
     if (left === right) return true;
     if (Array.isArray(left) && Array.isArray(right)) {
-      return left.length === right.length && left.every((v, index) => sameValue(v, right[index]));
+      return left.length === right.length && left.every((v, i) => sameValue(v, right[i], as));
     }
     if (!isRecord(left) || !isRecord(right)) return false;
-    const keys = Object.keys(left);
-    const others = Object.keys(right).length;
+    if (as === 'schema' && !sameValue(refOf(left), refOf(right))) return false;
+    const keysOf = (value: Record<string, unknown>): readonly string[] =>
+      as === 'schema' ? assertionsIn(value) : Object.keys(value);
+    const keys = keysOf(left);
+    const others = keysOf(right).length;
     spend(Math.ceil((keys.length + others) / ENTRIES_PER_UNIT));
     return (
       keys.length === others &&
-      keys.every((key) => Object.hasOwn(right, key) && sameValue(left[key], right[key]))
+      keys.every(
+        (key) => Object.hasOwn(right, key) && sameValue(left[key], right[key], kindOf(as, key)),
+      )
     );
   };
 
@@ -1112,13 +1130,13 @@ export function compareSpecRevisions(
     }
   };
 
-  /** Whether two references lead to different things, one of them a boolean schema. */
+  /** Whether two schemas, at least one a reference, differ and one leads to a boolean. */
   const booleanTargetChanged = (left: unknown, right: unknown): boolean => {
     const fromRef = refOf(left);
     const toRef = refOf(right);
-    if (fromRef === null || toRef === null) return false;
-    const from = followRef('before', fromRef).end;
-    const to = followRef('after', toRef).end;
+    if (fromRef === null && toRef === null) return false;
+    const from = fromRef === null ? left : followRef('before', fromRef).end;
+    const to = toRef === null ? right : followRef('after', toRef).end;
     return from !== to && (typeof from === 'boolean' || typeof to === 'boolean');
   };
 
@@ -1162,7 +1180,7 @@ export function compareSpecRevisions(
     for (const key of keys) {
       const earlier = siblingsApply.before ? own(left, key) : undefined;
       const later = siblingsApply.after ? own(right, key) : undefined;
-      if (sameValue(earlier, later)) {
+      if (sameValue(earlier, later, kindOf('schema', key))) {
         if (HOLDS_SCHEMAS.has(key)) {
           sameFrom[key] = earlier;
           sameTo[key] = later;
@@ -1200,6 +1218,47 @@ export function compareSpecRevisions(
     compareResolved(sameFrom, sameTo, place, path, direction);
   };
 
+  /** What a schema is once its references are followed: also a boolean behind one. */
+  const targetOf = (side: Side, schema: unknown): Record<string, unknown> | boolean | null => {
+    const resolved = resolveSchema(side === 'before' ? beforeRefs : afterRefs, schema);
+    const ref = refOf(schema);
+    if (resolved || ref === null) return resolved;
+    const { end } = followRef(side, ref);
+    return typeof end === 'boolean' ? end : null;
+  };
+
+  /** Compare what two schemas lead to, not what stands beside a reference. */
+  const compareTargets = (
+    left: unknown,
+    right: unknown,
+    place: Place,
+    path: string,
+    direction: Direction,
+  ): void => {
+    const from = targetOf('before', left);
+    const to = targetOf('after', right);
+    if (from === null || to === null || from === false || to === false) {
+      const fromText = describeValue(from ?? left);
+      const toText = describeValue(to ?? right);
+      if (fromText !== toText) {
+        const widened = from !== null && to !== null && (from === false) === sends(direction);
+        record(place, 'schema_type_changed', widened ? 'non_breaking' : 'breaking', {
+          schemaPath: path,
+          from: fromText,
+          to: toText,
+        });
+      } else if (assertionsOf('before', from).length + assertionsOf('after', to).length > 0) {
+        // `true` against an untyped schema that may still restrict the value.
+        unjudged = true;
+      }
+      return;
+    }
+    // `true` accepts what `{}` does.
+    if (from === true || omittedSchemas.has(from)) requireAllRead(to);
+    if (to === true || omittedSchemas.has(to)) requireAllRead(from);
+    compareResolved(from === true ? {} : from, to === true ? {} : to, place, path, direction);
+  };
+
   /** Compare two schemas as written, to a bounded depth across references. */
   const compareSchema = (
     left: unknown,
@@ -1228,6 +1287,12 @@ export function compareSpecRevisions(
     spend(1);
     const fromRef = refOf(left);
     const toRef = refOf(right);
+    if (Math.max(fromRef?.length ?? 0, toRef?.length ?? 0) > MAX_OPENAPI_REF_LENGTH) {
+      // Too long to follow, or to make a key of. The upload does not read all
+      // that stands beside a reference, so one can get here.
+      unjudged = true;
+      return;
+    }
     if (fromRef !== null && toRef !== null) {
       // Both are references: the targets are compared once per direction, as
       // a component, never expanded here.
@@ -1248,26 +1313,7 @@ export function compareSpecRevisions(
     const beside = (side: Side, schema: unknown, ref: string | null): boolean =>
       ref !== null && (assertionsOf(side, schema).length > 0 || followRef(side, ref).link !== null);
     if (beside('before', left, fromRef) || beside('after', right, toRef)) unjudged = true;
-    const from = resolveSchema(beforeRefs, left);
-    const to = resolveSchema(afterRefs, right);
-    if (from === null || to === null) {
-      const fromText = describeValue(left);
-      const toText = describeValue(right);
-      if (fromText !== toText) {
-        record(place, 'schema_type_changed', 'breaking', {
-          schemaPath: path,
-          from: fromText,
-          to: toText,
-        });
-      } else if (assertionsOf('before', from).length + assertionsOf('after', to).length > 0) {
-        // `true` against an untyped schema that may still restrict the value.
-        unjudged = true;
-      }
-      return;
-    }
-    if (omittedSchemas.has(from)) requireAllRead(to);
-    if (omittedSchemas.has(to)) requireAllRead(from);
-    compareResolved(from, to, place, path, direction);
+    compareTargets(left, right, place, path, direction);
   };
 
   /** Drain the queue of referenced components, breadth first. */
@@ -1288,42 +1334,7 @@ export function compareSpecRevisions(
         continue;
       }
       if (fromRead.link || toRead.link) unjudged = true;
-      const booleanEnd = ({ end }: Followed): boolean | null =>
-        typeof end === 'boolean' ? end : null;
-      const from = resolveSchema(beforeRefs, pending.before) ?? booleanEnd(fromRead);
-      const to = resolveSchema(afterRefs, pending.after) ?? booleanEnd(toRead);
-      if (from === null || to === null) {
-        const fromText = describeValue(from ?? pending.before);
-        const toText = describeValue(to ?? pending.after);
-        if (fromText !== toText) {
-          record(place, 'schema_type_changed', 'breaking', {
-            schemaPath: '',
-            from: fromText,
-            to: toText,
-          });
-        }
-        continue;
-      }
-      if (from === false || to === false) {
-        if (from === to) continue;
-        const severity = (to === false) === sends(pending.direction) ? 'breaking' : 'non_breaking';
-        record(place, 'schema_type_changed', severity, {
-          schemaPath: '',
-          from: describeValue(from),
-          to: describeValue(to),
-        });
-        continue;
-      }
-      // `true` accepts what `{}` does.
-      if (from === true) requireAllRead(to);
-      if (to === true) requireAllRead(from);
-      compareResolved(
-        from === true ? {} : from,
-        to === true ? {} : to,
-        place,
-        '',
-        pending.direction,
-      );
+      compareTargets(pending.before, pending.after, place, '', pending.direction);
     }
   };
 
