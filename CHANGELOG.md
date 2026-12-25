@@ -7,6 +7,39 @@ notes remain at their respective git tags.
 
 ## [Unreleased]
 
+### Added
+
+- `GET /api/notifications/unread-count` returns only the caller's unread
+  notification count (#905).
+- `GET /api/users`, `/api/apis`, `/api/grants` and `/api/credentials` accept
+  `limit=0`, which answers the `total` without any rows (#920).
+
+### Changed
+
+- **Upgrade note:** the 2,000-character limit for an upstream URL now also
+  applies to its normalized form, with the port written out and the path
+  percent-encoded, when an API is published or updated or a document is uploaded.
+  The `upstream_url` that the API returns can therefore be sent back unchanged. A
+  URL that only fitted before normalization is refused. Stored APIs keep working,
+  and a rollback to a stored revision is not checked (#917).
+- The web app asks for less: the header bell polls only the unread count and
+  loads the notifications when its menu opens (#905), the dashboard asks for
+  totals alone where it shows no rows (#920), and typing a reply no longer
+  renders the loaded conversation again (#921).
+- Requests read less from the database: an authenticated request resolves the
+  session and its account in one read (#919), the gateway reconciliation reads
+  only the proxy references of its namespace (#918), catalog pages no longer load
+  every grant and viewer authorization of the account (#909), access request,
+  grant and thread lists check private API access for the listed APIs only (#907),
+  and a conversation counts its messages once per page (#915). With MongoDB, keep
+  the Nexus collections unsharded; see [operations](docs/operations.md).
+- Writes do less work: publishing a revision updates only the revision it
+  replaces (#914), notifications to many recipients are written in batches on
+  SQLite, PostgreSQL and MySQL (#906), and on MongoDB pruning old revisions looks
+  only at the API being published (#913).
+- Usage reads index the cached gateway metrics by proxy once, not once per API
+  (#908).
+
 ### Fixed
 
 - The 1.2.0 notes and the upgrade guide said that the **Usage** card names the
@@ -17,6 +50,16 @@ notes remain at their respective git tags.
   `docker compose stop nexus`, which refuses to run without it. It also says that
   a stored API spec can keep a `backend_path` that Edge `v1.2.0` refuses, and that
   the ten plugins whose `config` is now required already needed it.
+- Revision history reports constraints written beside a schema `$ref` (OpenAPI 3.1
+  and later) and changes between the boolean schemas `true` and `false` (#902). A
+  response field that stops being required when its declaration is added is
+  reported, and declaring a request field that was already required is no longer
+  called breaking (#903). `x-` extensions in `responses` are not read as statuses
+  (#904). A difference that the comparison cannot judge makes the result
+  incomplete, and an incomplete result is announced as possibly breaking;
+  [the API guide](docs/api.md) lists the cases.
+- The docs describe changes of a whole `enum` (#910), the units of the sender
+  address limits (#912) and which server URL a revision follows (#916) correctly.
 
 ## [1.2.0] - 2026-12-22
 
