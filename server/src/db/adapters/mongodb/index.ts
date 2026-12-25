@@ -179,6 +179,7 @@ import type {
   GrantRepo,
   LeaseRepo,
   ListOptions,
+  MessageCursor,
   MessageRecord,
   MessageRepo,
   NexusStore,
@@ -1080,6 +1081,22 @@ function auditFilter(filter: AuditLogFilter): Filter<NexusDoc> {
     query.created_at = range;
   }
   return query as Filter<NexusDoc>;
+}
+
+/** The messages of `threadId`, or only those strictly older than `cursor`. */
+function threadMessagesFilter(threadId: Uuid, cursor: MessageCursor | undefined): Filter<NexusDoc> {
+  const conditions: Record<string, unknown>[] = [{ thread_id: threadId }];
+  if (cursor) {
+    // Strictly before `(created_at, _id)` — the id half is what keeps the
+    // cursor total across messages sharing a millisecond.
+    conditions.push({
+      $or: [
+        { created_at: { $lt: cursor.created_at } },
+        { created_at: cursor.created_at, _id: { $lt: cursor.id } },
+      ],
+    });
+  }
+  return { $and: conditions } as Filter<NexusDoc>;
 }
 
 /* ── Index definitions ──────────────────────────────────────────────────── */
@@ -2888,7 +2905,7 @@ class MongoStore implements NexusStore {
         .toArray();
       if (doomed.length === 0) return 0;
       const ids = doomed.map((row) => String(row._id));
-      await this.clearRollbackLinks(ids);
+      await this.clearRollbackLinks(apiId, ids);
       return (
         await this.col(COLLECTIONS.apiSpecs).deleteMany(
           { _id: { $in: ids } } as Filter<NexusDoc>,
@@ -2909,11 +2926,14 @@ class MongoStore implements NexusStore {
    * revision that no longer existed while the same row on PostgreSQL read
    * `null`, which is exactly the kind of divergence the cross-adapter suite
    * exists to catch.
+   *
+   * A rollback only ever restores a revision of its own API, so the filter
+   * names the API too: that is what lets it use the index on `api_id`.
    */
-  private async clearRollbackLinks(specIds: readonly string[]): Promise<void> {
+  private async clearRollbackLinks(apiId: string, specIds: readonly string[]): Promise<void> {
     if (specIds.length === 0) return;
     await this.col(COLLECTIONS.apiSpecs).updateMany(
-      { rolled_back_from_id: { $in: [...specIds] } } as Filter<NexusDoc>,
+      { api_id: apiId, rolled_back_from_id: { $in: [...specIds] } } as Filter<NexusDoc>,
       { $set: { rolled_back_from_id: null } } as UpdateFilter<NexusDoc>,
       this.opts,
     );
@@ -3843,26 +3863,28 @@ class MongoStore implements NexusStore {
     },
 
     listByThread: async (threadId, options) => {
-      const conditions: Record<string, unknown>[] = [{ thread_id: threadId }];
-      const cursor = options?.before;
-      if (cursor) {
-        // Strictly before `(created_at, _id)` — the id half is what keeps the
-        // cursor total across messages sharing a millisecond.
-        conditions.push({
-          $or: [
-            { created_at: { $lt: cursor.created_at } },
-            { created_at: cursor.created_at, _id: { $lt: cursor.id } },
-          ],
-        });
-      }
       const direction = options?.newest_first === true ? -1 : 1;
       return this.paginate(
         COLLECTIONS.messages,
-        { $and: conditions } as Filter<NexusDoc>,
+        threadMessagesFilter(threadId, options?.before),
         { created_at: direction, _id: direction },
         options,
         mapMessage,
       );
+    },
+
+    listNewest: async (threadId, options) => {
+      const { limit } = page(options);
+      // One document past the window answers "is there more?" without a count.
+      const docs = await this.col(COLLECTIONS.messages)
+        .find(threadMessagesFilter(threadId, options?.before), this.opts)
+        .sort(NEWEST_FIRST)
+        .limit(limit + 1)
+        .toArray();
+      return {
+        items: docs.slice(0, limit).map((doc) => mapMessage(doc as Row)),
+        has_more: docs.length > limit,
+      };
     },
 
     findLatestByThreads: async (threadIds) => {

@@ -30,6 +30,64 @@ function recordingExecutor(dialect: SqlDialect): { exec: SqlExecutor; statements
 }
 
 for (const dialect of ['pg', 'mysql'] as const) {
+  describe(`sql-repos notifications.createMany (${dialect})`, () => {
+    /** A `notifications` table that answers a read back in reverse order. */
+    function notificationsTable(): { exec: SqlExecutor; writes: number[]; reads: number[] } {
+      const rows = new Map<string, Row>();
+      const writes: number[] = [];
+      const reads: number[] = [];
+      const columns = 'id, user_id, type, title, body, link, read_at, created_at, updated_at'.split(
+        ', ',
+      );
+      return {
+        writes,
+        reads,
+        exec: {
+          dialect,
+          query: async (_sql, params = []): Promise<Row[]> => {
+            reads.push(params.length);
+            return params.flatMap((id) => rows.get(String(id)) ?? []).reverse();
+          },
+          execute: async (sql, params = []): Promise<number> => {
+            assert.equal(sql.match(/\?/g)?.length, params.length);
+            writes.push(params.length);
+            for (let at = 0; at < params.length; at += columns.length) {
+              const row = Object.fromEntries(columns.map((name, n) => [name, params[at + n]]));
+              rows.set(String(row.id), row);
+            }
+            return params.length / columns.length;
+          },
+        },
+      };
+    }
+
+    for (const [recipients, batches] of [
+      [1, 1],
+      [200, 2],
+      [5_000, 50],
+    ] as const) {
+      it(`writes ${recipients} rows in ${batches} inserts and ${batches} reads`, async () => {
+        const { exec, writes, reads } = notificationsTable();
+        const repos = createSqlRepos(exec, (fn) => fn(exec));
+        const inputs = Array.from({ length: recipients }, (_, index) => ({
+          user_id: `user-${index}`,
+          type: 'system' as const,
+          title: `Notice ${index}`,
+          body: 'body',
+        }));
+        const created = await repos.notifications.createMany(inputs);
+        assert.equal(writes.length, batches);
+        assert.equal(reads.length, batches);
+        assert.ok(Math.max(...writes) <= 900, 'inside every engine’s bind limit');
+        assert.deepEqual(
+          created.map((row) => row.title),
+          inputs.map((input) => input.title),
+          'input order, whatever order the server answers in',
+        );
+      });
+    }
+  });
+
   describe(`sql-repos apiSpecs summary reads (${dialect})`, () => {
     it('never select the document', async () => {
       const { exec, statements } = recordingExecutor(dialect);

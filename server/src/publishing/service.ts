@@ -3053,6 +3053,7 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
 
         return await store.transaction(
           async (tx) => {
+            // Created as current, which demotes the revision it replaces.
             const revision = await tx.apiSpecs.create({
               api_id: api.id,
               version: nextVersion,
@@ -3066,7 +3067,6 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
               // rather than holding the rollback hostage.
               rolled_back_from_id: restoredFrom?.id ?? null,
             });
-            await tx.apiSpecs.setCurrent(api.id, revision.id);
             // Bounded retention, in the *same* transaction that made the new
             // revision current: a rollback takes the prune with it, and by this
             // point the revision a rollback would restore is the newest

@@ -1794,6 +1794,115 @@ function runSmokeSuite(label: string, makeStore: () => Promise<SmokeTarget>): vo
       assert.equal(await store.apiSpecs.deleteByApi(api.id), 2);
     });
 
+    it('apiSpecs: two instances publishing at once keep the newest revision current', async (t) => {
+      if (!target.peer) return t.skip('one connection: two bodies cannot contend');
+      const owner = await makeUser({ role: 'provider' });
+      const api = await makeApi(owner.id);
+      const publish = (repos: NexusStore, version: string) =>
+        repos.apiSpecs.create({
+          api_id: api.id,
+          version,
+          raw_spec: `openapi: 3.1.0 # ${version}`,
+          is_current: true,
+        });
+      await publish(store, '1');
+      const peer = await target.peer();
+      let release = (): void => {};
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      try {
+        let peerPublished = (): void => {};
+        const published = new Promise<void>((resolve) => {
+          peerPublished = resolve;
+        });
+        const first = peer.transaction(async (tx) => {
+          const revision = await publish(tx, '2');
+          peerPublished();
+          await gate;
+          return revision;
+        });
+        await Promise.race([published, first]);
+
+        // Demoting revision 1 blocks on the peer's uncommitted demotion of it
+        // (MongoDB instead retries on the write conflict) until the gate opens.
+        let settled = false;
+        const second = Promise.allSettled([store.transaction((tx) => publish(tx, '3'))]).then(
+          ([result]) => {
+            settled = true;
+            return result;
+          },
+        );
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        assert.equal(settled, false, 'the two transactions overlap');
+        release();
+
+        const accepted = [(await first).id];
+        const outcome = await second;
+        // The engine decides whether the second lands after the first or is
+        // refused. It may not be lost, nor leave an older revision current.
+        if (outcome.status === 'fulfilled') {
+          accepted.push(outcome.value.id);
+        } else {
+          const reason: unknown = outcome.reason;
+          assert.ok(isNexusError(reason) && reason.code === 'CONFLICT', String(reason));
+        }
+        const { items } = await store.apiSpecs.list({ api_id: api.id });
+        assert.equal(items.length, 1 + accepted.length, 'accepted revisions, and no other');
+        const highest = items.reduce((top, spec) =>
+          spec.revision_seq > top.revision_seq ? spec : top,
+        );
+        assert.equal(highest.id, accepted.at(-1));
+        assert.deepEqual(
+          items.filter((spec) => spec.is_current).map((spec) => spec.id),
+          [highest.id],
+          'the highest committed revision is the only current one',
+        );
+      } finally {
+        release();
+        await peer.close();
+      }
+    });
+
+    it('apiSpecs: creating a current revision writes only it and the one it replaces', async () => {
+      const owner = await makeUser({ role: 'provider' });
+      const api = await makeApi(owner.id);
+      const then = '2026-01-01T00:00:00.000Z';
+      const publish = (repos: NexusStore, version: string, at?: string) =>
+        repos.apiSpecs.create({
+          api_id: api.id,
+          version,
+          raw_spec: `openapi: 3.1.0 # ${version}`,
+          is_current: true,
+          ...(at ? { created_at: at } : {}),
+        });
+      const first = await publish(store, '1', then);
+      await publish(store, '2', then);
+      const oldest = await store.apiSpecs.findById(first.id);
+      assert.ok(oldest);
+      assert.equal(oldest.is_current, false);
+      assert.equal(oldest.updated_at, then);
+
+      const third = await publish(store, '3');
+      assert.equal(third.is_current, true);
+      assert.deepEqual(await store.apiSpecs.findById(third.id), third);
+      assert.deepEqual(
+        await store.apiSpecs.findById(first.id),
+        oldest,
+        'older history is untouched',
+      );
+      const page = await store.apiSpecs.list({ api_id: api.id });
+      assert.deepEqual(
+        page.items.map((spec) => [spec.version, spec.is_current]),
+        [
+          ['3', true],
+          ['2', false],
+          ['1', false],
+        ],
+      );
+      assert.equal(page.items[1]?.updated_at, third.updated_at, 'the replaced one is stamped');
+    });
+
     it('apiSpecs: records the author and the revision a rollback restored', async () => {
       const owner = await makeUser({ role: 'provider' });
       const api = await makeApi(owner.id);
@@ -3726,6 +3835,41 @@ function runSmokeSuite(label: string, makeStore: () => Promise<SmokeTarget>): vo
       });
       assert.equal(none.total, 0, 'nothing precedes the first message');
       assert.equal(none.items.length, 0);
+
+      // The transcript window: the same order and cursor, with an exact
+      // "is there more?" at, below and above the number of messages.
+      const newestFirst = [...chronological].reverse().map((entry) => entry.id);
+      for (const [limit, hasMore] of [
+        [5, true],
+        [6, false],
+        [7, false],
+      ] as const) {
+        const window = await store.messages.listNewest(thread.id, { limit });
+        assert.deepEqual(
+          window.items.map((message) => message.id),
+          newestFirst.slice(0, limit),
+        );
+        assert.equal(window.has_more, hasMore, `limit ${limit}`);
+      }
+      const cursor = { created_at: anchor.created_at, id: anchor.id };
+      for (const [limit, hasMore] of [
+        [3, true],
+        [4, false],
+      ] as const) {
+        const window = await store.messages.listNewest(thread.id, { limit, before: cursor });
+        assert.deepEqual(
+          window.items.map((message) => message.id),
+          newestFirst.slice(2, 2 + limit),
+        );
+        assert.equal(window.has_more, hasMore, `limit ${limit} before the cursor`);
+      }
+      assert.deepEqual(
+        await store.messages.listNewest(thread.id, {
+          before: { created_at: start.created_at, id: start.id },
+        }),
+        { items: [], has_more: false },
+      );
+      assert.deepEqual(await store.messages.listNewest(newId()), { items: [], has_more: false });
     });
 
     /* ── notifications ────────────────────────────────────────────────── */
@@ -5985,6 +6129,68 @@ function runSmokeSuite(label: string, makeStore: () => Promise<SmokeTarget>): vo
         null,
         'nothing of the batch survives a duplicate key',
       );
+    });
+
+    it('notifications: createMany keeps input order, ids and stamps across statements', async () => {
+      const users = [await makeUser(), await makeUser()];
+      // More than two statements' worth, some rows pinning an id or a time.
+      const inputs = Array.from({ length: 250 }, (_, index) => ({
+        ...(index % 3 === 0 ? { id: newId() } : {}),
+        ...(index % 5 === 0 ? { created_at: isoInSeconds(-index) } : {}),
+        user_id: users[index % 2]!.id,
+        type: 'system' as const,
+        title: `Notice ${index}`,
+        body: 'é'.repeat(index),
+        link: index % 2 === 0 ? '/messages' : null,
+      }));
+      const created = await store.notifications.createMany(inputs);
+      assert.equal(created.length, inputs.length);
+      inputs.forEach((input, index) => {
+        const row = created[index];
+        assert.ok(row);
+        assert.equal(row.title, input.title);
+        assert.equal(row.user_id, input.user_id);
+        assert.equal(row.body, input.body);
+        assert.equal(row.link, input.link);
+        assert.equal(row.read_at, null);
+        if (input.id !== undefined) assert.equal(row.id, input.id);
+        if (input.created_at !== undefined) {
+          assert.equal(row.created_at, input.created_at);
+          assert.equal(row.updated_at, input.created_at);
+        }
+      });
+      assert.equal(new Set(created.map((row) => row.id)).size, inputs.length);
+      assert.deepEqual(await store.notifications.findById(created[249]!.id), created[249]);
+      assert.equal(await store.notifications.countUnread(users[0]!.id), 125);
+    });
+
+    it('notifications: a failure in a later statement rolls back the earlier ones', async () => {
+      const user = await makeUser();
+      const batch = Array.from({ length: 250 }, () => ({
+        id: newId(),
+        user_id: user.id,
+        type: 'system' as const,
+        title: 'One of many',
+        body: 'a',
+      }));
+      const duplicate = [...batch.slice(0, 249), { ...batch[249]!, id: batch[0]!.id }];
+      await assert.rejects(store.notifications.createMany(duplicate));
+      const stranger = [...batch.slice(0, 249), { ...batch[249]!, user_id: newId() }];
+      // MongoDB has no foreign keys, so only the SQL adapters refuse this one.
+      if (store.driver !== 'mongodb') {
+        await assert.rejects(store.notifications.createMany(stranger));
+      }
+      assert.equal(await store.notifications.countUnread(user.id), 0);
+
+      // Inside a caller's transaction the whole batch shares that one's fate.
+      await assert.rejects(
+        store.transaction(async (tx) => {
+          assert.equal((await tx.notifications.createMany(batch)).length, 250);
+          throw new Error('roll back');
+        }),
+        ROLL_BACK,
+      );
+      assert.equal(await store.notifications.countUnread(user.id), 0);
     });
 
     it('settings: setMany is atomic — a failing entry rolls back the whole batch', async () => {

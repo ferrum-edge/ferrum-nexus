@@ -780,6 +780,22 @@ export interface MessageListOptions extends ListOptions {
   before?: MessageCursor;
 }
 
+/** Options for {@link MessageRepo.listNewest}. */
+export interface MessageWindowOptions {
+  /** Window size, clamped like every page size. */
+  limit?: number;
+  /** Restrict to messages strictly older than this point. */
+  before?: MessageCursor;
+}
+
+/** One window of a thread's transcript, from {@link MessageRepo.listNewest}. */
+export interface MessageWindow {
+  /** Newest-first. */
+  items: MessageRecord[];
+  /** Whether older messages exist behind the window. */
+  has_more: boolean;
+}
+
 /** Filters for `notifications.list`. */
 export interface NotificationFilter {
   user_id: Uuid;
@@ -1123,6 +1139,11 @@ export interface ApiSpecRepo {
    * `(api_id, revision_seq)` turns two writers that raced for one position
    * into a `CONFLICT` rather than a tie — the same guard the concurrent
    * `is_current` swap already relies on.
+   *
+   * With `is_current: true` the new revision **is** the API's only current one
+   * once this resolves: the previous current revision is demoted, and stamped,
+   * in the same transaction. No other revision is written, so a caller never
+   * follows it with {@link ApiSpecRepo.setCurrent}.
    */
   create(input: CreateApiSpecInput): Promise<ApiSpecRecord>;
   findById(id: Uuid): Promise<ApiSpecRecord | null>;
@@ -1594,6 +1615,15 @@ export interface MessageRepo {
    * precede the window.
    */
   listByThread(threadId: Uuid, options?: MessageListOptions): Promise<Paginated<MessageRecord>>;
+  /**
+   * The newest messages of a thread, or the newest before a cursor, in
+   * `(created_at, id)` descending order.
+   *
+   * `has_more` comes from reading one row past the window in the same
+   * statement, so unlike {@link MessageRepo.listByThread} nothing is counted
+   * and the two can never disagree.
+   */
+  listNewest(threadId: Uuid, options?: MessageWindowOptions): Promise<MessageWindow>;
   /** Newest message of each supplied thread, ordered by `(created_at, id)` descending. */
   findLatestByThreads(threadIds: Uuid[]): Promise<MessageRecord[]>;
   countByThread(threadId: Uuid): Promise<number>;
@@ -1619,7 +1649,10 @@ export interface MessageRepo {
 /** In-app notifications. */
 export interface NotificationRepo {
   create(input: CreateInput<NotificationRecord>): Promise<NotificationRecord>;
-  /** Bulk insert for broadcasts. Returns the created rows. */
+  /**
+   * Bulk insert for broadcasts, all or nothing, joining the caller's
+   * transaction when there is one. Returns the created rows in input order.
+   */
   createMany(inputs: CreateInput<NotificationRecord>[]): Promise<NotificationRecord[]>;
   findById(id: Uuid): Promise<NotificationRecord | null>;
   list(filter: NotificationFilter, options?: ListOptions): Promise<Paginated<NotificationRecord>>;
