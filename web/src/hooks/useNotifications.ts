@@ -38,20 +38,13 @@ export function useNotifications(
   });
 }
 
-/**
- * The unread count alone: what the bell polls while its menu is closed.
- * Always stale, so closing the menu refreshes it at once and the badge is
- * never older than one poll interval.
- */
-export function useUnreadNotificationCount(
-  enabled = true,
-): UseQueryResult<UnreadNotificationCountResponse> {
+/** The unread count alone, polled for the header bell's badge. */
+export function useUnreadNotificationCount(): UseQueryResult<UnreadNotificationCountResponse> {
   return useQuery({
     queryKey: queryKeys.notifications.unreadCount,
     queryFn: () => notificationsApi.unreadCount(),
-    enabled,
     refetchInterval: NOTIFICATION_POLL_MS,
-    staleTime: 0,
+    staleTime: NOTIFICATION_POLL_MS / 2,
   });
 }
 
@@ -64,15 +57,11 @@ export function useMarkNotificationsRead(): UseMutationResult<
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (body: MarkNotificationsReadRequest) => notificationsApi.markRead(body),
-    onSuccess: async ({ unread_count }) => {
-      // Drop a count read that started before the write, then show the
-      // response's count at once. The refetch settles two overlapping marks
-      // whose responses arrived out of order.
-      await queryClient.cancelQueries({ queryKey: queryKeys.notifications.unreadCount });
-      queryClient.setQueryData<UnreadNotificationCountResponse>(
-        queryKeys.notifications.unreadCount,
-        { unread_count },
-      );
+    onSuccess: async () => {
+      // A read that started before the write may answer with the old state, so
+      // drop those and read again. The response's own count is not cached: it
+      // may arrive out of order, or after another account has signed in.
+      await queryClient.cancelQueries({ queryKey: queryKeys.notifications.all });
       void queryClient.invalidateQueries({ queryKey: queryKeys.notifications.all });
     },
   });

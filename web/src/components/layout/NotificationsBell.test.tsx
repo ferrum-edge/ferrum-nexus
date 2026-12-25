@@ -1,9 +1,15 @@
 import { act, cleanup, fireEvent, screen, waitFor } from '@testing-library/react';
 import type { ReactElement, ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { Notification } from '@ferrum-nexus/shared';
+import type {
+  ListNotificationsResponse,
+  MarkNotificationsReadResponse,
+  Notification,
+  UnreadNotificationCountResponse,
+} from '@ferrum-nexus/shared';
 import { CREATED_AT } from '../../../test/fixtures';
-import { clearClients, renderPage } from '../../../test/helpers';
+import { clearClients, deferred, renderPage } from '../../../test/helpers';
+import { queryKeys } from '../../hooks/keys';
 import { NOTIFICATION_POLL_MS } from '../../hooks/useNotifications';
 import { notificationsApi } from '../../lib/api';
 import { NotificationsBell } from './NotificationsBell';
@@ -115,7 +121,7 @@ describe('notifications bell', () => {
     expect(await screen.findByText('All caught up')).toBeInTheDocument();
   });
 
-  it('polls only the count while closed and only the list while open', async () => {
+  it('polls the count throughout and the list only while open', async () => {
     vi.useFakeTimers();
     const { unmount } = renderPage(<NotificationsBell />);
     await tick(5);
@@ -137,7 +143,7 @@ describe('notifications bell', () => {
     expect(screen.getByText('Notification 2')).toBeInTheDocument();
     await tick(NOTIFICATION_POLL_MS);
     expect(notificationsApi.list).toHaveBeenCalledTimes(2);
-    expect(notificationsApi.unreadCount).toHaveBeenCalledTimes(2);
+    expect(notificationsApi.unreadCount).toHaveBeenCalledTimes(3);
 
     fireEvent.click(bell());
     await tick(NOTIFICATION_POLL_MS + 5);
@@ -181,5 +187,110 @@ describe('notifications bell', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Notifications, 2 unread' }));
     expect(await screen.findByText('Notifications unavailable')).toBeInTheDocument();
     expect(bell()).toHaveAccessibleName('Notifications, 2 unread');
+    expect(screen.getByText('2 unread')).toBeInTheDocument();
+  });
+
+  it('ignores a list read from before a mark, and an old list shown on reopening', async () => {
+    notifications = notifications.slice(0, 1);
+    const old: ListNotificationsResponse = { items: notifications, total: 1, unread_count: 1 };
+    const { client } = renderPage(<NotificationsBell />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Notifications, 1 unread' }));
+    await screen.findByText('Notification 1');
+    fireEvent.click(bell());
+
+    // Reopened, the cached row is chosen while the list is still loading.
+    const late = deferred<ListNotificationsResponse>();
+    vi.mocked(notificationsApi.list).mockReturnValueOnce(late.promise);
+    fireEvent.click(bell());
+    fireEvent.click(screen.getByText('Notification 1'));
+    expect(await screen.findByRole('button', { name: 'Notifications' })).toBeInTheDocument();
+    await act(async () => late.resolve(old));
+    expect(bell()).toHaveAccessibleName('Notifications');
+    const state = client.getQueryState(queryKeys.notifications.list({ limit: 10 }));
+    expect(state).toMatchObject({ status: 'success', fetchStatus: 'idle', error: null });
+
+    // The old row is still cached. Showing it does not bring the badge back.
+    const fresh = deferred<ListNotificationsResponse>();
+    vi.mocked(notificationsApi.list).mockReturnValueOnce(fresh.promise);
+    fireEvent.click(bell());
+    expect(screen.getByText('Notification 1')).toBeInTheDocument();
+    expect(bell()).toHaveAccessibleName('Notifications');
+    expect(screen.getByText('All caught up')).toBeInTheDocument();
+    await act(async () => fresh.resolve({ items: notifications, total: 1, unread_count: 0 }));
+    expect(bell()).toHaveAccessibleName('Notifications');
+  });
+
+  it('shows no error after a mark drops the first list read', async () => {
+    renderPage(<NotificationsBell />);
+    await screen.findByRole('button', { name: 'Notifications, 2 unread' });
+    vi.mocked(notificationsApi.list).mockReturnValueOnce(new Promise(() => undefined));
+    fireEvent.click(bell());
+    fireEvent.click(screen.getByRole('button', { name: 'Mark all read' }));
+    fireEvent.click(bell());
+    expect(await screen.findByRole('button', { name: 'Notifications' })).toBeInTheDocument();
+    fireEvent.click(bell());
+    expect(await screen.findByText('Notification 1')).toBeInTheDocument();
+    expect(screen.queryByText('Notifications unavailable')).not.toBeInTheDocument();
+  });
+
+  it('settles two overlapping marks whose responses arrive out of order', async () => {
+    const answers = [
+      deferred<MarkNotificationsReadResponse>(),
+      deferred<MarkNotificationsReadResponse>(),
+    ];
+    let marks = 0;
+    vi.mocked(notificationsApi.markRead).mockImplementation((body) => {
+      notifications = notifications.map((item) =>
+        body.ids?.includes(item.id) ? { ...item, read_at: CREATED_AT } : item,
+      );
+      return answers[marks++]!.promise;
+    });
+    renderPage(<NotificationsBell />);
+    await screen.findByRole('button', { name: 'Notifications, 2 unread' });
+    for (const title of ['Notification 1', 'Notification 2']) {
+      fireEvent.click(bell());
+      fireEvent.click(await screen.findByText(title));
+    }
+    await waitFor(() => expect(notificationsApi.markRead).toHaveBeenCalledTimes(2));
+
+    await act(async () => answers[1]!.resolve({ updated: 1, unread_count: 0 }));
+    expect(await screen.findByRole('button', { name: 'Notifications' })).toBeInTheDocument();
+    // The first response is older than the badge, and only causes another read.
+    vi.mocked(notificationsApi.unreadCount).mockClear();
+    vi.mocked(notificationsApi.unreadCount).mockReturnValueOnce(new Promise(() => undefined));
+    await act(async () => answers[0]!.resolve({ updated: 1, unread_count: 1 }));
+    await waitFor(() => expect(notificationsApi.unreadCount).toHaveBeenCalledTimes(1));
+    expect(bell()).toHaveAccessibleName('Notifications');
+  });
+
+  it('never shows the count of an account that signed out during a mark', async () => {
+    const answer = deferred<MarkNotificationsReadResponse>();
+    vi.mocked(notificationsApi.markRead).mockReturnValue(answer.promise);
+    const { client, rerender } = renderPage(<NotificationsBell />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Notifications, 2 unread' }));
+    fireEvent.click(await screen.findByText('Notification 1'));
+    await waitFor(() => expect(notificationsApi.markRead).toHaveBeenCalledTimes(1));
+
+    // Sign-out unmounts the header and clears the session's cache.
+    rerender(<p>Signed out</p>);
+    client.removeQueries({ queryKey: queryKeys.notifications.all });
+    client.getMutationCache().clear();
+
+    // The next account's own reads, before and after the late response.
+    const dropped = deferred<UnreadNotificationCountResponse>();
+    const own = deferred<UnreadNotificationCountResponse>();
+    vi.mocked(notificationsApi.unreadCount)
+      .mockClear()
+      .mockReturnValueOnce(dropped.promise)
+      .mockReturnValueOnce(own.promise);
+    rerender(<NotificationsBell />);
+    await waitFor(() => expect(notificationsApi.unreadCount).toHaveBeenCalledTimes(1));
+    await act(async () => answer.resolve({ updated: 1, unread_count: 1 }));
+    await waitFor(() => expect(notificationsApi.unreadCount).toHaveBeenCalledTimes(2));
+    expect(client.getQueryData(queryKeys.notifications.unreadCount)).toBeUndefined();
+    await act(async () => own.resolve({ unread_count: 5 }));
+    expect(
+      await screen.findByRole('button', { name: 'Notifications, 5 unread' }),
+    ).toBeInTheDocument();
   });
 });

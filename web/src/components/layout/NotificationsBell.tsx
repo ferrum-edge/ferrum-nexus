@@ -19,22 +19,18 @@ import { LoadingPanel } from '../ui/Spinner';
 /**
  * Header bell: unread badge plus a dropdown of the latest notifications.
  *
- * Closed, it polls the unread count alone; open, it polls the list, whose
- * response carries the count, instead. The badge shows whichever is newer.
+ * The unread count is its own query, polled whether the menu is open or closed,
+ * and the badge's only source. The list loads and polls only while it is open.
  */
 export function NotificationsBell(): ReactElement {
   const [open, setOpen] = useState(false);
   const navigate = useNavigate();
-  const count = useUnreadNotificationCount(!open);
+  const count = useUnreadNotificationCount();
   const query = useNotifications({ limit: 10 }, open, 0);
   const markRead = useMarkNotificationsRead();
 
   const items: Notification[] = query.data?.items ?? [];
-  const newest = query.dataUpdatedAt >= count.dataUpdatedAt ? query.data : count.data;
-  // An open menu never shows more unread rows than the badge counts.
-  const unreadShown =
-    open && !query.isError ? items.filter((item) => item.read_at === null).length : 0;
-  const unread = Math.max(newest?.unread_count ?? 0, unreadShown);
+  const unread = count.data?.unread_count ?? 0;
 
   const openNotification = (notification: Notification): void => {
     markRead.mutate({ ids: [notification.id] });
@@ -70,13 +66,13 @@ export function NotificationsBell(): ReactElement {
         >
           <div className="flex items-center justify-between gap-2 border-b border-border px-4 py-3">
             <p className="text-sm font-semibold text-fg">Notifications</p>
-            {query.isError ? (
+            {count.isError ? (
               <span className="text-xs text-danger">Count unavailable</span>
             ) : unread > 0 ? (
               <span className="rounded-full bg-accent-soft px-2 py-0.5 text-[0.7rem] font-medium text-accent-text tabular-nums">
                 {unread} unread
               </span>
-            ) : query.isLoading ? null : (
+            ) : count.isLoading ? null : (
               <span className="text-xs text-fg-subtle">All caught up</span>
             )}
           </div>

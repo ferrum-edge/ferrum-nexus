@@ -77,7 +77,7 @@ export const notificationsRoutes: FastifyPluginAsync<NotificationsRoutesOptions>
     );
   });
 
-  // What the header bell polls while its menu is closed: one count, no rows.
+  // What the header bell polls for its badge: one count, no rows.
   app.get('/unread-count', async (request): Promise<UnreadNotificationCountResponse> => {
     const { user } = requireAuth(request);
     return { unread_count: await notifications.countUnread(user.id) };

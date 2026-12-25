@@ -49,7 +49,7 @@ export interface NotificationsService {
     filter?: NotificationListFilter,
     options?: ListOptions,
   ): Promise<ListNotificationsResponse>;
-  /** The unread badge count alone, for the bell while its menu is closed. */
+  /** The unread count alone, for the bell's badge. */
   countUnread(userId: Uuid): Promise<number>;
   /** Mark specific notifications read. Ids belonging to another user are ignored. */
   markRead(userId: Uuid, ids: readonly Uuid[]): Promise<number>;

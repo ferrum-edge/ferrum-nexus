@@ -1092,7 +1092,7 @@ revision that compared cleanly (`(breaking changes)` outranks it).
 ### `GET /api/notifications/unread-count`
 
 _session_ — the caller's unread count alone, the same number as `unread_count`
-above. The header bell polls this while its menu is closed.
+above. The header bell polls this for its badge.
 
 ```json
 { "unread_count": 3 }
