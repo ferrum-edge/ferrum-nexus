@@ -2832,7 +2832,7 @@ class MongoStore implements NexusStore {
         .toArray();
       if (doomed.length === 0) return 0;
       const ids = doomed.map((row) => String(row._id));
-      await this.clearRollbackLinks(ids);
+      await this.clearRollbackLinks(apiId, ids);
       return (
         await this.col(COLLECTIONS.apiSpecs).deleteMany(
           { _id: { $in: ids } } as Filter<NexusDoc>,
@@ -2853,11 +2853,14 @@ class MongoStore implements NexusStore {
    * revision that no longer existed while the same row on PostgreSQL read
    * `null`, which is exactly the kind of divergence the cross-adapter suite
    * exists to catch.
+   *
+   * A rollback only ever restores a revision of its own API, so the filter
+   * names the API too: that is what lets it use the index on `api_id`.
    */
-  private async clearRollbackLinks(specIds: readonly string[]): Promise<void> {
+  private async clearRollbackLinks(apiId: string, specIds: readonly string[]): Promise<void> {
     if (specIds.length === 0) return;
     await this.col(COLLECTIONS.apiSpecs).updateMany(
-      { rolled_back_from_id: { $in: [...specIds] } } as Filter<NexusDoc>,
+      { api_id: apiId, rolled_back_from_id: { $in: [...specIds] } } as Filter<NexusDoc>,
       { $set: { rolled_back_from_id: null } } as UpdateFilter<NexusDoc>,
       this.opts,
     );
