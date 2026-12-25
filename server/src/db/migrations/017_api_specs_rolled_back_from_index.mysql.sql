@@ -1,0 +1,2 @@
+-- Nothing to do on MySQL: `ix_api_specs_rolled_back_from` is already part of
+-- the base schema. The id is recorded because every backend ships the same ones.
