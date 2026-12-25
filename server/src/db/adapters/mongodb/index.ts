@@ -179,6 +179,7 @@ import type {
   GrantRepo,
   LeaseRepo,
   ListOptions,
+  MessageCursor,
   MessageRecord,
   MessageRepo,
   NexusStore,
@@ -1075,6 +1076,22 @@ function auditFilter(filter: AuditLogFilter): Filter<NexusDoc> {
     query.created_at = range;
   }
   return query as Filter<NexusDoc>;
+}
+
+/** The messages of `threadId`, or only those strictly older than `cursor`. */
+function threadMessagesFilter(threadId: Uuid, cursor: MessageCursor | undefined): Filter<NexusDoc> {
+  const conditions: Record<string, unknown>[] = [{ thread_id: threadId }];
+  if (cursor) {
+    // Strictly before `(created_at, _id)` — the id half is what keeps the
+    // cursor total across messages sharing a millisecond.
+    conditions.push({
+      $or: [
+        { created_at: { $lt: cursor.created_at } },
+        { created_at: cursor.created_at, _id: { $lt: cursor.id } },
+      ],
+    });
+  }
+  return { $and: conditions } as Filter<NexusDoc>;
 }
 
 /* ── Index definitions ──────────────────────────────────────────────────── */
@@ -3744,26 +3761,28 @@ class MongoStore implements NexusStore {
     },
 
     listByThread: async (threadId, options) => {
-      const conditions: Record<string, unknown>[] = [{ thread_id: threadId }];
-      const cursor = options?.before;
-      if (cursor) {
-        // Strictly before `(created_at, _id)` — the id half is what keeps the
-        // cursor total across messages sharing a millisecond.
-        conditions.push({
-          $or: [
-            { created_at: { $lt: cursor.created_at } },
-            { created_at: cursor.created_at, _id: { $lt: cursor.id } },
-          ],
-        });
-      }
       const direction = options?.newest_first === true ? -1 : 1;
       return this.paginate(
         COLLECTIONS.messages,
-        { $and: conditions } as Filter<NexusDoc>,
+        threadMessagesFilter(threadId, options?.before),
         { created_at: direction, _id: direction },
         options,
         mapMessage,
       );
+    },
+
+    listNewest: async (threadId, options) => {
+      const { limit } = page(options);
+      // One document past the window answers "is there more?" without a count.
+      const docs = await this.col(COLLECTIONS.messages)
+        .find(threadMessagesFilter(threadId, options?.before), this.opts)
+        .sort(NEWEST_FIRST)
+        .limit(limit + 1)
+        .toArray();
+      return {
+        items: docs.slice(0, limit).map((doc) => mapMessage(doc as Row)),
+        has_more: docs.length > limit,
+      };
     },
 
     findLatestByThreads: async (threadIds) => {

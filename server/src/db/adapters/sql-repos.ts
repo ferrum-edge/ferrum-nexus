@@ -111,6 +111,7 @@ import type {
   GrantRecord,
   GrantRepo,
   LeaseRepo,
+  MessageCursor,
   MessageRecord,
   MessageRepo,
   NexusStore,
@@ -170,6 +171,7 @@ import {
   type SqlExecutor,
   type SqlParam,
   type SqlTransactionRunner,
+  type WhereClause,
 } from './sql-common.js';
 import type { SchemaOptions } from '../migrate.js';
 import { runWithTransactionRetry } from './transaction-retry.js';
@@ -912,6 +914,22 @@ function stamps(input: {
     created_at: input.created_at ?? now,
     updated_at: input.updated_at ?? input.created_at ?? now,
   };
+}
+
+/** The messages of `threadId`, or only those strictly older than `cursor`. */
+function threadMessagesWhere(threadId: Uuid, cursor: MessageCursor | undefined): WhereClause {
+  const builder = new SqlWhereBuilder().always('thread_id = ?', threadId);
+  if (cursor) {
+    // Strictly before `(created_at, id)`, spelled out rather than as a row
+    // comparison so every adapter can carry the same predicate.
+    builder.always(
+      '(created_at < ? OR (created_at = ? AND id < ?))',
+      cursor.created_at,
+      cursor.created_at,
+      cursor.id,
+    );
+  }
+  return builder.build();
 }
 
 /* ── The repositories ───────────────────────────────────────────────────── */
@@ -2783,19 +2801,7 @@ export function createSqlRepos(exec: SqlExecutor, inTransaction: SqlTransactionR
     },
 
     listByThread: async (threadId, options) => {
-      const builder = new SqlWhereBuilder().always('thread_id = ?', threadId);
-      const cursor = options?.before;
-      if (cursor) {
-        // Strictly before `(created_at, id)`, spelled out rather than as a row
-        // comparison so every adapter can carry the same predicate.
-        builder.always(
-          '(created_at < ? OR (created_at = ? AND id < ?))',
-          cursor.created_at,
-          cursor.created_at,
-          cursor.id,
-        );
-      }
-      const where = builder.build();
+      const where = threadMessagesWhere(threadId, options?.before);
       const { limit, offset } = page(options);
       const direction = options?.newest_first === true ? 'DESC' : 'ASC';
       const total = await queryCount(
@@ -2810,6 +2816,19 @@ export function createSqlRepos(exec: SqlExecutor, inTransaction: SqlTransactionR
         [...where.params, limit, offset],
       );
       return { items: rows.map(mapMessage), total };
+    },
+
+    listNewest: async (threadId, options) => {
+      const where = threadMessagesWhere(threadId, options?.before);
+      const { limit } = page(options);
+      // One row past the window answers "is there more?" without a count.
+      const rows = await queryAll(
+        exec,
+        `SELECT * FROM messages${where.sql}
+         ORDER BY created_at DESC, id DESC LIMIT ?`,
+        [...where.params, limit + 1],
+      );
+      return { items: rows.slice(0, limit).map(mapMessage), has_more: rows.length > limit };
     },
 
     findLatestByThreads: async (threadIds) => {

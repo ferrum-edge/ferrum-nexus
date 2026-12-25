@@ -3615,6 +3615,41 @@ function runSmokeSuite(label: string, makeStore: () => Promise<SmokeTarget>): vo
       });
       assert.equal(none.total, 0, 'nothing precedes the first message');
       assert.equal(none.items.length, 0);
+
+      // The transcript window: the same order and cursor, with an exact
+      // "is there more?" at, below and above the number of messages.
+      const newestFirst = [...chronological].reverse().map((entry) => entry.id);
+      for (const [limit, hasMore] of [
+        [5, true],
+        [6, false],
+        [7, false],
+      ] as const) {
+        const window = await store.messages.listNewest(thread.id, { limit });
+        assert.deepEqual(
+          window.items.map((message) => message.id),
+          newestFirst.slice(0, limit),
+        );
+        assert.equal(window.has_more, hasMore, `limit ${limit}`);
+      }
+      const cursor = { created_at: anchor.created_at, id: anchor.id };
+      for (const [limit, hasMore] of [
+        [3, true],
+        [4, false],
+      ] as const) {
+        const window = await store.messages.listNewest(thread.id, { limit, before: cursor });
+        assert.deepEqual(
+          window.items.map((message) => message.id),
+          newestFirst.slice(2, 2 + limit),
+        );
+        assert.equal(window.has_more, hasMore, `limit ${limit} before the cursor`);
+      }
+      assert.deepEqual(
+        await store.messages.listNewest(thread.id, {
+          before: { created_at: start.created_at, id: start.id },
+        }),
+        { items: [], has_more: false },
+      );
+      assert.deepEqual(await store.messages.listNewest(newId()), { items: [], has_more: false });
     });
 
     /* ── notifications ────────────────────────────────────────────────── */

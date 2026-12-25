@@ -165,6 +165,7 @@ import type {
   GrantRecord,
   GrantRepo,
   LeaseRepo,
+  MessageCursor,
   MessageRecord,
   MessageRepo,
   NexusStore,
@@ -218,6 +219,7 @@ import {
   WhereBuilder,
   type Param,
   type Row,
+  type WhereClause,
 } from './sql.js';
 
 /* ── Row mappers ────────────────────────────────────────────────────────── */
@@ -987,6 +989,22 @@ function stamps(input: {
     created_at: input.created_at ?? now,
     updated_at: input.updated_at ?? input.created_at ?? now,
   };
+}
+
+/** The messages of `threadId`, or only those strictly older than `cursor`. */
+function threadMessagesWhere(threadId: Uuid, cursor: MessageCursor | undefined): WhereClause {
+  const builder = new WhereBuilder().always('thread_id = ?', threadId);
+  if (cursor) {
+    // Strictly before `(created_at, id)`, spelled out rather than as a row
+    // comparison so every adapter can carry the same predicate.
+    builder.always(
+      '(created_at < ? OR (created_at = ? AND id < ?))',
+      cursor.created_at,
+      cursor.created_at,
+      cursor.id,
+    );
+  }
+  return builder.build();
 }
 
 /** Runs one repository call once its caller is entitled to the connection. */
@@ -2969,19 +2987,7 @@ class SqliteStore implements NexusStore {
     },
 
     listByThread: async (threadId, options) => {
-      const builder = new WhereBuilder().always('thread_id = ?', threadId);
-      const cursor = options?.before;
-      if (cursor) {
-        // Strictly before `(created_at, id)`, spelled out rather than as a row
-        // comparison so every adapter can carry the same predicate.
-        builder.always(
-          '(created_at < ? OR (created_at = ? AND id < ?))',
-          cursor.created_at,
-          cursor.created_at,
-          cursor.id,
-        );
-      }
-      const where = builder.build();
+      const where = threadMessagesWhere(threadId, options?.before);
       const { limit, offset } = page(options);
       const direction = options?.newest_first === true ? 'DESC' : 'ASC';
       const total = queryCount(
@@ -2996,6 +3002,19 @@ class SqliteStore implements NexusStore {
         [...where.params, limit, offset],
       );
       return { items: rows.map(mapMessage), total };
+    },
+
+    listNewest: async (threadId, options) => {
+      const where = threadMessagesWhere(threadId, options?.before);
+      const { limit } = page(options);
+      // One row past the window answers "is there more?" without a count.
+      const rows = queryAll(
+        this.db,
+        `SELECT * FROM messages${where.sql}
+         ORDER BY created_at DESC, id DESC LIMIT ?`,
+        [...where.params, limit + 1],
+      );
+      return { items: rows.slice(0, limit).map(mapMessage), has_more: rows.length > limit };
     },
 
     findLatestByThreads: async (threadIds) => {
