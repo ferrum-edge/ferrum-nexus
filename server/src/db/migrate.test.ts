@@ -20,7 +20,6 @@ import { createSqliteSchemaDriver, openSqliteDatabase } from './adapters/sqlite/
 import {
   ensureSchema,
   loadMigrations,
-  loadShippedMigrations,
   refuseTransactionControl,
   schemaBusyError,
   sqlMigration,
@@ -335,7 +334,7 @@ describe('ensureSchema', () => {
         });
         return true;
       });
-      // A build that knows no migration at all refuses as well.
+      // The shipped build knows no migration at all: it refuses as well.
       await assert.rejects(ensureSchema(driver, schema, []), NEWER);
       assert.deepEqual(ledger(db), before);
     } finally {
@@ -667,31 +666,6 @@ describe('migrations on a backend without transactional DDL', () => {
 });
 
 describe('shipped migrations', () => {
-  it('017 lets a deleted revision find the ones that restored it by index', async () => {
-    const db = baselineDatabase();
-    try {
-      // What `ON DELETE SET NULL` runs for each deleted revision.
-      const plan = (): string =>
-        db
-          .prepare(
-            'EXPLAIN QUERY PLAN UPDATE api_specs SET rolled_back_from_id = NULL ' +
-              'WHERE rolled_back_from_id = ?',
-          )
-          .all('x')
-          .map((row) => (row as { detail: string }).detail)
-          .join('; ');
-      assert.match(plan(), /SCAN api_specs/);
-      await ensureSchema(
-        createSqliteSchemaDriver(db),
-        loadBaseSchema('sqlite'),
-        loadShippedMigrations('sqlite'),
-      );
-      assert.match(plan(), /SEARCH api_specs USING .*ix_api_specs_rolled_back_from/);
-    } finally {
-      db.close();
-    }
-  });
-
   const manifest = [
     {
       id: WIDGETS.id,

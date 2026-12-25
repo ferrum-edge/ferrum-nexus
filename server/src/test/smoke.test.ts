@@ -1732,45 +1732,6 @@ function runSmokeSuite(label: string, makeStore: () => Promise<SmokeTarget>): vo
       assert.equal(page.items[1]?.updated_at, third.updated_at, 'the replaced one is stamped');
     });
 
-    it('apiSpecs: pruning clears only the links to the revisions it drops', async () => {
-      const owner = await makeUser({ role: 'provider' });
-      const api = await makeApi(owner.id);
-      const other = await makeApi(owner.id);
-      const add = (apiId: string, version: string, restored: string | null = null) =>
-        store.apiSpecs.create({
-          api_id: apiId,
-          version,
-          raw_spec: 'openapi: 3.1.0',
-          is_current: true,
-          rolled_back_from_id: restored,
-        });
-      const otherFirst = await add(other.id, '1');
-      const otherBack = await add(other.id, '2', otherFirst.id);
-      const [v1, v2, v3] = [await add(api.id, '1'), await add(api.id, '2'), await add(api.id, '3')];
-      const toV1 = await add(api.id, '4', v1.id);
-      const toV2 = await add(api.id, '5', v2.id);
-      const toV3 = await add(api.id, '6', v3.id);
-      const link = async (id: string) => (await store.apiSpecs.findById(id))?.rolled_back_from_id;
-
-      // Rolled back with its transaction, links included.
-      await assert.rejects(
-        store.transaction(async (tx) => {
-          assert.equal(await tx.apiSpecs.pruneHistory(api.id, 3), 2);
-          assert.equal((await tx.apiSpecs.findById(toV1.id))?.rolled_back_from_id, null);
-          throw new Error('roll back');
-        }),
-        ROLL_BACK,
-      );
-      assert.equal(await link(toV1.id), v1.id);
-
-      assert.equal(await store.apiSpecs.pruneHistory(api.id, 3), 2, 'the two oldest go at once');
-      assert.equal(await link(toV1.id), null);
-      assert.equal(await link(toV2.id), null);
-      assert.equal(await link(toV3.id), v3.id, 'a link to a kept revision stays');
-      assert.equal(await link(otherBack.id), otherFirst.id, "another API's links stay");
-      assert.equal((await store.apiSpecs.findCurrentByApi(api.id))?.id, toV3.id);
-    });
-
     it('apiSpecs: records the author and the revision a rollback restored', async () => {
       const owner = await makeUser({ role: 'provider' });
       const api = await makeApi(owner.id);

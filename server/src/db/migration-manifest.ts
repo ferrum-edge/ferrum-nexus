@@ -35,14 +35,4 @@ export interface MigrationManifestEntry {
 }
 
 /** Shipped migrations, in id order. */
-export const MIGRATION_MANIFEST: readonly MigrationManifestEntry[] = [
-  {
-    id: '017_api_specs_rolled_back_from_index',
-    sha256: {
-      sqlite: 'ef17563b7e59783d9108ea93a1f63bb97b7caff35bc0545e70cff140a766d3f8',
-      pg: 'd685bf714b7c8b8e42f6a0268ede543ae08888e540124098506d5287578ce532',
-      mysql: '3b04032e03264fa68971e742a3f753b008c48c4d3aeb3f8904c4f7d7aa0606a1',
-      mongodb: '44e7e1b97f178a08b1d7d3b90fe9d50ea70b8862f8b284dba06ae16555caf73b',
-    },
-  },
-];
+export const MIGRATION_MANIFEST: readonly MigrationManifestEntry[] = [];

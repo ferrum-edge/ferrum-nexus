@@ -7,7 +7,7 @@
  * representative rows, then starts the current code against it:
  *
  * - the shipped build's migrate command applies exactly the shipped
- *   migrations (when there are none, it changes nothing at all: no
+ *   migrations (none in the 1.0 baseline, when it changes nothing at all: no
  *   ledger row, ledger column, table, collection or index) and the store
  *   serves and updates the rows;
  * - a probe migration numbered after the last shipped one, registered through
@@ -1059,14 +1059,6 @@ function registerUpgrade(
             assert.deepEqual(await target.ledgerColumns(), columns);
             assert.deepEqual(await target.schemaObjects(), objects);
           }
-          // The base schema has it on MySQL; elsewhere migration 017 builds it.
-          assert.equal(
-            (await target.schemaObjects()).filter((name) =>
-              name.endsWith('ix_api_specs_rolled_back_from'),
-            ).length,
-            1,
-            'the rollback reference is indexed on every backend',
-          );
 
           const admin = await store.users.findById('u-admin');
           assert.equal(admin?.role, 'super_admin');

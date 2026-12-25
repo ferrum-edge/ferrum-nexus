@@ -1530,19 +1530,7 @@ export interface MongoMigration extends Migration {
  * The MongoDB forward migrations, in id order, one per migration id the SQL
  * dialects ship in `db/migrations/`. Empty in the 1.0 baseline.
  */
-export const MONGO_MIGRATIONS: readonly MongoMigrationStep[] = [
-  // `clearRollbackLinks` looks revisions up by the one they restored.
-  {
-    id: '017_api_specs_rolled_back_from_index',
-    indexes: [
-      {
-        collection: 'api_specs',
-        name: 'ix_api_specs_rolled_back_from',
-        key: { rolled_back_from_id: 1 },
-      },
-    ],
-  },
-];
+export const MONGO_MIGRATIONS: readonly MongoMigrationStep[] = [];
 
 /**
  * Comparable form of a list of indexes. A key becomes an ordered list of

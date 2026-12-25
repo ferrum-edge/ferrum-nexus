@@ -15,7 +15,6 @@ import {
   mysqlSchemaLockName,
 } from '../db/adapters/mysql/schema.js';
 import { sqlMigration } from '../db/migrate.js';
-import { MIGRATION_MANIFEST } from '../db/migration-manifest.js';
 import { loadBaseSchema, splitSqlStatements } from '../db/schema.js';
 import { MYSQL_TEST_URL } from './mysql-test-url.js';
 
@@ -50,8 +49,6 @@ const PROBE = sqlMigration(
 
 const adminUrl = MYSQL_TEST_URL;
 const base = loadBaseSchema('mysql');
-/** The ledger the shipped build leaves behind. */
-const SHIPPED_LEDGER = [base.id, ...MIGRATION_MANIFEST.map((entry) => entry.id)];
 const normalize = (sql: string) => sql.replace(WHITESPACE_RUN, ' ').trim();
 const interruption = 'fixture interruption at a committed schema boundary';
 const INTERRUPTION = new RegExp(interruption);
@@ -156,7 +153,7 @@ async function restartAndVerify(pool: mysql.Pool, url: string, expected: string[
     );
     assert.deepEqual(
       ledger.map((row) => row.id),
-      SHIPPED_LEDGER,
+      [base.id],
     );
     const [before] = await restarted.query('SELECT * FROM schema_migrations ORDER BY id');
     await ensureMysqlSchema(restarted);
@@ -431,12 +428,10 @@ describe('MySQL base schema recovery', { skip: !adminUrl, timeout: 600_000 }, ()
         holder.release();
       }
       await ensureMysqlSchema(pool);
-      const [rows] = await pool.query<mysql.RowDataPacket[]>(
-        'SELECT id FROM schema_migrations ORDER BY id',
-      );
+      const [rows] = await pool.query<mysql.RowDataPacket[]>('SELECT id FROM schema_migrations');
       assert.deepEqual(
         rows.map((row) => row.id),
-        SHIPPED_LEDGER,
+        [base.id],
       );
       await assertSchemaLockAvailable(pool, url);
     });

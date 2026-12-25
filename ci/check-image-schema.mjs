@@ -14,7 +14,7 @@
 // Each SQL dialect has one frozen base schema, and every later schema change
 // is a numbered forward migration (docs/operations.md, "Schema and upgrades").
 // The image must carry exactly the three base schema files, the same
-// migration ids for every dialect, and nothing from the pre-0.6
+// migration ids for every dialect (none yet), and nothing from the pre-0.6
 // migration chain; the SQLite schema plus its migrations must build every
 // table the stores write.
 import assert from 'node:assert/strict';
