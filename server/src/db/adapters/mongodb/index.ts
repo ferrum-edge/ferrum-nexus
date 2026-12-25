@@ -3432,12 +3432,15 @@ class MongoStore implements NexusStore {
 
     listActiveApiIds: async (userId, apiIds) => {
       if (apiIds.length === 0) return [];
-      const found = await this.col(COLLECTIONS.grants).distinct(
-        'api_id',
-        { user_id: userId, status: 'active', api_id: { $in: [...apiIds] } } as Filter<NexusDoc>,
-        this.opts,
-      );
-      return found.map((apiId) => str(apiId));
+      // `find`, not `distinct`: this decides who may see a private API, and on
+      // a sharded collection `distinct` can count an orphaned, stale grant.
+      const docs = await this.col(COLLECTIONS.grants)
+        .find(
+          { user_id: userId, status: 'active', api_id: { $in: [...apiIds] } } as Filter<NexusDoc>,
+          { ...this.opts, projection: { _id: 0, api_id: 1 } },
+        )
+        .toArray();
+      return [...new Set(docs.map((doc) => str((doc as Row).api_id)))];
     },
 
     count: async (filter) =>
