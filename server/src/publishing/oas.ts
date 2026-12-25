@@ -104,6 +104,7 @@ import {
   createOpenApiRefResolver,
   expandServerUrl,
   firstUsableSpecServerUrl,
+  isUpstreamUrlWithinLimit,
   parseAbsoluteHttpUrl,
   resolveAgentPathItem,
   resolveOpenApiPointer,
@@ -2058,6 +2059,15 @@ export function parseUploadedOpenApiSpec(text: string): ParsedSpec {
   if (nul !== null) {
     throw specInvalid(`'${nul}' must not contain the NUL character (U+0000)`, { field: nul });
   }
+  // Checked on upload only: a stored document accepted before this check must
+  // still parse.
+  if (parsed.defaultUpstream && !isUpstreamUrlWithinLimit(parsed.defaultUpstream.url)) {
+    throw specInvalid(
+      `The document's server URL must not exceed ${MAX_UPSTREAM_URL_LENGTH} characters once ` +
+        'normalized (explicit port, percent-encoded path)',
+      { field: 'servers', limit: MAX_UPSTREAM_URL_LENGTH },
+    );
+  }
   const rendered = renderCatalogSpec(parsed.document, parsed.contentType);
   if (byteLength(rendered) > MAX_SPEC_EXPANDED_BYTES) {
     throw specInvalid(
@@ -2175,7 +2185,8 @@ export function resolveUpstream(spec: ParsedSpec, explicit?: string | null): Spe
  * so it has to be canonical rather than whatever the provider typed: the port
  * is always explicit (the scheme default when none was given), the host was
  * lowercased by {@link parseUpstreamUrl}, and a trailing slash is not a base
- * path. An IPv6 host is re-bracketed here because the parser keeps it bare for
+ * path. The shared `canonicalUpstreamUrl` writes the same text for the length
+ * limit. An IPv6 host is re-bracketed here because the parser keeps it bare for
  * Edge's `backend_host`, and `https://::1:8080` would otherwise be
  * unparseable.
  */

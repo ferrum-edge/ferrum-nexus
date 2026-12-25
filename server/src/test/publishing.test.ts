@@ -1141,6 +1141,43 @@ describe('publishing', () => {
       }
     });
 
+    it('accepts the upstream URL a publish returned when it is sent back (#917)', async () => {
+      const typed = (length: number): string => 'https://first.example.com/pay'.padEnd(length, 'a');
+      const publish = (slug: string, length: number): Promise<LightMyRequestResponse> =>
+        harness.authed(provider, {
+          method: 'POST',
+          url: '/api/apis',
+          payload: publishPayload({ slug, upstream_url: typed(length) }),
+        });
+      const patch = (id: string, upstreamUrl: string): Promise<LightMyRequestResponse> =>
+        harness.authed(provider, {
+          method: 'PATCH',
+          url: `/api/apis/${id}`,
+          payload: { upstream_url: upstreamUrl },
+        });
+
+      // `:443` is added, so 1,996 characters are recorded as exactly 2,000.
+      const published = await publish('upstream-boundary', 1_996);
+      assert.equal(published.statusCode, 201, published.body);
+      const { api } = published.json<PublishApiResponse>();
+      const returned = String(api.upstream_url);
+      assert.equal(returned.length, 2_000);
+      const resent = await patch(api.id, returned);
+      assert.equal(resent.statusCode, 200, resent.body);
+      assert.equal(resent.json<UpdateApiResponse>().api.upstream_url, returned);
+
+      // Past that, POST and PATCH refuse it alike, before the gateway moves.
+      for (const length of [1_997, 2_000]) {
+        for (const response of [
+          await publish(`upstream-over-${length}`, length),
+          await patch(api.id, typed(length)),
+        ]) {
+          assert.equal(response.statusCode, 400, response.body);
+          assert.equal(response.json<ApiErrorBody>().error.code, 'VALIDATION_FAILED');
+        }
+      }
+    });
+
     it("records the normalized upstream taken from the document's servers[0]", async () => {
       const response = await harness.authed(provider, {
         method: 'POST',

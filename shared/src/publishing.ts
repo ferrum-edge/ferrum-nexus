@@ -5,6 +5,7 @@ const COMBINING_MARKS = /\p{M}/gu;
 const NON_ALPHANUMERIC_RUN = /[^a-z0-9]+/g;
 const EDGE_HYPHENS = /^-+|-+$/g;
 const TRAILING_HYPHENS = /-+$/g;
+const TRAILING_SLASHES = /\/+$/;
 const BRACE = /[{}]/;
 const TEMPLATE_VARIABLE = /\{([^{}]+)\}/g;
 
@@ -45,6 +46,35 @@ export function parseAbsoluteHttpUrl(raw: string): URL | null {
   if (BRACE.test(url.hostname)) return null;
   if (url.port !== '' && (Number(url.port) < 1 || Number(url.port) > 65_535)) return null;
   return url;
+}
+
+/**
+ * An upstream URL as the portal records and returns it,
+ * `scheme://host:port[/basePath]`: the port is always written, the host is
+ * lowercase, the path is percent-encoded, and a query, a fragment and trailing
+ * slashes are dropped. `null` when {@link parseAbsoluteHttpUrl} refuses it.
+ * The server's `formatUpstreamUrl` writes the same text.
+ */
+export function canonicalUpstreamUrl(raw: string): string | null {
+  const url = parseAbsoluteHttpUrl(raw);
+  if (!url) return null;
+  const port = url.port === '' ? (url.protocol === 'https:' ? '443' : '80') : url.port;
+  const path = url.pathname.replace(TRAILING_SLASHES, '');
+  return `${url.protocol}//${url.hostname.toLowerCase()}:${port}${path}`;
+}
+
+/**
+ * Whether an upstream URL fits {@link MAX_UPSTREAM_URL_LENGTH} both as written
+ * and in its {@link canonicalUpstreamUrl} form, which can be longer (a port or
+ * percent-encoding is added). Checking both is what lets the URL a publish
+ * returns be sent back unchanged. Only the length is judged: text that is not
+ * a usable URL passes when it is short enough, for its own check to refuse.
+ */
+export function isUpstreamUrlWithinLimit(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (trimmed.length > MAX_UPSTREAM_URL_LENGTH) return false;
+  const canonical = canonicalUpstreamUrl(trimmed);
+  return canonical === null || canonical.length <= MAX_UPSTREAM_URL_LENGTH;
 }
 
 export interface ExpandedServerUrl {

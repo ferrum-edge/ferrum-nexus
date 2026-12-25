@@ -14,6 +14,7 @@ import {
   MAX_SPEC_RENDER_UNITS,
   MAX_UPSTREAM_URL_LENGTH,
   OPENAPI_OPERATION_METHODS,
+  canonicalUpstreamUrl,
 } from '@ferrum-nexus/shared';
 
 import { isNexusError } from '../lib/errors.js';
@@ -22,8 +23,10 @@ import {
   assertRenderCost,
   assertUpstreamAllowed,
   createGatewayResolver,
+  formatUpstreamUrl,
   isPublicUpstreamHost,
   parseOpenApiSpec,
+  parseUploadedOpenApiSpec,
   parseUpstreamUrl,
   resolveUpstream,
   schemaRenderUnits,
@@ -255,6 +258,24 @@ describe('OpenAPI parsing', () => {
         limit: MAX_UPSTREAM_URL_LENGTH,
       });
     }
+  });
+
+  it('refuses an uploaded server URL that only fits before it is normalized (#917)', () => {
+    const document = (length: number): string =>
+      JSON.stringify({
+        openapi: '3.1.0',
+        info: { title: 'URL bounds', version: '1' },
+        paths: {},
+        servers: [{ url: 'https://backend.example.com/'.padEnd(length, 'x') }],
+      });
+    const fits = parseUploadedOpenApiSpec(document(MAX_UPSTREAM_URL_LENGTH - 4)).defaultUpstream;
+    assert.ok(fits);
+    assert.equal(formatUpstreamUrl(fits).length, MAX_UPSTREAM_URL_LENGTH);
+    const long = document(MAX_UPSTREAM_URL_LENGTH - 3);
+    const failure = expectSpecInvalid(() => parseUploadedOpenApiSpec(long));
+    assert.deepEqual(failure.details, { field: 'servers', limit: MAX_UPSTREAM_URL_LENGTH });
+    // One stored before the check existed still parses.
+    assert.ok(parseOpenApiSpec(long).defaultUpstream);
   });
 
   it('reads title, version, description and path count out of YAML', () => {
@@ -1353,6 +1374,18 @@ describe('upstream URL parsing', () => {
     assert.equal(parseUpstreamUrl('ftp://example.com'), null);
     assert.equal(parseUpstreamUrl('/relative'), null);
     assert.equal(parseUpstreamUrl(''), null);
+  });
+
+  it('is formatted as the shared canonical form the length limit measures (#917)', () => {
+    for (const url of [
+      'https://API.example.com',
+      'http://example.com:9000/v1//',
+      'https://[2606:4700:4700::1111]/a b?x=1#y',
+    ]) {
+      const parsed = parseUpstreamUrl(url);
+      assert.ok(parsed);
+      assert.equal(formatUpstreamUrl(parsed), canonicalUpstreamUrl(url));
+    }
   });
 
   it('strips the brackets from an IPv6 literal, which Edge does not accept', () => {
