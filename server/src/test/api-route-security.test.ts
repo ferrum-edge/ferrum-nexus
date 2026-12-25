@@ -207,10 +207,10 @@ describe('API route security over a listening socket', () => {
     // Static files and the shell carry no auth state, so a page load's
     // scripts, styles and fonts must not each cost a session read (#343).
     const sessions = harness.store.sessions;
-    const original = sessions.findByTokenHash;
+    const original = sessions.findByTokenHashWithUser;
     const real = original.bind(sessions);
     let lookups = 0;
-    sessions.findByTokenHash = async (tokenHash) => {
+    sessions.findByTokenHashWithUser = async (tokenHash) => {
       lookups += 1;
       return real(tokenHash);
     };
@@ -241,7 +241,7 @@ describe('API route security over a listening socket', () => {
       );
       assert.equal(lookups, 3);
     } finally {
-      sessions.findByTokenHash = original;
+      sessions.findByTokenHashWithUser = original;
     }
   });
 

@@ -453,14 +453,11 @@ export function createMessagingService(deps: MessagingServiceDeps): MessagingSer
     const limit = clampPageSize(options?.limit);
     const before = options?.before ? await resolveCursor(thread.id, options.before) : undefined;
 
-    const window = await store.messages.listByThread(thread.id, {
+    const window = await store.messages.listNewest(thread.id, {
       limit,
-      newest_first: true,
       ...(before ? { before } : {}),
     });
-    // `total` on that read counts what precedes the window's newest end, which
-    // is exactly the "is there more history?" question.
-    const hasMore = window.total > window.items.length;
+    const hasMore = window.has_more;
     const ordered = [...window.items].reverse();
 
     // The sender lookup and the whole-thread count both start only once the

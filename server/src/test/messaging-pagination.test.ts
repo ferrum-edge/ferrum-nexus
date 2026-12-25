@@ -14,6 +14,8 @@
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
 
+import BetterSqlite3 from 'better-sqlite3';
+
 import { MAX_PAGE_SIZE } from '@ferrum-nexus/shared';
 import type {
   ApiErrorBody,
@@ -148,6 +150,26 @@ describe('a conversation longer than one page', () => {
     for (const id of seeded) assert.ok(seen.includes(id));
   });
 
+  it('counts the conversation once per window, first page or cursor page', async (t) => {
+    const read = async (query: string): Promise<ListThreadMessagesResponse> => {
+      const prepare = t.mock.method(BetterSqlite3.prototype, 'prepare');
+      const response = await harness.authed(client, {
+        method: 'GET',
+        url: `/api/threads/${threadId}/messages?limit=25${query}`,
+      });
+      const statements = prepare.mock.calls.map((call) => String(call.arguments[0]));
+      prepare.mock.restore();
+      assert.equal(response.statusCode, 200, response.body);
+      const counts = statements.filter((sql) => /COUNT\(\*\)[^]*FROM messages\b/.test(sql));
+      assert.equal(counts.length, 1, statements.join('\n'));
+      return response.json<ListThreadMessagesResponse>();
+    };
+    const newest = await read('');
+    assert.equal(newest.has_more, true);
+    const older = await read(`&before=${newest.next_before}`);
+    assert.equal(older.total, HISTORY + 2, 'a cursor page still counts the whole conversation');
+  });
+
   it('keeps the reply visible on a later read', async () => {
     const again = await harness.authed(client, {
       method: 'GET',
@@ -190,6 +212,94 @@ describe('a conversation longer than one page', () => {
       url: `/api/threads/${threadId}/messages`,
     });
     assert.equal(anonymous.statusCode, 401);
+  });
+});
+
+describe('a conversation that ends exactly at the window', () => {
+  let harness: TestApp;
+  let client: TestSession;
+  let provider: TestSession;
+  let threadId: string;
+
+  async function read(query: string): Promise<ListThreadMessagesResponse> {
+    const response = await harness.authed(client, {
+      method: 'GET',
+      url: `/api/threads/${threadId}/messages?${query}`,
+    });
+    assert.equal(response.statusCode, 200, response.body);
+    return response.json<ListThreadMessagesResponse>();
+  }
+
+  async function seed(from: number, to: number): Promise<void> {
+    const base = Date.parse('2024-01-01T00:00:00.000Z');
+    for (let index = from; index < to; index += 1) {
+      await harness.store.messages.create({
+        thread_id: threadId,
+        sender_user_id: provider.user.id,
+        body: `history ${index}`,
+        created_at: new Date(base + index * 1000).toISOString(),
+      });
+    }
+  }
+
+  before(async () => {
+    harness = await buildTestApp();
+    await harness.registerUser({ email: 'me-founder@example.test' });
+    provider = await harness.registerUser({ email: 'me-provider@example.test', role: 'provider' });
+    client = await harness.registerUser({ email: 'me-client@example.test', role: 'client' });
+    const opened = await harness.authed(client, {
+      method: 'POST',
+      url: '/api/threads',
+      payload: { subject: 'Exact', recipient_user_id: provider.user.id, body: 'opening' },
+    });
+    assert.equal(opened.statusCode, 201, opened.body);
+    threadId = opened.json<CreateThreadResponse>().thread.id;
+  });
+
+  after(async () => {
+    await harness.close();
+  });
+
+  it('claims more history only when there is some, up to the largest window', async () => {
+    await seed(0, 2);
+    for (const [limit, hasMore] of [
+      [2, true],
+      [3, false],
+      [4, false],
+    ] as const) {
+      const page = await read(`limit=${limit}`);
+      assert.equal(page.items.length, Math.min(limit, 3));
+      assert.equal(page.total, 3);
+      assert.equal(page.has_more, hasMore, `limit ${limit}`);
+      assert.equal(page.next_before, hasMore ? page.items[0]?.id : null);
+    }
+
+    // A message that arrives between two pages moves neither the older window
+    // nor what is behind it.
+    const head = await read('limit=2');
+    const reply = await harness.authed(client, {
+      method: 'POST',
+      url: `/api/threads/${threadId}/messages`,
+      payload: { body: 'meanwhile' },
+    });
+    assert.equal(reply.statusCode, 201, reply.body);
+    const older = await read(`limit=1&before=${head.next_before}`);
+    assert.deepEqual(
+      older.items.map((message) => message.body),
+      ['history 0'],
+    );
+    assert.equal(older.has_more, false);
+    assert.equal(older.total, 4);
+
+    // The extra row the store reads is not clamped away at the maximum.
+    await seed(2, MAX_PAGE_SIZE - 2);
+    const full = await read(`limit=${MAX_PAGE_SIZE}`);
+    assert.equal(full.items.length, MAX_PAGE_SIZE);
+    assert.equal(full.has_more, false);
+    await seed(MAX_PAGE_SIZE - 2, MAX_PAGE_SIZE - 1);
+    const past = await read(`limit=${MAX_PAGE_SIZE}`);
+    assert.equal(past.items.length, MAX_PAGE_SIZE);
+    assert.equal(past.has_more, true);
   });
 });
 

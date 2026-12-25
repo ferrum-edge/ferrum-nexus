@@ -2836,7 +2836,7 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
 
     if (api.ferrum_proxy_id) await edge.assertBackendEgress();
 
-    const parsed = parseUploadedOpenApiSpec(specText);
+    const parsed = parseUploadedOpenApiSpec(specText, restoredFrom !== null);
     let previous = await store.apiSpecs.findCurrentByApi(api.id);
     const nextVersion = version?.trim() || parsed.version;
     const recordedProxyId = api.ferrum_proxy_id;
@@ -3053,6 +3053,7 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
 
         return await store.transaction(
           async (tx) => {
+            // Created as current, which demotes the revision it replaces.
             const revision = await tx.apiSpecs.create({
               api_id: api.id,
               version: nextVersion,
@@ -3066,7 +3067,6 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
               // rather than holding the rollback hostage.
               rolled_back_from_id: restoredFrom?.id ?? null,
             });
-            await tx.apiSpecs.setCurrent(api.id, revision.id);
             // Bounded retention, in the *same* transaction that made the new
             // revision current: a rollback takes the prune with it, and by this
             // point the revision a rollback would restore is the newest
@@ -3259,6 +3259,8 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
         ...(filter.status !== undefined ? { status: filter.status } : {}),
         ...(filter.q !== undefined ? { q: filter.q } : {}),
       };
+      // `limit=0` asks for the total alone.
+      if (options?.limit === 0) return { items: [], total: await store.apis.count(storeFilter) };
       const [page, gatewayUrl] = await Promise.all([
         store.apis.list(storeFilter, options),
         settings.getGatewayPublicUrl(),

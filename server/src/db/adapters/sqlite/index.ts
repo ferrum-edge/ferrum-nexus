@@ -165,6 +165,7 @@ import type {
   GrantRecord,
   GrantRepo,
   LeaseRepo,
+  MessageCursor,
   MessageRecord,
   MessageRepo,
   NexusStore,
@@ -218,7 +219,10 @@ import {
   WhereBuilder,
   type Param,
   type Row,
+  type WhereClause,
 } from './sql.js';
+import { insertBatches } from '../insert-batches.js';
+import { joinedAccountRow, SESSION_WITH_USER_SQL } from '../session-account.js';
 
 /* ── Row mappers ────────────────────────────────────────────────────────── */
 
@@ -989,6 +993,43 @@ function stamps(input: {
   };
 }
 
+/** The messages of `threadId`, or only those strictly older than `cursor`. */
+function threadMessagesWhere(threadId: Uuid, cursor: MessageCursor | undefined): WhereClause {
+  const builder = new WhereBuilder().always('thread_id = ?', threadId);
+  if (cursor) {
+    // Strictly before `(created_at, id)`, spelled out rather than as a row
+    // comparison so every adapter can carry the same predicate.
+    builder.always(
+      '(created_at < ? OR (created_at = ? AND id < ?))',
+      cursor.created_at,
+      cursor.created_at,
+      cursor.id,
+    );
+  }
+  return builder.build();
+}
+
+/** One `notifications` row in {@link NOTIFICATION_COLUMNS} order, its id first. */
+type NotificationValues = [id: string, ...rest: Param[]];
+
+const NOTIFICATION_COLUMNS =
+  'id, user_id, type, title, body, link, read_at, created_at, updated_at';
+
+function notificationValues(input: CreateInput<NotificationRecord>): NotificationValues {
+  const meta = stamps(input);
+  return [
+    meta.id,
+    input.user_id,
+    input.type,
+    input.title,
+    input.body,
+    input.link ?? null,
+    input.read_at ?? null,
+    meta.created_at,
+    meta.updated_at,
+  ];
+}
+
 /** Runs one repository call once its caller is entitled to the connection. */
 type Mediator = <T>(work: () => Promise<T>) => Promise<T>;
 
@@ -1615,6 +1656,13 @@ class SqliteStore implements NexusStore {
       return row ? mapSession(row) : null;
     },
 
+    findByTokenHashWithUser: async (tokenHash) => {
+      const row = queryOne(this.db, SESSION_WITH_USER_SQL, [tokenHash]);
+      if (!row) return null;
+      const account = joinedAccountRow(row);
+      return { session: mapSession(row), user: account ? mapUser(account) : null };
+    },
+
     touch: async (id, expiresAt) => {
       execute(this.db, 'UPDATE sessions SET expires_at = ?, updated_at = ? WHERE id = ?', [
         expiresAt,
@@ -1858,6 +1906,34 @@ class SqliteStore implements NexusStore {
     count: async (filter = {}) => {
       const where = apiWhere(filter).build();
       return queryCount(this.db, `SELECT COUNT(*) AS count FROM apis${where.sql}`, where.params);
+    },
+
+    listProxyReferences: async (options) => {
+      const builder = new WhereBuilder()
+        .always('namespace = ?', options.namespace)
+        .always("ferrum_proxy_id IS NOT NULL AND ferrum_proxy_id <> ''");
+      const cursor = options.before;
+      if (cursor) {
+        builder.always(
+          '(created_at < ? OR (created_at = ? AND id < ?))',
+          cursor.created_at,
+          cursor.created_at,
+          cursor.id,
+        );
+      }
+      const where = builder.build();
+      const rows = queryAll(
+        this.db,
+        `SELECT id, slug, ferrum_proxy_id, created_at FROM apis${where.sql}
+          ORDER BY created_at DESC, id DESC LIMIT ?`,
+        [...where.params, page(options).limit],
+      );
+      return rows.map((row) => ({
+        id: text(row.id),
+        slug: text(row.slug),
+        ferrum_proxy_id: text(row.ferrum_proxy_id),
+        created_at: text(row.created_at),
+      }));
     },
 
     listIdsByOwner: async (ownerUserId) =>
@@ -2236,10 +2312,15 @@ class SqliteStore implements NexusStore {
       return { items: rows.map(mapApiViewer), total };
     },
 
-    listApiIdsByUser: async (userId) =>
-      queryAll(this.db, 'SELECT api_id FROM api_viewers WHERE user_id = ?', [userId]).map((row) =>
-        text(row.api_id),
-      ),
+    listApiIdsByUser: async (userId, apiIds) => {
+      if (apiIds.length === 0) return [];
+      const rows = queryAll(
+        this.db,
+        `SELECT api_id FROM api_viewers WHERE user_id = ? AND api_id IN (${apiIds.map(() => '?').join(', ')})`,
+        [userId, ...apiIds],
+      );
+      return rows.map((row) => text(row.api_id));
+    },
 
     delete: async (apiId, userId) =>
       execute(this.db, 'DELETE FROM api_viewers WHERE api_id = ? AND user_id = ?', [
@@ -2507,6 +2588,18 @@ class SqliteStore implements NexusStore {
         [apiId, ...userIds],
       );
       return rows.map((row) => text(row.user_id));
+    },
+
+    listActiveApiIds: async (userId, apiIds) => {
+      if (apiIds.length === 0) return [];
+      const rows = queryAll(
+        this.db,
+        `SELECT DISTINCT api_id FROM grants
+          WHERE user_id = ? AND status = 'active'
+            AND api_id IN (${apiIds.map(() => '?').join(', ')})`,
+        [userId, ...apiIds],
+      );
+      return rows.map((row) => text(row.api_id));
     },
 
     count: async (filter) => {
@@ -2969,19 +3062,7 @@ class SqliteStore implements NexusStore {
     },
 
     listByThread: async (threadId, options) => {
-      const builder = new WhereBuilder().always('thread_id = ?', threadId);
-      const cursor = options?.before;
-      if (cursor) {
-        // Strictly before `(created_at, id)`, spelled out rather than as a row
-        // comparison so every adapter can carry the same predicate.
-        builder.always(
-          '(created_at < ? OR (created_at = ? AND id < ?))',
-          cursor.created_at,
-          cursor.created_at,
-          cursor.id,
-        );
-      }
-      const where = builder.build();
+      const where = threadMessagesWhere(threadId, options?.before);
       const { limit, offset } = page(options);
       const direction = options?.newest_first === true ? 'DESC' : 'ASC';
       const total = queryCount(
@@ -2996,6 +3077,19 @@ class SqliteStore implements NexusStore {
         [...where.params, limit, offset],
       );
       return { items: rows.map(mapMessage), total };
+    },
+
+    listNewest: async (threadId, options) => {
+      const where = threadMessagesWhere(threadId, options?.before);
+      const { limit } = page(options);
+      // One row past the window answers "is there more?" without a count.
+      const rows = queryAll(
+        this.db,
+        `SELECT * FROM messages${where.sql}
+         ORDER BY created_at DESC, id DESC LIMIT ?`,
+        [...where.params, limit + 1],
+      );
+      return { items: rows.slice(0, limit).map(mapMessage), has_more: rows.length > limit };
     },
 
     findLatestByThreads: async (threadIds) => {
@@ -3064,33 +3158,30 @@ class SqliteStore implements NexusStore {
 
     createMany: async (inputs) => {
       if (inputs.length === 0) return [];
-      const created: NotificationRecord[] = [];
+      const rows = inputs.map(notificationValues);
+      const stored = new Map<string, NotificationRecord>();
       const insertAll = this.db.transaction(() => {
-        for (const input of inputs) {
-          const meta = stamps(input);
+        for (const batch of insertBatches(rows)) {
           execute(
             this.db,
-            `INSERT INTO notifications
-               (id, user_id, type, title, body, link, read_at, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-            [
-              meta.id,
-              input.user_id,
-              input.type,
-              input.title,
-              input.body,
-              input.link ?? null,
-              input.read_at ?? null,
-              meta.created_at,
-              meta.updated_at,
-            ],
+            `INSERT INTO notifications (${NOTIFICATION_COLUMNS})
+             VALUES ${batch.map(() => '(?, ?, ?, ?, ?, ?, ?, ?, ?)').join(', ')}`,
+            batch.flat(),
           );
-          const row = queryOne(this.db, 'SELECT * FROM notifications WHERE id = ?', [meta.id]);
-          if (row) created.push(mapNotification(row));
+          const found = queryAll(
+            this.db,
+            `SELECT * FROM notifications WHERE id IN (${batch.map(() => '?').join(', ')})`,
+            batch.map((row) => row[0]),
+          );
+          for (const row of found) {
+            const record = mapNotification(row);
+            stored.set(record.id, record);
+          }
         }
       });
       insertAll();
-      return created;
+      // The read back answers in any order; the caller gets its own.
+      return rows.flatMap((row) => stored.get(row[0]) ?? []);
     },
 
     findById: async (id) => {
@@ -4055,25 +4146,22 @@ function userWhere(filter: UserFilter): WhereBuilder {
 }
 
 /**
- * `owner OR granted OR openly listed` — {@link ApiViewerFilter} as one
- * parenthesised disjunction, so it ANDs cleanly with the other filters.
+ * `owner OR granted OR authorized OR openly listed` — {@link ApiViewerFilter}
+ * as one parenthesised disjunction, so it ANDs cleanly with the other filters.
  *
- * An empty grant list or visibility list simply drops its disjunct rather than
- * emitting `IN ()`, which is a syntax error.
+ * The grants and authorizations are subqueries on the viewer alone, not
+ * correlated with the row, so the server evaluates each once and the statement
+ * binds the same few parameters whatever the account holds. An empty
+ * visibility list drops its disjunct rather than emitting `IN ()`, which is a
+ * syntax error.
  */
 function apiViewerCondition(viewer: ApiViewerFilter): { sql: string; params: Param[] } {
-  const parts = ['owner_user_id = ?'];
-  const params: Param[] = [viewer.owner_user_id];
-  const granted = [...new Set(viewer.granted_api_ids)];
-  if (granted.length > 0) {
-    parts.push(`id IN (${granted.map(() => '?').join(', ')})`);
-    params.push(...granted);
-  }
-  const authorized = [...new Set(viewer.authorized_api_ids)];
-  if (authorized.length > 0) {
-    parts.push(`id IN (${authorized.map(() => '?').join(', ')})`);
-    params.push(...authorized);
-  }
+  const parts = [
+    'owner_user_id = ?',
+    "id IN (SELECT g.api_id FROM grants AS g WHERE g.user_id = ? AND g.status = 'active')",
+    'id IN (SELECT v.api_id FROM api_viewers AS v WHERE v.user_id = ?)',
+  ];
+  const params: Param[] = [viewer.user_id, viewer.user_id, viewer.user_id];
   const visibilities = [...new Set(viewer.open_visibilities)];
   if (visibilities.length > 0) {
     parts.push(`(status = ? AND visibility IN (${visibilities.map(() => '?').join(', ')}))`);

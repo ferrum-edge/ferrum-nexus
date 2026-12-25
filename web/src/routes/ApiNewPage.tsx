@@ -9,6 +9,7 @@ import {
   MAX_RATE_LIMIT_REQUESTS,
   MAX_UPSTREAM_URL_LENGTH,
   firstUsableSpecServerUrl,
+  isUpstreamUrlWithinLimit,
   isValidApiSlug,
   slugify,
   type ApiVisibility,
@@ -20,7 +21,7 @@ import {
   type SpecEnforcementLevel,
 } from '@ferrum-nexus/shared';
 import { parseCorsOrigins } from '../lib/format';
-import { upstreamUrlProblem } from '../lib/upstream';
+import { UPSTREAM_URL_NORMALIZED_TOO_LONG, upstreamUrlProblem } from '../lib/upstream';
 import { usePublishApi } from '../hooks/useApis';
 import { useToast } from '../stores/toast';
 import { RoleGuard } from '../components/layout/RoleGuard';
@@ -146,10 +147,12 @@ function PublishForm(): ReactElement {
   const explicitUpstream = upstreamUrl.trim();
   const upstreamError = specServer.oversizedField
     ? `${specServer.oversizedField} exceeds the ${MAX_UPSTREAM_URL_LENGTH}-character limit.`
-    : (upstreamUrlProblem(explicitUpstream) ??
-      (spec.trim() && !explicitUpstream && !specServer.url
-        ? 'Enter an upstream URL; this document has no usable absolute server URL.'
-        : null));
+    : specServer.url && !isUpstreamUrlWithinLimit(specServer.url)
+      ? `OpenAPI server URL: ${UPSTREAM_URL_NORMALIZED_TOO_LONG}`
+      : (upstreamUrlProblem(explicitUpstream) ??
+        (spec.trim() && !explicitUpstream && !specServer.url
+          ? 'Enter an upstream URL; this document has no usable absolute server URL.'
+          : null));
   // The document is right here, so the method list it declares is the obvious
   // starting point for the allow-list — issue #36's "default with an override".
   const specMethods = useMemo<HttpMethod[]>(() => {

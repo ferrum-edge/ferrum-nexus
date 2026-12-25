@@ -49,6 +49,7 @@ export interface NotificationsService {
     filter?: NotificationListFilter,
     options?: ListOptions,
   ): Promise<ListNotificationsResponse>;
+  /** The unread count alone, for the bell's badge. */
   countUnread(userId: Uuid): Promise<number>;
   /** Mark specific notifications read. Ids belonging to another user are ignored. */
   markRead(userId: Uuid, ids: readonly Uuid[]): Promise<number>;
@@ -82,7 +83,7 @@ export function createNotificationsService(deps: NotificationsServiceDeps): Noti
         ...(filter.unread !== undefined ? { unread: filter.unread } : {}),
         ...(filter.type !== undefined ? { type: filter.type } : {}),
       };
-      // Independent reads on the root store, and the header bell polls this
+      // Independent reads on the root store, and the open bell menu polls this
       // route, so they share one round trip instead of two. The count can
       // settle before a notification inserted mid-request reaches the page, so
       // it is floored at the unread rows the page itself returns: the badge

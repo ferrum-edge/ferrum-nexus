@@ -3957,6 +3957,10 @@ export function createMockFerrumEdge(options: MockFerrumEdgeOptions): MockFerrum
       } else {
         failures.splice(failures.indexOf(failure), 1);
         const responseBody = failure.body ?? { error: 'Injected failure' };
+        // The one plain-text route: a string there is the exposition itself.
+        if (typeof responseBody === 'string' && url.pathname === '/metrics') {
+          return sendText(res, failure.status, responseBody);
+        }
         return send(
           res,
           failure.status,

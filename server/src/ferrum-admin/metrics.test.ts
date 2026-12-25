@@ -187,6 +187,68 @@ describe('ferrum admin metrics', () => {
       assert.equal((await freshClient().metrics.scrapeProxy('proxy-a')).available, false);
     });
 
+    it('answers every proxy from one scrape, each with only its own series', async () => {
+      edge.queueFailure(
+        200,
+        [
+          'ferrum_other_total{proxy_id="proxy-a",namespace="nexus"} 9',
+          'ferrum_requests_total{proxy_id="proxy-a",namespace="nexus",method="GET",status_code="200"} 5',
+          'ferrum_requests_total{proxy_id="proxy-a",namespace="nexus",method="GET",status_code="200",error_class="x"} 2',
+          'ferrum_requests_total{proxy_id="proxy-a",namespace="other",method="GET",status_code="200"} 700',
+          'ferrum_requests_total{method="GET",status_code="200"} 900',
+          'ferrum_requests_total{proxy_id="proxy-b",method="POST",status_code="500"} 3',
+          'ferrum_request_duration_ms_bucket{proxy_id="proxy-a",namespace="nexus",le="+Inf"} 7',
+          'ferrum_request_duration_ms_bucket{proxy_id="proxy-a",namespace="nexus",le="10"} 4',
+          'ferrum_request_duration_ms_bucket{proxy_id="proxy-a",namespace="other",le="10"} 600',
+          'ferrum_request_duration_ms_sum{proxy_id="proxy-a",namespace="nexus"} 80',
+          'ferrum_request_duration_ms_count{proxy_id="proxy-a",namespace="nexus"} 7',
+          'ferrum_request_duration_ms_count{proxy_id="proxy-c",namespace="nexus"} 4',
+        ].join('\n'),
+        '/metrics',
+      );
+      const { metrics } = freshClient();
+
+      const a = await metrics.scrapeProxy('proxy-a');
+      assert.deepEqual(a, {
+        available: true,
+        requests: { byMethod: { GET: 7 }, byStatus: { '200': 7 }, total: 7 },
+        latency: {
+          buckets: [
+            { le: 10, count: 4 },
+            { le: Number.POSITIVE_INFINITY, count: 7 },
+          ],
+          count: 7,
+          sum: 80,
+        },
+      });
+      // A series without a namespace label belongs to a single-namespace gateway.
+      const b = await metrics.scrapeProxy('proxy-b');
+      assert.deepEqual(b.requests, { byMethod: { POST: 3 }, byStatus: { '500': 3 }, total: 3 });
+      // Latency alone, or nothing at all, is no request series: not unreadable data.
+      for (const proxy of ['proxy-c', 'proxy-d']) {
+        assert.equal((await metrics.scrapeProxy(proxy)).unavailableCode, 'no_series', proxy);
+      }
+      // A caller that changes its answer does not change the next one.
+      a.requests.byStatus['200'] = 0;
+      assert.equal((await metrics.scrapeProxy('proxy-a')).requests.byStatus['200'], 7);
+      assert.equal(edge.callsTo('GET', '/metrics').length, 1);
+    });
+
+    it('serves the cached scrape until it expires, then the new one', async (t) => {
+      t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+      const { metrics } = freshClient();
+      const total = async (): Promise<number> =>
+        (await metrics.scrapeProxy('proxy-a')).requests.total;
+      edge.recordRequests('proxy-a', { method: 'GET', status: 200, count: 1 });
+      assert.equal(await total(), 1);
+      edge.recordRequests('proxy-a', { method: 'GET', status: 200, count: 4 });
+      t.mock.timers.tick(METRICS_CACHE_TTL_MS - 1);
+      assert.equal(await total(), 1);
+      t.mock.timers.tick(1);
+      assert.equal(await total(), 5);
+      assert.equal(edge.callsTo('GET', '/metrics').length, 2);
+    });
+
     it('authenticates with the admin JWT like every other route', async () => {
       await freshClient().metrics.scrapeProxy('proxy-a');
 
@@ -300,6 +362,61 @@ describe('ferrum admin metrics', () => {
 
       assert.equal(state.available, true);
       assert.deepEqual(state.breakers, []);
+    });
+
+    it('answers every proxy from one read, each with only its own entries', async () => {
+      edge.queueFailure(
+        200,
+        {
+          gateway: { uptime_seconds: 12 },
+          circuit_breakers: [
+            { proxy_id: 'proxy-a', namespace: 'nexus', target: 'one', state: 'closed' },
+            { proxy_id: 'proxy-a', namespace: 'other', target: 'two', state: 'open' },
+            { proxy_id: 'proxy-b', state: 'half_open' },
+            { proxy_id: 'proxy-a', namespace: 'nexus', target: 'three', state: 'open' },
+            { proxy_id: 'proxy-b' },
+            null,
+          ],
+          health_check: {
+            unhealthy_targets: [
+              // Keyed by upstream only: not attributable to a proxy of that name.
+              { upstream_id: 'proxy-a', namespace: 'nexus', target: '10.0.0.1:80' },
+              { proxy_id: 'proxy-b', target: '10.0.0.2:80' },
+              { proxy_id: 'proxy-b', namespace: 'other', target: '10.0.0.3:80' },
+            ],
+          },
+        },
+        '/admin/metrics',
+      );
+      const { metrics } = freshClient();
+
+      const a = await metrics.backendState('proxy-a');
+      assert.deepEqual(
+        a.breakers.map((breaker) => breaker.target),
+        ['one', 'three'],
+      );
+      assert.deepEqual(a.unhealthyTargets, []);
+      assert.equal(a.uptimeSeconds, 12);
+      a.breakers.length = 0;
+      assert.equal((await metrics.backendState('proxy-a')).breakers.length, 2);
+
+      const b = await metrics.backendState('proxy-b');
+      assert.deepEqual(
+        b.breakers.map((breaker) => breaker.state),
+        ['half_open'],
+      );
+      assert.deepEqual(
+        b.unhealthyTargets.map((target) => target.target),
+        ['10.0.0.2:80'],
+      );
+      const none = await metrics.backendState('proxy-c');
+      assert.deepEqual(none, {
+        available: true,
+        breakers: [],
+        unhealthyTargets: [],
+        uptimeSeconds: 12,
+      });
+      assert.equal(edge.callsTo('GET', '/admin/metrics').length, 1);
     });
 
     it('reports nothing rather than failing when the proxy has no breaker', async () => {

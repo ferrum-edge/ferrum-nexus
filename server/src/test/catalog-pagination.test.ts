@@ -178,6 +178,27 @@ describe('catalog pagination beyond one scan window', () => {
     assert.deepEqual(new Set(ids), new Set([oldestPublic.id, grantedInternal.id]));
   });
 
+  it('asks for this page’s grants only, however many the account holds', async (t) => {
+    const { apiViewers, grants } = harness.store;
+    const everyGrant = t.mock.method(grants, 'listActiveByUser');
+    const everyAuthorization = t.mock.method(apiViewers, 'listApiIdsByUser');
+    const pageGrants = t.mock.method(grants, 'listActiveApiIds');
+    const response = await harness.authed(grantee, { method: 'GET', url: '/api/catalog?limit=1' });
+    assert.equal(response.statusCode, 200, response.body);
+    const body = response.json<CatalogListResponse>();
+    assert.equal(body.total, 2, 'the total still counts every permitted row');
+    assert.deepEqual(
+      body.items.map((api) => [api.id, api.access_state]),
+      [[grantedInternal.id, 'granted']],
+    );
+    assert.equal(everyGrant.mock.callCount(), 0);
+    assert.equal(everyAuthorization.mock.callCount(), 0);
+    assert.deepEqual(
+      pageGrants.mock.calls.map((call) => call.arguments),
+      [[grantee.user.id, [grantedInternal.id]]],
+    );
+  });
+
   it('composes the search filter with the viewer rule', async () => {
     const found = await pageAll(client, 50, '&q=reconciliation');
     assert.deepEqual(found.ids, [oldestPublic.id]);

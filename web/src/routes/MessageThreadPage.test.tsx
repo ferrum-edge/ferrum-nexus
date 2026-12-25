@@ -22,6 +22,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { threadsApi } from '../lib/api';
 import { queryKeys } from '../hooks/keys';
+import { formatDateTime } from '../lib/format';
 import {
   MessageThreadPage,
   adoptNewestPageCursors,
@@ -56,6 +57,12 @@ vi.mock('../lib/api', () => ({
     sendMessage: vi.fn(),
   },
 }));
+
+// Counts the timestamps the transcript formats; the output is the real one.
+vi.mock('../lib/format', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../lib/format')>();
+  return { ...actual, formatDateTime: vi.fn(actual.formatDateTime) };
+});
 
 function message(id: string, createdAt: string): Message {
   return {
@@ -406,6 +413,31 @@ describe('MessageThreadPage', () => {
     expect(screen.queryByText('body m12')).not.toBeInTheDocument();
     expect(screen.queryByText('body m20')).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Load older messages' })).not.toBeInTheDocument();
+  });
+
+  it('does not re-render the transcript while a reply is typed', async () => {
+    const all = Array.from({ length: 6 }, (_, index) => message(`m${index + 1}`, at(index + 1)));
+    let newestPage = pageMessages(all.slice(0, 5), 5);
+    vi.mocked(threadsApi.get).mockImplementation(async () => threadDetail(newestPage));
+    const { client } = renderThread();
+    await screen.findByText('body m5');
+
+    const reply = screen.getByLabelText<HTMLTextAreaElement>('Reply');
+    reply.focus();
+    vi.mocked(formatDateTime).mockClear();
+    for (const value of ['H', 'He', 'Hey']) fireEvent.change(reply, { target: { value } });
+    expect(reply).toHaveValue('Hey');
+    expect(formatDateTime).not.toHaveBeenCalled();
+
+    // A new message still appears, and leaves the draft, focus and caret alone.
+    reply.setSelectionRange(1, 1);
+    newestPage = pageMessages(all, 5);
+    await client.invalidateQueries({ queryKey: queryKeys.threads.detail('thread-1') });
+    await screen.findByText('body m6');
+    expect(screen.getByLabelText('Reply')).toBe(reply);
+    expect(reply).toHaveValue('Hey');
+    expect(reply).toHaveFocus();
+    expect(reply.selectionStart).toBe(1);
   });
 
   describe('reply drafts', () => {

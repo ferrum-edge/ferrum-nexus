@@ -20,6 +20,21 @@ export const listQuerySchema = z.object({
 });
 
 /**
+ * {@link listQuerySchema} for a list whose service also answers `limit=0`: the
+ * total alone, counted without reading a row, for a caller that shows only the
+ * number. Coercion reads a blank value as zero, so a blank `limit` is refused
+ * first, as every other list refuses it.
+ */
+export const countableListQuerySchema = listQuerySchema.extend({
+  limit: z
+    .preprocess(
+      (value) => (typeof value === 'string' && value.trim() === '' ? Number.NaN : value),
+      z.coerce.number().int().min(0).max(MAX_PAGE_SIZE),
+    )
+    .optional(),
+});
+
+/**
  * A query-string boolean. Kept as a plain enum rather than a `transform` so the
  * schema's input and output types stay identical, which is what `parseOrThrow`
  * needs to infer a single result type.

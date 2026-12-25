@@ -3,9 +3,11 @@ import { describe, it } from 'node:test';
 
 import {
   MAX_API_SLUG_LENGTH,
+  canonicalUpstreamUrl,
   describeSpecChange,
   emptySpecChangeReport,
   firstUsableSpecServerUrl,
+  isUpstreamUrlWithinLimit,
   isValidApiSlug,
   slugify,
 } from './publishing.js';
@@ -57,6 +59,36 @@ describe('OpenAPI root server selection', () => {
       ]),
       { url: null, oversizedField: 'servers[0].url' },
     );
+  });
+});
+
+describe('upstream URL length (issue #917)', () => {
+  it('writes the canonical URL out, and writes it the same again', () => {
+    for (const [raw, canonical] of [
+      [' https://API.Example.com ', 'https://api.example.com:443'],
+      ['http://example.com/v1//?a=b#c', 'http://example.com:80/v1'],
+      ['https://[::1]:8443/a b', 'https://[::1]:8443/a%20b'],
+    ] as const) {
+      assert.equal(canonicalUpstreamUrl(raw), canonical);
+      assert.equal(canonicalUpstreamUrl(canonical), canonical);
+    }
+    assert.equal(canonicalUpstreamUrl('/relative'), null);
+  });
+
+  it('holds the limit as written and once normalized', () => {
+    const typed = (length: number): string => 'https://first.example.com/pay'.padEnd(length, 'a');
+    // Normalizing adds `:443`.
+    assert.equal(isUpstreamUrlWithinLimit(typed(MAX_UPSTREAM_URL_LENGTH - 4)), true);
+    assert.equal(isUpstreamUrlWithinLimit(typed(MAX_UPSTREAM_URL_LENGTH - 3)), false);
+    // A short URL whose path grows ninefold when it is encoded.
+    assert.equal(isUpstreamUrlWithinLimit(`https://example.com/${'\u3042'.repeat(300)}`), false);
+    // Too long as written, though a query is dropped.
+    assert.equal(
+      isUpstreamUrlWithinLimit(`https://example.com/?${'a'.repeat(MAX_UPSTREAM_URL_LENGTH)}`),
+      false,
+    );
+    // Not a URL: its own check refuses it.
+    assert.equal(isUpstreamUrlWithinLimit('/relative'), true);
   });
 });
 

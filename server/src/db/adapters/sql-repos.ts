@@ -111,6 +111,7 @@ import type {
   GrantRecord,
   GrantRepo,
   LeaseRepo,
+  MessageCursor,
   MessageRecord,
   MessageRepo,
   NexusStore,
@@ -170,8 +171,11 @@ import {
   type SqlExecutor,
   type SqlParam,
   type SqlTransactionRunner,
+  type WhereClause,
 } from './sql-common.js';
+import { insertBatches } from './insert-batches.js';
 import type { SchemaOptions } from '../migrate.js';
+import { joinedAccountRow, SESSION_WITH_USER_SQL } from './session-account.js';
 import { runWithTransactionRetry } from './transaction-retry.js';
 
 /* ── Row mappers ────────────────────────────────────────────────────────── */
@@ -721,29 +725,22 @@ function userWhere(filter: UserFilter): SqlWhereBuilder {
 }
 
 /**
- * `owner OR granted OR openly listed` — {@link ApiViewerFilter} as one
- * parenthesised disjunction, so it ANDs cleanly with the other filters.
+ * `owner OR granted OR authorized OR openly listed` — {@link ApiViewerFilter}
+ * as one parenthesised disjunction, so it ANDs cleanly with the other filters.
  *
- * Every granted id costs one placeholder. Both servers cap a statement's
- * parameters (PostgreSQL at 65 535, MySQL likewise), and the list is bounded by
- * how many grants one account holds, so a portal would need tens of thousands
- * of grants on a single account to approach it. An empty grant or visibility
- * list drops its disjunct rather than emitting `IN ()`, which is a syntax
- * error on both servers.
+ * The grants and authorizations are subqueries on the viewer alone, not
+ * correlated with the row, so the server evaluates each once and the statement
+ * binds the same few parameters whatever the account holds. An empty
+ * visibility list drops its disjunct rather than emitting `IN ()`, which is a
+ * syntax error.
  */
 function apiViewerCondition(viewer: ApiViewerFilter): { sql: string; params: SqlParam[] } {
-  const parts = ['owner_user_id = ?'];
-  const params: SqlParam[] = [viewer.owner_user_id];
-  const granted = [...new Set(viewer.granted_api_ids)];
-  if (granted.length > 0) {
-    parts.push(`id IN (${placeholders(granted.length)})`);
-    params.push(...granted);
-  }
-  const authorized = [...new Set(viewer.authorized_api_ids)];
-  if (authorized.length > 0) {
-    parts.push(`id IN (${placeholders(authorized.length)})`);
-    params.push(...authorized);
-  }
+  const parts = [
+    'owner_user_id = ?',
+    "id IN (SELECT g.api_id FROM grants AS g WHERE g.user_id = ? AND g.status = 'active')",
+    'id IN (SELECT v.api_id FROM api_viewers AS v WHERE v.user_id = ?)',
+  ];
+  const params: SqlParam[] = [viewer.user_id, viewer.user_id, viewer.user_id];
   const visibilities = [...new Set(viewer.open_visibilities)];
   if (visibilities.length > 0) {
     parts.push(`(status = ? AND visibility IN (${placeholders(visibilities.length)}))`);
@@ -912,6 +909,43 @@ function stamps(input: {
     created_at: input.created_at ?? now,
     updated_at: input.updated_at ?? input.created_at ?? now,
   };
+}
+
+/** The messages of `threadId`, or only those strictly older than `cursor`. */
+function threadMessagesWhere(threadId: Uuid, cursor: MessageCursor | undefined): WhereClause {
+  const builder = new SqlWhereBuilder().always('thread_id = ?', threadId);
+  if (cursor) {
+    // Strictly before `(created_at, id)`, spelled out rather than as a row
+    // comparison so every adapter can carry the same predicate.
+    builder.always(
+      '(created_at < ? OR (created_at = ? AND id < ?))',
+      cursor.created_at,
+      cursor.created_at,
+      cursor.id,
+    );
+  }
+  return builder.build();
+}
+
+/** One `notifications` row in {@link NOTIFICATION_COLUMNS} order, its id first. */
+type NotificationValues = [id: string, ...rest: SqlParam[]];
+
+const NOTIFICATION_COLUMNS =
+  'id, user_id, type, title, body, link, read_at, created_at, updated_at';
+
+function notificationValues(input: CreateInput<NotificationRecord>): NotificationValues {
+  const meta = stamps(input);
+  return [
+    meta.id,
+    input.user_id,
+    input.type,
+    input.title,
+    input.body,
+    input.link ?? null,
+    input.read_at ?? null,
+    meta.created_at,
+    meta.updated_at,
+  ];
 }
 
 /* ── The repositories ───────────────────────────────────────────────────── */
@@ -1358,6 +1392,13 @@ export function createSqlRepos(exec: SqlExecutor, inTransaction: SqlTransactionR
       return row ? mapSession(row) : null;
     },
 
+    findByTokenHashWithUser: async (tokenHash) => {
+      const row = await queryOne(exec, SESSION_WITH_USER_SQL, [tokenHash]);
+      if (!row) return null;
+      const account = joinedAccountRow(row);
+      return { session: mapSession(row), user: account ? mapUser(account) : null };
+    },
+
     touch: async (id, expiresAt) => {
       await execute(exec, 'UPDATE sessions SET expires_at = ?, updated_at = ? WHERE id = ?', [
         expiresAt,
@@ -1598,6 +1639,34 @@ export function createSqlRepos(exec: SqlExecutor, inTransaction: SqlTransactionR
     count: async (filter = {}) => {
       const where = apiWhere(filter).build();
       return queryCount(exec, `SELECT COUNT(*) AS cnt FROM apis${where.sql}`, where.params);
+    },
+
+    listProxyReferences: async (options) => {
+      const builder = new SqlWhereBuilder()
+        .always('namespace = ?', options.namespace)
+        .always("ferrum_proxy_id IS NOT NULL AND ferrum_proxy_id <> ''");
+      const cursor = options.before;
+      if (cursor) {
+        builder.always(
+          '(created_at < ? OR (created_at = ? AND id < ?))',
+          cursor.created_at,
+          cursor.created_at,
+          cursor.id,
+        );
+      }
+      const where = builder.build();
+      const rows = await queryAll(
+        exec,
+        `SELECT id, slug, ferrum_proxy_id, created_at FROM apis${where.sql}
+          ORDER BY created_at DESC, id DESC LIMIT ?`,
+        [...where.params, page(options).limit],
+      );
+      return rows.map((row) => ({
+        id: text(row.id),
+        slug: text(row.slug),
+        ferrum_proxy_id: text(row.ferrum_proxy_id),
+        created_at: text(row.created_at),
+      }));
     },
 
     listIdsByOwner: async (ownerUserId) =>
@@ -2024,10 +2093,15 @@ export function createSqlRepos(exec: SqlExecutor, inTransaction: SqlTransactionR
       return { items: rows.map(mapApiViewer), total };
     },
 
-    listApiIdsByUser: async (userId) =>
-      (await queryAll(exec, 'SELECT api_id FROM api_viewers WHERE user_id = ?', [userId])).map(
-        (row) => text(row.api_id),
-      ),
+    listApiIdsByUser: async (userId, apiIds) => {
+      if (apiIds.length === 0) return [];
+      const rows = await queryAll(
+        exec,
+        `SELECT api_id FROM api_viewers WHERE user_id = ? AND api_id IN (${placeholders(apiIds.length)})`,
+        [userId, ...apiIds],
+      );
+      return rows.map((row) => text(row.api_id));
+    },
 
     delete: async (apiId, userId) =>
       (await execute(exec, 'DELETE FROM api_viewers WHERE api_id = ? AND user_id = ?', [
@@ -2306,6 +2380,18 @@ export function createSqlRepos(exec: SqlExecutor, inTransaction: SqlTransactionR
         [apiId, ...userIds],
       );
       return rows.map((row) => text(row.user_id));
+    },
+
+    listActiveApiIds: async (userId, apiIds) => {
+      if (apiIds.length === 0) return [];
+      const rows = await queryAll(
+        exec,
+        `SELECT DISTINCT api_id FROM grants
+          WHERE user_id = ? AND status = 'active'
+            AND api_id IN (${placeholders(apiIds.length)})`,
+        [userId, ...apiIds],
+      );
+      return rows.map((row) => text(row.api_id));
     },
 
     count: async (filter) => {
@@ -2783,19 +2869,7 @@ export function createSqlRepos(exec: SqlExecutor, inTransaction: SqlTransactionR
     },
 
     listByThread: async (threadId, options) => {
-      const builder = new SqlWhereBuilder().always('thread_id = ?', threadId);
-      const cursor = options?.before;
-      if (cursor) {
-        // Strictly before `(created_at, id)`, spelled out rather than as a row
-        // comparison so every adapter can carry the same predicate.
-        builder.always(
-          '(created_at < ? OR (created_at = ? AND id < ?))',
-          cursor.created_at,
-          cursor.created_at,
-          cursor.id,
-        );
-      }
-      const where = builder.build();
+      const where = threadMessagesWhere(threadId, options?.before);
       const { limit, offset } = page(options);
       const direction = options?.newest_first === true ? 'DESC' : 'ASC';
       const total = await queryCount(
@@ -2810,6 +2884,19 @@ export function createSqlRepos(exec: SqlExecutor, inTransaction: SqlTransactionR
         [...where.params, limit, offset],
       );
       return { items: rows.map(mapMessage), total };
+    },
+
+    listNewest: async (threadId, options) => {
+      const where = threadMessagesWhere(threadId, options?.before);
+      const { limit } = page(options);
+      // One row past the window answers "is there more?" without a count.
+      const rows = await queryAll(
+        exec,
+        `SELECT * FROM messages${where.sql}
+         ORDER BY created_at DESC, id DESC LIMIT ?`,
+        [...where.params, limit + 1],
+      );
+      return { items: rows.slice(0, limit).map(mapMessage), has_more: rows.length > limit };
     },
 
     findLatestByThreads: async (threadIds) => {
@@ -2879,30 +2966,27 @@ export function createSqlRepos(exec: SqlExecutor, inTransaction: SqlTransactionR
     createMany: async (inputs) => {
       if (inputs.length === 0) return [];
       return inTransaction(async (tx) => {
-        const created: NotificationRecord[] = [];
-        for (const input of inputs) {
-          const meta = stamps(input);
+        const rows = inputs.map(notificationValues);
+        const stored = new Map<string, NotificationRecord>();
+        for (const batch of insertBatches(rows)) {
           await execute(
             tx,
-            `INSERT INTO notifications
-               (id, user_id, type, title, body, link, read_at, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-            [
-              meta.id,
-              input.user_id,
-              input.type,
-              input.title,
-              input.body,
-              input.link ?? null,
-              input.read_at ?? null,
-              meta.created_at,
-              meta.updated_at,
-            ],
+            `INSERT INTO notifications (${NOTIFICATION_COLUMNS})
+             VALUES ${batch.map(() => '(?, ?, ?, ?, ?, ?, ?, ?, ?)').join(', ')}`,
+            batch.flat(),
           );
-          const row = await queryOne(tx, 'SELECT * FROM notifications WHERE id = ?', [meta.id]);
-          if (row) created.push(mapNotification(row));
+          const found = await queryAll(
+            tx,
+            `SELECT * FROM notifications WHERE id IN (${batch.map(() => '?').join(', ')})`,
+            batch.map((row) => row[0]),
+          );
+          for (const row of found) {
+            const record = mapNotification(row);
+            stored.set(record.id, record);
+          }
         }
-        return created;
+        // The read back answers in any order; the caller gets its own.
+        return rows.flatMap((row) => stored.get(row[0]) ?? []);
       });
     },
 

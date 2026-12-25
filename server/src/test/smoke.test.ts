@@ -67,6 +67,7 @@ import { loadConfig } from '../config/index.js';
 import { latestMessagesPipeline } from '../db/adapters/mongodb/index.js';
 import { createStore } from '../db/index.js';
 import type {
+  ApiProxyReference,
   ApiSpecRecord,
   EnqueueEmailInput,
   LeaseRepo,
@@ -785,6 +786,50 @@ function runSmokeSuite(label: string, makeStore: () => Promise<SmokeTarget>): vo
       assert.equal(await store.sessions.delete(session.id), false);
     });
 
+    it('sessions: findByTokenHashWithUser returns the session and its current account', async () => {
+      const user = await makeUser({ role: 'provider' });
+      const session = await store.sessions.create({
+        token_hash: `joined-${newId()}`,
+        user_id: user.id,
+        csrf_token: 'csrf',
+        // Expired on purpose: the read reports rows, the caller judges them.
+        expires_at: isoInSeconds(-60),
+        ip: '127.0.0.1',
+        user_agent: 'smoke',
+      });
+      const read = () => store.sessions.findByTokenHashWithUser(session.token_hash);
+      assert.deepEqual(await read(), { session, user: await store.users.findById(user.id) });
+
+      // Always current: nothing is remembered between two reads.
+      const disabled = await store.users.update(user.id, { status: 'disabled', role: 'client' });
+      assert.equal(disabled?.status, 'disabled');
+      assert.deepEqual(await read(), { session, user: disabled });
+      assert.deepEqual(
+        await store.transaction((tx) => tx.sessions.findByTokenHashWithUser(session.token_hash)),
+        { session, user: disabled },
+      );
+
+      assert.equal(await store.sessions.findByTokenHashWithUser(`missing-${newId()}`), null);
+      await store.sessions.delete(session.id);
+      assert.equal(await read(), null);
+
+      // Only MongoDB, which has no foreign keys, can hold a session without
+      // its account; that is a different answer from no session at all.
+      if (store.driver === 'mongodb') {
+        const orphan = await store.sessions.create({
+          token_hash: `orphan-${newId()}`,
+          user_id: newId(),
+          csrf_token: 'csrf',
+          expires_at: isoInSeconds(60),
+        });
+        assert.deepEqual(await store.sessions.findByTokenHashWithUser(orphan.token_hash), {
+          session: orphan,
+          user: null,
+        });
+        await store.sessions.delete(orphan.id);
+      }
+    });
+
     it('sessions: bulk deletion by user and by expiry', async () => {
       const user = await makeUser();
       for (let i = 0; i < 3; i += 1) {
@@ -1091,6 +1136,71 @@ function runSmokeSuite(label: string, makeStore: () => Promise<SmokeTarget>): vo
       );
     });
 
+    it('apis: listProxyReferences pages one namespace’s proxy references, newest first', async () => {
+      const owner = await makeUser({ role: 'provider' });
+      const namespace = `refs-${newId().slice(0, 8)}`;
+      const seed = async (
+        proxyId: string | null,
+        ageSeconds: number,
+        overrides: { id?: string; namespace?: string; created_at?: string } = {},
+      ) =>
+        store.apis.create({
+          name: 'Reference',
+          slug: `ref-${newId()}`,
+          owner_user_id: owner.id,
+          ferrum_proxy_id: proxyId,
+          namespace,
+          version: '1.0.0',
+          spec_format: 'openapi',
+          requestable: true,
+          auth_plugin: 'key_auth',
+          status: 'published',
+          visibility: 'public',
+          created_at: isoInSeconds(-ageSeconds),
+          ...overrides,
+        });
+
+      const [lowId, highId] = [newId(), newId()].sort() as [string, string];
+      const oldest = await seed(newId(), 90);
+      const at = isoInSeconds(-60);
+      const low = await seed(newId(), 60, { id: lowId, created_at: at });
+      const high = await seed(newId(), 60, { id: highId, created_at: at });
+      const newest = await seed(newId(), 10);
+      // None of these is a reference of this namespace.
+      await seed(null, 5);
+      await seed('', 4);
+      await seed(newId(), 3, { namespace: `${namespace}-other` });
+
+      const expected = [newest, high, low, oldest].map((api) => ({
+        id: api.id,
+        slug: api.slug,
+        ferrum_proxy_id: api.ferrum_proxy_id,
+        created_at: api.created_at,
+      }));
+      assert.deepEqual(await store.apis.listProxyReferences({ namespace, limit: 50 }), expected);
+
+      // One row at a time, across the tie: every row once, in the same order.
+      const walked: ApiProxyReference[] = [];
+      for (;;) {
+        const [next] = await store.apis.listProxyReferences({
+          namespace,
+          limit: 1,
+          before: walked.at(-1),
+        });
+        if (!next) break;
+        walked.push(next);
+        assert.ok(walked.length <= expected.length, 'the walk ends');
+      }
+      assert.deepEqual(walked, expected);
+
+      // A cleared reference leaves the walk.
+      await store.apis.update(newest.id, { ferrum_proxy_id: null });
+      assert.deepEqual(
+        await store.apis.listProxyReferences({ namespace, limit: 50 }),
+        expected.slice(1),
+      );
+    });
+
     it('apis: visible_to paginates and counts the rows one viewer may browse', async () => {
       const owner = await makeUser({ role: 'provider' });
       const stranger = await makeUser();
@@ -1100,7 +1210,7 @@ function runSmokeSuite(label: string, makeStore: () => Promise<SmokeTarget>): vo
         ownerId: string,
         overrides: {
           status?: 'published' | 'retired';
-          visibility?: 'public' | 'internal';
+          visibility?: 'public' | 'internal' | 'private';
           name?: string;
         },
       ): Promise<string> {
@@ -1128,10 +1238,50 @@ function runSmokeSuite(label: string, makeStore: () => Promise<SmokeTarget>): vo
         name: `Own ${marker}`,
       });
 
-      const clause = {
+      const authorized = await seed(owner.id, { visibility: 'private' });
+      const viaApplication = await seed(owner.id, { visibility: 'private', status: 'retired' });
+      const revoked = await seed(owner.id, { visibility: 'private' });
+      const someoneElses = await seed(owner.id, { visibility: 'private' });
+
+      const bystander = await makeUser();
+      const application = await store.applications.create({
         owner_user_id: stranger.id,
-        granted_api_ids: [granted],
-        authorized_api_ids: [],
+        name: `Viewer ${marker}`,
+        description: 'Visibility fixture',
+        status: 'active',
+      });
+      const grant = (
+        apiId: string,
+        userId: string,
+        overrides: { application_id?: string; status?: 'active' | 'revoked' } = {},
+      ) =>
+        store.grants.create({
+          api_id: apiId,
+          user_id: userId,
+          acl_group: aclGroupForApi(apiId),
+          status: 'active',
+          granted_by: owner.id,
+          ...overrides,
+        });
+      const accountGrant = await grant(granted, stranger.id);
+      // Held twice, by the account and by its application: still one row.
+      await grant(granted, stranger.id, { application_id: application.id });
+      await grant(viaApplication, stranger.id, { application_id: application.id });
+      await grant(revoked, stranger.id, { status: 'revoked' });
+      await grant(someoneElses, bystander.id);
+      await store.apiViewers.upsert({
+        api_id: someoneElses,
+        user_id: bystander.id,
+        granted_by: owner.id,
+      });
+      await store.apiViewers.upsert({
+        api_id: authorized,
+        user_id: stranger.id,
+        granted_by: owner.id,
+      });
+
+      const clause = {
+        user_id: stranger.id,
         open_status: 'published' as const,
         open_visibilities: ['public' as const],
       };
@@ -1141,25 +1291,29 @@ function runSmokeSuite(label: string, makeStore: () => Promise<SmokeTarget>): vo
       const listed = await store.apis.list(mine, { limit: 50 });
       assert.deepEqual(
         new Set(listed.items.map((api) => api.id)),
-        new Set([openApi, granted, ownedByStranger]),
-        'owned, granted and published-public rows pass; internal and retired do not',
+        new Set([openApi, granted, ownedByStranger, authorized, viaApplication]),
+        'owned, granted, authorized and published-public rows pass; the rest do not',
       );
-      assert.equal(listed.total, 3, 'total counts the filtered set, not the table');
-      assert.equal(await store.apis.count(mine), 3, 'count applies the same clause');
-      for (const hidden of [unlisted, retired]) {
+      assert.equal(listed.items.length, 5, 'a row admitted twice over is listed once');
+      assert.equal(listed.total, 5, 'total counts the filtered set, not the table');
+      assert.equal(await store.apis.count(mine), 5, 'count applies the same clause');
+      for (const hidden of [unlisted, retired, revoked, someoneElses]) {
         assert.ok(!listed.items.some((api) => api.id === hidden));
       }
 
       // The clause narrows a page rather than being applied after it: one row
       // per page, walked to the end, yields each permitted row exactly once.
       const walked: string[] = [];
-      for (let offset = 0; offset < 4; offset += 1) {
+      for (let offset = 0; offset < 6; offset += 1) {
         const step = await store.apis.list(mine, { limit: 1, offset });
-        assert.equal(step.total, 3, 'every page reports the same filtered total');
+        assert.equal(step.total, 5, 'every page reports the same filtered total');
         walked.push(...step.items.map((api) => api.id));
       }
-      assert.equal(walked.length, 3, 'paging past the end returns nothing extra');
-      assert.equal(new Set(walked).size, 3, 'no row is served twice');
+      assert.deepEqual(
+        walked,
+        listed.items.map((api) => api.id),
+        'paging walks the same rows in the same order, each once, and nothing extra',
+      );
 
       // …and it ANDs with the other filters rather than widening them.
       assert.equal(
@@ -1173,15 +1327,32 @@ function runSmokeSuite(label: string, makeStore: () => Promise<SmokeTarget>): vo
         'search composes with the viewer clause',
       );
       assert.equal(
-        (await store.apis.list({ ...mine, visible_to: { ...clause, granted_api_ids: [] } })).total,
-        2,
-        'an empty grant list drops its disjunct instead of matching everything',
-      );
-      assert.equal(
         (await store.apis.list({ ...mine, visible_to: { ...clause, open_visibilities: [] } }))
           .total,
-        2,
-        'an empty visibility list leaves only owned and granted rows',
+        4,
+        'an empty visibility list leaves only owned, granted and authorized rows',
+      );
+      assert.equal(
+        (await store.transaction((tx) => tx.apis.list(mine, { limit: 50 }))).total,
+        5,
+        'the same rows inside a transaction',
+      );
+
+      // Standing is read by the query itself, so losing it hides the row at once.
+      await store.grants.updateIfStatus(accountGrant.id, 'active', { status: 'revoked' });
+      assert.equal(
+        await store.apis.count({ ...mine, ids: [granted] }),
+        1,
+        'the application’s stays',
+      );
+      await store.apiViewers.delete(authorized, stranger.id);
+      assert.equal(await store.apis.count({ ...mine, ids: [authorized] }), 0);
+
+      // Somebody with no standing at all sees the published public row alone.
+      const nobody = { ...clause, user_id: (await makeUser()).id };
+      assert.deepEqual(
+        (await store.apis.list({ ...mine, visible_to: nobody })).items.map((api) => api.id),
+        [openApi],
       );
     });
 
@@ -1528,20 +1699,26 @@ function runSmokeSuite(label: string, makeStore: () => Promise<SmokeTarget>): vo
       assert.equal((await store.apiViewers.list({ api_id: api.id })).total, 1);
 
       await store.apiViewers.upsert({ api_id: second.id, user_id: partner.id, granted_by: null });
+      const both = [api.id, second.id];
+      const resolve = (userId: string, apiIds: string[]) =>
+        store.apiViewers.listApiIdsByUser(userId, apiIds);
       assert.deepEqual(
-        (await store.apiViewers.listApiIdsByUser(partner.id)).sort(),
+        (await resolve(partner.id, [api.id, api.id, second.id, newId()])).sort(),
         [api.id, second.id].sort(),
+        'each once, whatever was asked for twice',
       );
-      assert.deepEqual(await store.apiViewers.listApiIdsByUser(other.id), []);
+      assert.deepEqual(await resolve(partner.id, [second.id]), [second.id], 'only the ids asked');
+      assert.deepEqual(await resolve(partner.id, []), []);
+      assert.deepEqual(await resolve(other.id, both), []);
 
       const byUser = await store.apiViewers.list({ user_id: partner.id }, { limit: 50 });
       assert.equal(byUser.total, 2);
 
       assert.equal(await store.apiViewers.delete(api.id, other.id), false);
       assert.equal(await store.apiViewers.delete(api.id, partner.id), true);
-      assert.deepEqual(await store.apiViewers.listApiIdsByUser(partner.id), [second.id]);
+      assert.deepEqual(await resolve(partner.id, both), [second.id]);
       assert.equal(await store.apiViewers.deleteByApi(second.id), 1);
-      assert.deepEqual(await store.apiViewers.listApiIdsByUser(partner.id), []);
+      assert.deepEqual(await resolve(partner.id, both), []);
     });
 
     it('apis: filters the rows one viewer may browse by authorization as well as grant', async () => {
@@ -1562,33 +1739,27 @@ function runSmokeSuite(label: string, makeStore: () => Promise<SmokeTarget>): vo
       });
       assert.equal(secret.visibility, 'private');
 
-      const unauthorized = {
-        owner_user_id: viewer.id,
-        granted_api_ids: [],
-        authorized_api_ids: [],
+      const clause = {
+        user_id: viewer.id,
         open_status: 'published' as const,
         open_visibilities: ['public' as const],
       };
-      const hidden = await store.apis.list({ visible_to: unauthorized }, { limit: 50 });
+      const hidden = await store.apis.list({ visible_to: clause }, { limit: 50 });
       assert.ok(!hidden.items.some((row) => row.id === secret.id), 'private stays out');
-      assert.equal(await store.apis.count({ visible_to: unauthorized, ids: [secret.id] }), 0);
+      assert.equal(await store.apis.count({ visible_to: clause, ids: [secret.id] }), 0);
 
       await store.apiViewers.upsert({
         api_id: secret.id,
         user_id: viewer.id,
         granted_by: owner.id,
       });
-      const authorized = {
-        ...unauthorized,
-        authorized_api_ids: await store.apiViewers.listApiIdsByUser(viewer.id),
-      };
-      const shown = await store.apis.list({ visible_to: authorized }, { limit: 50 });
+      const shown = await store.apis.list({ visible_to: clause }, { limit: 50 });
       assert.ok(
         shown.items.some((row) => row.id === secret.id),
         'authorization admits it',
       );
       // The count applies the same clause, so pagination totals agree.
-      assert.equal(await store.apis.count({ visible_to: authorized, ids: [secret.id] }), 1);
+      assert.equal(await store.apis.count({ visible_to: clause, ids: [secret.id] }), 1);
     });
 
     it('apiSpecs: keeps exactly one current revision per API', async () => {
@@ -1621,6 +1792,115 @@ function runSmokeSuite(label: string, makeStore: () => Promise<SmokeTarget>): vo
       assert.equal((await store.apiSpecs.findById(v1.id))?.parsed_title, 'V1');
 
       assert.equal(await store.apiSpecs.deleteByApi(api.id), 2);
+    });
+
+    it('apiSpecs: two instances publishing at once keep the newest revision current', async (t) => {
+      if (!target.peer) return t.skip('one connection: two bodies cannot contend');
+      const owner = await makeUser({ role: 'provider' });
+      const api = await makeApi(owner.id);
+      const publish = (repos: NexusStore, version: string) =>
+        repos.apiSpecs.create({
+          api_id: api.id,
+          version,
+          raw_spec: `openapi: 3.1.0 # ${version}`,
+          is_current: true,
+        });
+      await publish(store, '1');
+      const peer = await target.peer();
+      let release = (): void => {};
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      try {
+        let peerPublished = (): void => {};
+        const published = new Promise<void>((resolve) => {
+          peerPublished = resolve;
+        });
+        const first = peer.transaction(async (tx) => {
+          const revision = await publish(tx, '2');
+          peerPublished();
+          await gate;
+          return revision;
+        });
+        await Promise.race([published, first]);
+
+        // Demoting revision 1 blocks on the peer's uncommitted demotion of it
+        // (MongoDB instead retries on the write conflict) until the gate opens.
+        let settled = false;
+        const second = Promise.allSettled([store.transaction((tx) => publish(tx, '3'))]).then(
+          ([result]) => {
+            settled = true;
+            return result;
+          },
+        );
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        assert.equal(settled, false, 'the two transactions overlap');
+        release();
+
+        const accepted = [(await first).id];
+        const outcome = await second;
+        // The engine decides whether the second lands after the first or is
+        // refused. It may not be lost, nor leave an older revision current.
+        if (outcome.status === 'fulfilled') {
+          accepted.push(outcome.value.id);
+        } else {
+          const reason: unknown = outcome.reason;
+          assert.ok(isNexusError(reason) && reason.code === 'CONFLICT', String(reason));
+        }
+        const { items } = await store.apiSpecs.list({ api_id: api.id });
+        assert.equal(items.length, 1 + accepted.length, 'accepted revisions, and no other');
+        const highest = items.reduce((top, spec) =>
+          spec.revision_seq > top.revision_seq ? spec : top,
+        );
+        assert.equal(highest.id, accepted.at(-1));
+        assert.deepEqual(
+          items.filter((spec) => spec.is_current).map((spec) => spec.id),
+          [highest.id],
+          'the highest committed revision is the only current one',
+        );
+      } finally {
+        release();
+        await peer.close();
+      }
+    });
+
+    it('apiSpecs: creating a current revision writes only it and the one it replaces', async () => {
+      const owner = await makeUser({ role: 'provider' });
+      const api = await makeApi(owner.id);
+      const then = '2026-01-01T00:00:00.000Z';
+      const publish = (repos: NexusStore, version: string, at?: string) =>
+        repos.apiSpecs.create({
+          api_id: api.id,
+          version,
+          raw_spec: `openapi: 3.1.0 # ${version}`,
+          is_current: true,
+          ...(at ? { created_at: at } : {}),
+        });
+      const first = await publish(store, '1', then);
+      await publish(store, '2', then);
+      const oldest = await store.apiSpecs.findById(first.id);
+      assert.ok(oldest);
+      assert.equal(oldest.is_current, false);
+      assert.equal(oldest.updated_at, then);
+
+      const third = await publish(store, '3');
+      assert.equal(third.is_current, true);
+      assert.deepEqual(await store.apiSpecs.findById(third.id), third);
+      assert.deepEqual(
+        await store.apiSpecs.findById(first.id),
+        oldest,
+        'older history is untouched',
+      );
+      const page = await store.apiSpecs.list({ api_id: api.id });
+      assert.deepEqual(
+        page.items.map((spec) => [spec.version, spec.is_current]),
+        [
+          ['3', true],
+          ['2', false],
+          ['1', false],
+        ],
+      );
+      assert.equal(page.items[1]?.updated_at, third.updated_at, 'the replaced one is stamped');
     });
 
     it('apiSpecs: records the author and the revision a rollback restored', async () => {
@@ -3555,6 +3835,41 @@ function runSmokeSuite(label: string, makeStore: () => Promise<SmokeTarget>): vo
       });
       assert.equal(none.total, 0, 'nothing precedes the first message');
       assert.equal(none.items.length, 0);
+
+      // The transcript window: the same order and cursor, with an exact
+      // "is there more?" at, below and above the number of messages.
+      const newestFirst = [...chronological].reverse().map((entry) => entry.id);
+      for (const [limit, hasMore] of [
+        [5, true],
+        [6, false],
+        [7, false],
+      ] as const) {
+        const window = await store.messages.listNewest(thread.id, { limit });
+        assert.deepEqual(
+          window.items.map((message) => message.id),
+          newestFirst.slice(0, limit),
+        );
+        assert.equal(window.has_more, hasMore, `limit ${limit}`);
+      }
+      const cursor = { created_at: anchor.created_at, id: anchor.id };
+      for (const [limit, hasMore] of [
+        [3, true],
+        [4, false],
+      ] as const) {
+        const window = await store.messages.listNewest(thread.id, { limit, before: cursor });
+        assert.deepEqual(
+          window.items.map((message) => message.id),
+          newestFirst.slice(2, 2 + limit),
+        );
+        assert.equal(window.has_more, hasMore, `limit ${limit} before the cursor`);
+      }
+      assert.deepEqual(
+        await store.messages.listNewest(thread.id, {
+          before: { created_at: start.created_at, id: start.id },
+        }),
+        { items: [], has_more: false },
+      );
+      assert.deepEqual(await store.messages.listNewest(newId()), { items: [], has_more: false });
     });
 
     /* ── notifications ────────────────────────────────────────────────── */
@@ -3700,6 +4015,55 @@ function runSmokeSuite(label: string, makeStore: () => Promise<SmokeTarget>): vo
       ]);
       assert.deepEqual([...found].sort(), [held.id, twice.id].sort(), 'each holder once');
       assert.deepEqual(await store.grants.listActiveHolders(api.id, []), []);
+    });
+
+    it('grants: listActiveApiIds answers for a batch of APIs, each once', async () => {
+      const owner = await makeUser({ role: 'provider' });
+      const client = await makeUser();
+      const other = await makeUser();
+      const [twice, viaApp, revoked, theirs, offPage] = await Promise.all(
+        Array.from({ length: 5 }, async () => (await makeApi(owner.id)).id),
+      );
+      assert.ok(twice && viaApp && revoked && theirs && offPage);
+      const application = await store.applications.create({
+        owner_user_id: client.id,
+        name: `Batch ${newId().slice(0, 8)}`,
+        description: 'Batch fixture',
+        status: 'active',
+      });
+      const grant = (
+        apiId: string,
+        overrides: {
+          user_id?: string;
+          application_id?: string;
+          status?: 'active' | 'revoked';
+        } = {},
+      ) =>
+        store.grants.create({
+          api_id: apiId,
+          user_id: client.id,
+          acl_group: aclGroupForApi(apiId),
+          status: 'active',
+          granted_by: owner.id,
+          ...overrides,
+        });
+      await grant(twice);
+      await grant(twice, { application_id: application.id });
+      await grant(viaApp, { application_id: application.id });
+      await grant(revoked, { status: 'revoked' });
+      await grant(theirs, { user_id: other.id });
+      await grant(offPage);
+
+      const found = await store.grants.listActiveApiIds(client.id, [
+        twice,
+        twice,
+        viaApp,
+        revoked,
+        theirs,
+        newId(),
+      ]);
+      assert.deepEqual([...found].sort(), [twice, viaApp].sort());
+      assert.deepEqual(await store.grants.listActiveApiIds(client.id, []), []);
     });
 
     it('notificationPreferences: defaults by absence, upserts and keeps created_at', async () => {
@@ -5765,6 +6129,68 @@ function runSmokeSuite(label: string, makeStore: () => Promise<SmokeTarget>): vo
         null,
         'nothing of the batch survives a duplicate key',
       );
+    });
+
+    it('notifications: createMany keeps input order, ids and stamps across statements', async () => {
+      const users = [await makeUser(), await makeUser()];
+      // More than two statements' worth, some rows pinning an id or a time.
+      const inputs = Array.from({ length: 250 }, (_, index) => ({
+        ...(index % 3 === 0 ? { id: newId() } : {}),
+        ...(index % 5 === 0 ? { created_at: isoInSeconds(-index) } : {}),
+        user_id: users[index % 2]!.id,
+        type: 'system' as const,
+        title: `Notice ${index}`,
+        body: 'é'.repeat(index),
+        link: index % 2 === 0 ? '/messages' : null,
+      }));
+      const created = await store.notifications.createMany(inputs);
+      assert.equal(created.length, inputs.length);
+      inputs.forEach((input, index) => {
+        const row = created[index];
+        assert.ok(row);
+        assert.equal(row.title, input.title);
+        assert.equal(row.user_id, input.user_id);
+        assert.equal(row.body, input.body);
+        assert.equal(row.link, input.link);
+        assert.equal(row.read_at, null);
+        if (input.id !== undefined) assert.equal(row.id, input.id);
+        if (input.created_at !== undefined) {
+          assert.equal(row.created_at, input.created_at);
+          assert.equal(row.updated_at, input.created_at);
+        }
+      });
+      assert.equal(new Set(created.map((row) => row.id)).size, inputs.length);
+      assert.deepEqual(await store.notifications.findById(created[249]!.id), created[249]);
+      assert.equal(await store.notifications.countUnread(users[0]!.id), 125);
+    });
+
+    it('notifications: a failure in a later statement rolls back the earlier ones', async () => {
+      const user = await makeUser();
+      const batch = Array.from({ length: 250 }, () => ({
+        id: newId(),
+        user_id: user.id,
+        type: 'system' as const,
+        title: 'One of many',
+        body: 'a',
+      }));
+      const duplicate = [...batch.slice(0, 249), { ...batch[249]!, id: batch[0]!.id }];
+      await assert.rejects(store.notifications.createMany(duplicate));
+      const stranger = [...batch.slice(0, 249), { ...batch[249]!, user_id: newId() }];
+      // MongoDB has no foreign keys, so only the SQL adapters refuse this one.
+      if (store.driver !== 'mongodb') {
+        await assert.rejects(store.notifications.createMany(stranger));
+      }
+      assert.equal(await store.notifications.countUnread(user.id), 0);
+
+      // Inside a caller's transaction the whole batch shares that one's fate.
+      await assert.rejects(
+        store.transaction(async (tx) => {
+          assert.equal((await tx.notifications.createMany(batch)).length, 250);
+          throw new Error('roll back');
+        }),
+        ROLL_BACK,
+      );
+      assert.equal(await store.notifications.countUnread(user.id), 0);
     });
 
     it('settings: setMany is atomic — a failing entry rolls back the whole batch', async () => {

@@ -18,6 +18,7 @@ import { ApisPage } from './ApisPage';
 
 const NAME = /^Name/;
 const UPSTREAM_URL = /^Upstream URL/;
+const ONCE_PORT_WRITTEN = /once its port is written out/;
 const OPENAPI_SPECIFICATION_LABEL = /OpenAPI specification/;
 const SLUG = /^Slug/;
 const REQUEST_RESPONSE_BODIES_NOT = /Request and response bodies are not validated/;
@@ -343,6 +344,27 @@ describe('API publishing', () => {
     expect(apisApi.publish).toHaveBeenCalledWith(
       expect.objectContaining({ upstream_url: 'https://override.example.com' }),
     );
+  });
+
+  it('refuses an upstream URL that is too long once normalized (issue #917)', () => {
+    renderPage(<ApiNewPage />);
+    changeField(NAME, 'Billing API');
+    changeField(OPENAPI_SPECIFICATION_LABEL, RAW_SPEC);
+    const typed = (length: number): string => 'https://first.example.com/pay'.padEnd(length, 'a');
+    changeField(UPSTREAM_URL, typed(1_996));
+    expect(screen.queryByText(ONCE_PORT_WRITTEN)).not.toBeInTheDocument();
+    changeField(UPSTREAM_URL, typed(1_997));
+    expect(screen.getByText(ONCE_PORT_WRITTEN)).toBeInTheDocument();
+    // The same for the document's own server URL.
+    changeField(UPSTREAM_URL, '');
+    const document = JSON.parse(RAW_SPEC) as Record<string, unknown>;
+    changeField(
+      OPENAPI_SPECIFICATION_LABEL,
+      JSON.stringify({ ...document, servers: [{ url: typed(1_997) }] }),
+    );
+    expect(screen.getByText(ONCE_PORT_WRITTEN)).toBeInTheDocument();
+    submitForm();
+    expect(apisApi.publish).not.toHaveBeenCalled();
   });
 
   it('reads exponent notation as the whole number it is (issue #597)', async () => {

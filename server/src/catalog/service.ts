@@ -85,7 +85,6 @@ import {
   type CatalogSpecChangeResponse,
   type CatalogSpecChangesResponse,
   type CatalogSpecResponse,
-  type Grant,
   type Paginated,
   type UserSummary,
   type Uuid,
@@ -335,15 +334,18 @@ export function createCatalogService(deps: CatalogServiceDeps): CatalogService {
     };
   }
 
-  /** The caller's relationship to an API, for the catalog badge. */
+  /**
+   * The caller's relationship to an API, for the catalog badge. `granted` is
+   * whether any of the caller's identities holds an active grant on it.
+   */
   function accessState(
     viewer: UserRecord,
     api: ApiRecord,
-    grant: Grant | null,
+    granted: boolean,
     request: AccessRequest | null,
   ): CatalogAccessState {
     if (api.owner_user_id === viewer.id) return 'owner';
-    if (grant && grant.status === 'active') return 'granted';
+    if (granted) return 'granted';
     if (request) {
       switch (request.status) {
         case 'pending':
@@ -378,7 +380,7 @@ export function createCatalogService(deps: CatalogServiceDeps): CatalogService {
     viewer: UserRecord,
     api: ApiRecord,
     owner: UserRecord | undefined,
-    grant: Grant | null,
+    granted: boolean,
     request: AccessRequest | null,
     gatewayUrl: string | null,
   ): CatalogApi {
@@ -388,7 +390,7 @@ export function createCatalogService(deps: CatalogServiceDeps): CatalogService {
     return {
       ...publicApi,
       owner: summary(owner),
-      access_state: accessState(viewer, api, grant, request),
+      access_state: accessState(viewer, api, granted, request),
     };
   }
 
@@ -397,18 +399,7 @@ export function createCatalogService(deps: CatalogServiceDeps): CatalogService {
     canView,
 
     async list(viewer, filter = {}, options): Promise<Paginated<CatalogApi>> {
-      // The caller's grants are needed either way — they decide the access
-      // badge on every row — so handing their ids to the query costs nothing.
       const isAdmin = roleAtLeast(viewer.role, 'admin');
-      const [grantRows, authorized] = await Promise.all([
-        store.grants.listActiveByUser(viewer.id),
-        // APIs whose documentation this account was explicitly authorized to
-        // read. Fetched alongside the grants, and for the same reason: both
-        // become bounded id lists in the query, because the predicate has to run
-        // in the database or pagination describes a truncated scan.
-        isAdmin ? Promise.resolve([]) : store.apiViewers.listApiIdsByUser(viewer.id),
-      ]);
-      const grants = new Map(grantRows.map((grant) => [grant.api_id, grant]));
 
       // `canList` as a query predicate, so the caller's offset/limit reach the
       // database instead of slicing an already-truncated scan. Filtering in
@@ -416,19 +407,18 @@ export function createCatalogService(deps: CatalogServiceDeps): CatalogService {
       // unreachable and reported the truncated remainder as `total`.
       //
       // An admin sees every row, so no clause is added at all; everyone else
-      // gets "mine, or granted to me, or published and public" — the exact
-      // three branches `canList` tests, with `retired` excluded for outsiders
-      // because the status half of the openly-listed disjunct fails it.
+      // gets "mine, or granted to me, or authorized to me, or published and
+      // public" — the exact branches `canList` tests, with `retired` excluded
+      // for outsiders because the status half of the openly-listed disjunct
+      // fails it.
       const visibleTo: ApiViewerFilter | undefined = isAdmin
         ? undefined
         : {
-            owner_user_id: viewer.id,
-            granted_api_ids: [...grants.keys()],
-            authorized_api_ids: authorized,
+            user_id: viewer.id,
             open_status: 'published',
             // `public` only. `internal` is unlisted by design and `private` is
-            // not visible to anyone who is not on one of the lists above, so
-            // neither belongs in the openly-listed disjunct.
+            // for owners, grantees and authorized readers only, so neither
+            // belongs in the openly-listed disjunct.
             open_visibilities: ['public'],
           };
 
@@ -444,19 +434,20 @@ export function createCatalogService(deps: CatalogServiceDeps): CatalogService {
       const offset = Math.max(0, options?.offset ?? 0);
       const found = await store.apis.list(storeFilter, { limit, offset });
       const page = found.items;
+      const pageIds = page.map((api) => api.id);
 
       // The page's joins key off rows already in hand, so they go out together.
       // One gateway URL resolve for the whole page, not one per row.
-      const [ownerRows, requestRows, gatewayUrl] = await Promise.all([
+      // The badge asks about this page's APIs only, not everything granted.
+      const [ownerRows, requestRows, grantedIds, gatewayUrl] = await Promise.all([
         store.users.findManyByIds([...new Set(page.map((api) => api.owner_user_id))]),
-        store.accessRequests.listLatestForUser(
-          viewer.id,
-          page.map((api) => api.id),
-        ),
+        store.accessRequests.listLatestForUser(viewer.id, pageIds),
+        store.grants.listActiveApiIds(viewer.id, pageIds),
         settings.getGatewayPublicUrl(),
       ]);
       const owners = new Map(ownerRows.map((user) => [user.id, user]));
       const requests = new Map(requestRows.map((request) => [request.api_id, request]));
+      const granted = new Set(grantedIds);
 
       return {
         items: page.map((api) =>
@@ -464,7 +455,7 @@ export function createCatalogService(deps: CatalogServiceDeps): CatalogService {
             viewer,
             api,
             owners.get(api.owner_user_id),
-            grants.get(api.id) ?? null,
+            granted.has(api.id),
             requests.get(api.id) ?? null,
             gatewayUrl,
           ),
@@ -496,7 +487,7 @@ export function createCatalogService(deps: CatalogServiceDeps): CatalogService {
       ]);
 
       return {
-        api: catalogApi(viewer, api, owner ?? undefined, grant, request, gatewayUrl),
+        api: catalogApi(viewer, api, owner ?? undefined, grant !== null, request, gatewayUrl),
         spec,
         my_request: request,
         my_grant: grant,

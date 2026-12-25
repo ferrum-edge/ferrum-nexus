@@ -17,6 +17,8 @@
 import assert from 'node:assert/strict';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 
+import BetterSqlite3 from 'better-sqlite3';
+
 import type {
   DiffApiSpecResponse,
   GetApiRevisionDiffResponse,
@@ -129,6 +131,34 @@ describe('specification history, review and rollback', () => {
       assert.equal(item.rolled_back_from_id, null, 'neither of these is a rollback');
       assert.ok(item.created_at);
     }
+  });
+
+  it('publishes without rewriting the history behind the replaced revision', async (t) => {
+    const first = (await revisions()).items[0];
+    assert.ok(first);
+    await publishRevision(V2);
+    const settled = await harness.store.apiSpecs.findById(first.id);
+    assert.ok(settled);
+    // Past the millisecond the row was last stamped in.
+    await new Promise((resolve) => setTimeout(resolve, 5));
+
+    const prepare = t.mock.method(BetterSqlite3.prototype, 'prepare');
+    const { spec: published } = await publishRevision(V1);
+    const swaps = prepare.mock.calls
+      .map((call) => String(call.arguments[0]))
+      .filter((sql) => /UPDATE api_specs/.test(sql));
+    prepare.mock.restore();
+
+    assert.equal(swaps.length, 1, 'only the revision being replaced is demoted');
+    assert.deepEqual(await harness.store.apiSpecs.findById(first.id), settled);
+    assert.equal(published.is_current, true);
+    const page = await revisions();
+    assert.deepEqual(
+      page.items.filter((item) => item.is_current).map((item) => item.id),
+      [published.id],
+    );
+    const audited = await harness.auditRows(AuditAction.API_SPEC_UPDATE);
+    assert.ok(audited.some((entry) => entry.details.spec_id === published.id));
   });
 
   it('serves one retained revision’s document', async () => {
@@ -308,6 +338,39 @@ describe('specification history, review and rollback', () => {
     const rolledPaths = (afterRollback.document as { paths: Record<string, unknown> }).paths;
     assert.ok(!('/receipts' in rolledPaths), 'the restored document is what the gateway enforces');
     assert.equal((await harness.store.apis.findById(routedId))?.ferrum_proxy_id, proxyId);
+  });
+
+  it('restores a revision whose server URL is too long only once normalized (#917)', async () => {
+    const document = JSON.parse(V2) as Record<string, unknown>;
+    document.servers = [{ url: 'https://billing.example.com/'.padEnd(2_000, 'a') }];
+    const legacy = await harness.store.apiSpecs.create({
+      api_id: apiId,
+      version: '2.0.0',
+      raw_spec: JSON.stringify(document),
+      parsed_title: 'Billing API',
+      parsed_version: '2.0.0',
+      is_current: false,
+      created_by: provider.user.id,
+      rolled_back_from_id: null,
+    });
+    const review = await harness.authed(provider, {
+      method: 'GET',
+      url: `/api/apis/${apiId}/revisions/${legacy.id}/diff`,
+    });
+    assert.equal(review.statusCode, 200, review.body);
+    const restored = await harness.authed(provider, {
+      method: 'POST',
+      url: `/api/apis/${apiId}/revisions/${legacy.id}/rollback`,
+      payload: {},
+    });
+    assert.equal(restored.statusCode, 200, restored.body);
+    // The same document uploaded anew is held to the limit.
+    const uploaded = await harness.authed(provider, {
+      method: 'PUT',
+      url: `/api/apis/${apiId}/spec`,
+      payload: { spec: JSON.stringify(document) },
+    });
+    assert.equal(uploaded.statusCode, 400, uploaded.body);
   });
 
   it('does not claim a rollback the gateway refused', async () => {

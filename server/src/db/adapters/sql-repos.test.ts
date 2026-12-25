@@ -30,6 +30,65 @@ function recordingExecutor(dialect: SqlDialect): { exec: SqlExecutor; statements
 }
 
 for (const dialect of ['pg', 'mysql'] as const) {
+  describe(`sql-repos notifications.createMany (${dialect})`, () => {
+    /** A `notifications` table that answers a read back in reverse order. */
+    function notificationsTable(): { exec: SqlExecutor; writes: number[]; reads: number[] } {
+      const rows = new Map<string, Row>();
+      const writes: number[] = [];
+      const reads: number[] = [];
+      const columns = 'id, user_id, type, title, body, link, read_at, created_at, updated_at'.split(
+        ', ',
+      );
+      return {
+        writes,
+        reads,
+        exec: {
+          dialect,
+          query: async (_sql, params = []): Promise<Row[]> => {
+            reads.push(params.length);
+            const found = params.map((id) => rows.get(String(id)));
+            return found.filter((row): row is Row => row !== undefined).reverse();
+          },
+          execute: async (sql, params = []): Promise<number> => {
+            assert.equal(sql.match(/\?/g)?.length, params.length);
+            writes.push(params.length);
+            for (let at = 0; at < params.length; at += columns.length) {
+              const row = Object.fromEntries(columns.map((name, n) => [name, params[at + n]]));
+              rows.set(String(row.id), row);
+            }
+            return params.length / columns.length;
+          },
+        },
+      };
+    }
+
+    for (const [recipients, batches] of [
+      [1, 1],
+      [200, 2],
+      [5_000, 50],
+    ] as const) {
+      it(`writes ${recipients} rows in ${batches} inserts and ${batches} reads`, async () => {
+        const { exec, writes, reads } = notificationsTable();
+        const repos = createSqlRepos(exec, (fn) => fn(exec));
+        const inputs = Array.from({ length: recipients }, (_, index) => ({
+          user_id: `user-${index}`,
+          type: 'system' as const,
+          title: `Notice ${index}`,
+          body: 'body',
+        }));
+        const created = await repos.notifications.createMany(inputs);
+        assert.equal(writes.length, batches);
+        assert.equal(reads.length, batches);
+        assert.ok(Math.max(...writes) <= 900, 'inside every engine’s bind limit');
+        assert.deepEqual(
+          created.map((row) => row.title),
+          inputs.map((input) => input.title),
+          'input order, whatever order the server answers in',
+        );
+      });
+    }
+  });
+
   describe(`sql-repos apiSpecs summary reads (${dialect})`, () => {
     it('never select the document', async () => {
       const { exec, statements } = recordingExecutor(dialect);
@@ -63,6 +122,32 @@ for (const dialect of ['pg', 'mysql'] as const) {
       // The check above is not vacuous: the document-carrying reads are `*`.
       const full = statements.filter((sql) => /^SELECT \* FROM api_specs/.test(sql));
       assert.equal(full.length, 2, statements.join('\n'));
+    });
+  });
+
+  describe(`sql-repos catalog visibility (${dialect})`, () => {
+    it('counts and pages under one predicate that binds no id list', async () => {
+      const { exec, statements } = recordingExecutor(dialect);
+      const runner: SqlTransactionRunner = (fn) => fn(exec);
+      const repos = createSqlRepos(exec, runner);
+      await repos.apis.list({
+        visible_to: {
+          user_id: 'user-1',
+          open_status: 'published',
+          open_visibilities: ['public'],
+        },
+      });
+
+      const predicates = statements.map((sql) => /WHERE (\(.*\))/s.exec(sql)?.[1]);
+      assert.equal(predicates.length, 2, 'the count and the page');
+      assert.ok(predicates[0]);
+      assert.equal(predicates[0], predicates[1]);
+      // Owner, grants, authorizations, open status, open visibility.
+      assert.equal(predicates[0].split('?').length - 1, 5, predicates[0]);
+      assert.match(
+        predicates[0],
+        /FROM grants AS g WHERE g\.user_id = \? AND g\.status = 'active'/,
+      );
     });
   });
 }

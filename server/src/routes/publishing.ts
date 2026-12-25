@@ -27,6 +27,7 @@ import {
   MAX_RATE_LIMIT_WINDOW_SECONDS,
   MAX_UPSTREAM_URL_LENGTH,
   SPEC_ENFORCEMENT_LEVELS,
+  isUpstreamUrlWithinLimit,
   type ApiUsageResponse,
   MIN_BACKEND_TIMEOUT_MS,
   type CorsConfig,
@@ -67,6 +68,7 @@ import type { PublishingService } from '../publishing/service.js';
 import type { UsageService } from '../usage/service.js';
 import {
   booleanQuerySchema,
+  countableListQuerySchema,
   idParamSchema,
   listOptions,
   listQuerySchema,
@@ -284,7 +286,7 @@ const timeoutsSchema = z.object({
   write_ms: timeoutMs,
 });
 
-const listApisQuery = listQuerySchema.extend({
+const listApisQuery = countableListQuerySchema.extend({
   mine: booleanQuerySchema,
   owner_user_id: z.string().trim().min(1).max(64).optional(),
   status: z.enum(['published', 'retired']).optional(),
@@ -313,6 +315,19 @@ const agentsSchema = z
   .strict()
   .nullable();
 
+/**
+ * A typed upstream URL. The limit holds for the text and for the normalized URL
+ * the API records and returns, so a returned URL can be sent back unchanged.
+ */
+const upstreamUrlField = z
+  .string()
+  .trim()
+  .refine(
+    isUpstreamUrlWithinLimit,
+    `must be at most ${MAX_UPSTREAM_URL_LENGTH} characters, as written and once normalized ` +
+      '(explicit port, percent-encoded path)',
+  );
+
 const publishBody = z.object({
   name: z.string().trim().min(1).max(200),
   // A requested slug is normalized with the shared `slugify` contract, so API
@@ -321,7 +336,7 @@ const publishBody = z.object({
   description: z.string().trim().max(4_000).nullish(),
   version: z.string().trim().max(60).optional(),
   // A usable absolute root server URL in the document supplies the default.
-  upstream_url: z.string().trim().max(MAX_UPSTREAM_URL_LENGTH).optional(),
+  upstream_url: upstreamUrlField.optional(),
   spec: specField,
   auth_plugin: z.enum(AUTH_PLUGIN_TYPES),
   requestable: z.boolean(),
@@ -339,7 +354,7 @@ const updateBody = z.object({
   name: z.string().trim().min(1).max(200).optional(),
   description: z.string().trim().max(4_000).nullish(),
   version: z.string().trim().max(60).optional(),
-  upstream_url: z.string().trim().max(MAX_UPSTREAM_URL_LENGTH).optional(),
+  upstream_url: upstreamUrlField.optional(),
   auth_plugin: z.enum(AUTH_PLUGIN_TYPES).optional(),
   requestable: z.boolean().optional(),
   visibility: z.enum(['public', 'internal', 'private']).optional(),

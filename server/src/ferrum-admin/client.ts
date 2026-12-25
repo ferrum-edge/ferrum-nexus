@@ -533,8 +533,8 @@ export interface FerrumAdminClient {
    * optional credential, and a refusal reads as unavailable with the cause,
    * never as "no traffic" or "no circuit breakers".
    *
-   * Both are cached in-process, one entry shared by every proxy, for
-   * {@link METRICS_CACHE_TTL_MS}. Edge
+   * Both are cached in-process, one entry shared by every proxy and indexed by
+   * proxy, for {@link METRICS_CACHE_TTL_MS}. Edge
    * caches its own rendering for 5 seconds, so polling faster than this buys
    * nothing but load.
    */
@@ -913,6 +913,34 @@ export const METRICS_RESPONSE_MAX_BYTES = 16 * 1024 * 1024;
 const REQUESTS_FAMILY = 'ferrum_requests_total';
 const DURATION_FAMILY = 'ferrum_request_duration_ms';
 
+/**
+ * The series a proxy's usage is reduced from. An index keeps samples under
+ * these constants rather than the parsed names, which are slices of the whole
+ * response text and would keep it in memory for as long as the cache entry.
+ */
+const USAGE_SERIES = [
+  REQUESTS_FAMILY,
+  `${DURATION_FAMILY}_bucket`,
+  `${DURATION_FAMILY}_count`,
+  `${DURATION_FAMILY}_sum`,
+] as const;
+
+/** One gateway-wide document's entries, by the proxy each belongs to. */
+type ProxyIndex<T> = Map<string, T[]>;
+
+function addToProxy<T>(index: ProxyIndex<T>, proxyId: string, entry: T): void {
+  const entries = index.get(proxyId);
+  if (entries) entries.push(entry);
+  else index.set(proxyId, [entry]);
+}
+
+/** What `GET /admin/metrics` says about this client's namespace, by proxy. */
+interface BackendIndex {
+  breakers: ProxyIndex<EdgeCircuitBreaker>;
+  unhealthyTargets: ProxyIndex<EdgeUnhealthyTarget>;
+  uptimeSeconds: number | null;
+}
+
 /** One memoised metrics read. */
 interface CacheEntry<T> {
   value: T;
@@ -976,9 +1004,8 @@ interface TextResponse {
   bodyError?: 'response_too_large' | 'body_read_failed';
 }
 
-/** One `GET /admin/metrics` read: the payload, or why there is none. */
-type BackendRead =
-  { payload: Record<string, unknown> } | { payload: null; failure: MetricsReadFailure };
+/** One `GET /admin/metrics` read: its indexed payload, or why there is none. */
+type BackendRead = { index: BackendIndex } | { index: null; failure: MetricsReadFailure };
 
 /** What a metrics read's failure log carries, or `null` for a read that worked. */
 type FailureLogFields = Record<string, unknown> | null;
@@ -2161,8 +2188,8 @@ export function createFerrumAdminClient(
 
   /* ── Metrics caches ───────────────────────────────────────────────────── */
 
-  let scrapeCache: CacheEntry<PrometheusSample[] | ScrapeFailure> | null = null;
-  let scrapePending: Promise<PrometheusSample[] | ScrapeFailure> | null = null;
+  let scrapeCache: CacheEntry<ProxyIndex<PrometheusSample> | ScrapeFailure> | null = null;
+  let scrapePending: Promise<ProxyIndex<PrometheusSample> | ScrapeFailure> | null = null;
   let backendCache: CacheEntry<BackendRead> | null = null;
   let backendPending: Promise<BackendRead> | null = null;
 
@@ -2183,8 +2210,60 @@ export function createFerrumAdminClient(
     return label === undefined || label === null || label === namespace;
   }
 
-  /** Reduce one scrape's samples to the counters and histogram for `proxyId`. */
-  function reduceProxySamples(samples: PrometheusSample[], proxyId: string): EdgeProxyMetrics {
+  /**
+   * Group one scrape's usage samples by proxy, in scrape order, dropping every
+   * other family and every other namespace, so a cached scrape is walked once
+   * rather than by each reader.
+   */
+  function indexSamples(samples: readonly PrometheusSample[]): ProxyIndex<PrometheusSample> {
+    const index: ProxyIndex<PrometheusSample> = new Map();
+    for (const { name: parsedName, labels, value } of samples) {
+      const name = USAGE_SERIES.find((series) => series === parsedName);
+      if (name === undefined || labels.proxy_id === undefined) continue;
+      if (!namespaceMatches(labels.namespace)) continue;
+      addToProxy(index, labels.proxy_id, { name, labels, value });
+    }
+    return index;
+  }
+
+  /** Group one runtime-metrics payload's breakers and ejected targets by proxy. */
+  function indexBackends(body: Record<string, unknown>): BackendIndex {
+    const breakers: ProxyIndex<EdgeCircuitBreaker> = new Map();
+    const rawBreakers = Array.isArray(body.circuit_breakers) ? body.circuit_breakers : [];
+    for (const entry of rawBreakers) {
+      if (typeof entry !== 'object' || entry === null) continue;
+      const breaker = entry as Record<string, unknown>;
+      if (typeof breaker.proxy_id !== 'string') continue;
+      if (!namespaceMatches(breaker.namespace)) continue;
+      if (typeof breaker.state !== 'string') continue;
+      addToProxy(breakers, breaker.proxy_id, breaker as unknown as EdgeCircuitBreaker);
+    }
+
+    const healthCheck = body.health_check;
+    const rawTargets =
+      typeof healthCheck === 'object' &&
+      healthCheck !== null &&
+      Array.isArray((healthCheck as Record<string, unknown>).unhealthy_targets)
+        ? ((healthCheck as Record<string, unknown>).unhealthy_targets as unknown[])
+        : [];
+    const unhealthyTargets: ProxyIndex<EdgeUnhealthyTarget> = new Map();
+    for (const entry of rawTargets) {
+      if (typeof entry !== 'object' || entry === null) continue;
+      const target = entry as Record<string, unknown>;
+      if (!namespaceMatches(target.namespace)) continue;
+      // Only `proxy_id`-keyed entries are attributable. Nexus publishes a
+      // direct backend on the proxy and never creates an Edge `upstream`,
+      // so an `upstream_id`-keyed ejection belongs to a resource an
+      // operator built by hand and cannot be pinned to one API.
+      if (typeof target.proxy_id !== 'string') continue;
+      addToProxy(unhealthyTargets, target.proxy_id, target as unknown as EdgeUnhealthyTarget);
+    }
+
+    return { breakers, unhealthyTargets, uptimeSeconds: numberAt(body.gateway, 'uptime_seconds') };
+  }
+
+  /** Reduce one proxy's indexed samples to its counters and histogram. */
+  function reduceProxySamples(samples: readonly PrometheusSample[]): EdgeProxyMetrics {
     const byMethod: Record<string, number> = {};
     const byStatus: Record<string, number> = {};
     let total = 0;
@@ -2195,8 +2274,6 @@ export function createFerrumAdminClient(
 
     for (const sample of samples) {
       const { labels } = sample;
-      if (labels.proxy_id !== proxyId) continue;
-      if (!namespaceMatches(labels.namespace)) continue;
 
       if (sample.name === REQUESTS_FAMILY) {
         const value = counterValue(sample.value);
@@ -2801,23 +2878,25 @@ export function createFerrumAdminClient(
       async scrapeProxy(proxyId: string): Promise<EdgeProxyMetrics> {
         let scraped = readGlobalCache(scrapeCache);
         if (scraped === undefined) {
-          scrapePending ??= (async (): Promise<PrometheusSample[] | ScrapeFailure> => {
+          scrapePending ??= (async (): Promise<ProxyIndex<PrometheusSample> | ScrapeFailure> => {
             const response = await callText('/metrics', 'text/plain;version=0.0.4');
-            let result: PrometheusSample[] | ScrapeFailure;
+            let result: ProxyIndex<PrometheusSample> | ScrapeFailure;
             let detail: string | null = null;
             if (response === null) {
               result = METRICS_UNREACHABLE;
             } else if (response.statusCode >= 200 && response.statusCode < 300) {
-              result = response.body === null ? [] : parsePrometheusText(response.body);
-              if (result.length === 0) {
+              const samples = response.body === null ? [] : parsePrometheusText(response.body);
+              if (samples.length === 0) {
                 detail = response.bodyError ?? 'no_parseable_samples';
                 result = METRICS_UNREADABLE;
+              } else {
+                result = indexSamples(samples);
               }
             } else {
               result = metricsScrapeFailure(response.statusCode, metricsBearerToken !== undefined);
             }
             // An unreachable gateway is logged where it happens, in `callText`.
-            if (Array.isArray(result)) {
+            if (result instanceof Map) {
               noteScrape(null);
             } else if (result !== METRICS_UNREACHABLE) {
               noteScrape({
@@ -2835,8 +2914,8 @@ export function createFerrumAdminClient(
           });
           scraped = await scrapePending;
         }
-        return Array.isArray(scraped)
-          ? reduceProxySamples(scraped, proxyId)
+        return scraped instanceof Map
+          ? reduceProxySamples(scraped.get(proxyId) ?? [])
           : emptyProxyMetrics(scraped.code, scraped.reason);
       },
 
@@ -2850,9 +2929,9 @@ export function createFerrumAdminClient(
           })
             .then((value): BackendRead => {
               const result: BackendRead = isRecord(value)
-                ? { payload: value }
-                : { payload: null, failure: backendStateFailure(200, false) };
-              noteBackendRead(result.payload === null ? { status: 200, hint: null } : null);
+                ? { index: indexBackends(value) }
+                : { index: null, failure: backendStateFailure(200, false) };
+              noteBackendRead(result.index === null ? { status: 200, hint: null } : null);
               backendCache = { value: result, expiresAt: Date.now() + METRICS_CACHE_TTL_MS };
               return result;
             })
@@ -2866,7 +2945,7 @@ export function createFerrumAdminClient(
                 error: error instanceof Error ? error.message : 'unknown',
                 hint: failure.hint,
               });
-              const result: BackendRead = { payload: null, failure };
+              const result: BackendRead = { index: null, failure };
               backendCache = { value: result, expiresAt: Date.now() + METRICS_CACHE_TTL_MS };
               return result;
             })
@@ -2875,47 +2954,16 @@ export function createFerrumAdminClient(
             });
           read = await backendPending;
         }
-        if (read.payload === null) {
+        if (read.index === null) {
           return emptyBackendState(read.failure.reason);
         }
 
-        const body = read.payload;
-        const rawBreakers = Array.isArray(body.circuit_breakers) ? body.circuit_breakers : [];
-        const breakers: EdgeCircuitBreaker[] = [];
-        for (const entry of rawBreakers) {
-          if (typeof entry !== 'object' || entry === null) continue;
-          const breaker = entry as Record<string, unknown>;
-          if (breaker.proxy_id !== proxyId) continue;
-          if (!namespaceMatches(breaker.namespace)) continue;
-          if (typeof breaker.state !== 'string') continue;
-          breakers.push(breaker as unknown as EdgeCircuitBreaker);
-        }
-
-        const healthCheck = body.health_check;
-        const rawTargets =
-          typeof healthCheck === 'object' &&
-          healthCheck !== null &&
-          Array.isArray((healthCheck as Record<string, unknown>).unhealthy_targets)
-            ? ((healthCheck as Record<string, unknown>).unhealthy_targets as unknown[])
-            : [];
-        const unhealthyTargets: EdgeUnhealthyTarget[] = [];
-        for (const entry of rawTargets) {
-          if (typeof entry !== 'object' || entry === null) continue;
-          const target = entry as Record<string, unknown>;
-          if (!namespaceMatches(target.namespace)) continue;
-          // Only `proxy_id`-keyed entries are attributable. Nexus publishes a
-          // direct backend on the proxy and never creates an Edge `upstream`,
-          // so an `upstream_id`-keyed ejection belongs to a resource an
-          // operator built by hand and cannot be pinned to this API.
-          if (target.proxy_id !== proxyId) continue;
-          unhealthyTargets.push(target as unknown as EdgeUnhealthyTarget);
-        }
-
+        const { breakers, unhealthyTargets, uptimeSeconds } = read.index;
         return {
           available: true,
-          breakers,
-          unhealthyTargets,
-          uptimeSeconds: numberAt(body.gateway, 'uptime_seconds'),
+          breakers: [...(breakers.get(proxyId) ?? [])],
+          unhealthyTargets: [...(unhealthyTargets.get(proxyId) ?? [])],
+          uptimeSeconds,
         };
       },
     },

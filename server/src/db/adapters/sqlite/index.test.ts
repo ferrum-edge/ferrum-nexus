@@ -1353,7 +1353,7 @@ describe('sqlite store', () => {
       let settled = 0;
       const calls = [
         store.applications.findById(newId()),
-        store.apiViewers.listApiIdsByUser(newId()),
+        store.apiViewers.listApiIdsByUser(newId(), [newId()]),
       ].map((call) => call.finally(() => (settled += 1)));
       await new Promise((resolve) => setImmediate(resolve));
       assert.equal(settled, 0, 'both calls wait for the open transaction');

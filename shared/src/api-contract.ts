@@ -78,7 +78,11 @@ import type {
 
 /** Query parameters accepted by every list endpoint. */
 export interface ListQuery {
-  /** Page size; clamped to `[1, MAX_PAGE_SIZE]`, defaults to `DEFAULT_PAGE_SIZE`. */
+  /**
+   * Page size; clamped to `[1, MAX_PAGE_SIZE]`, defaults to `DEFAULT_PAGE_SIZE`.
+   * `GET /api/users`, `/api/apis`, `/api/grants` and `/api/credentials` also
+   * accept `0`, which answers with `total` and no items.
+   */
   limit?: number;
   /** Zero-based row offset. */
   offset?: number;
@@ -1389,6 +1393,12 @@ export interface ListNotificationsQuery extends ListQuery {
 /** `GET /api/notifications` */
 export interface ListNotificationsResponse extends Paginated<Notification> {
   /** Count of unread notifications, for the header bell badge. */
+  unread_count: number;
+}
+
+/** `GET /api/notifications/unread-count` */
+export interface UnreadNotificationCountResponse {
+  /** Count of the caller's unread notifications, for the header bell badge. */
   unread_count: number;
 }
 
