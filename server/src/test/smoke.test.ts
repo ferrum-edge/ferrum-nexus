@@ -64,7 +64,7 @@ import {
   type RequestContext,
 } from '../auth/service.js';
 import { loadConfig } from '../config/index.js';
-import { latestMessagesPipeline } from '../db/adapters/mongodb/index.js';
+import { latestMessagesPipeline, latestRequestsPipeline } from '../db/adapters/mongodb/index.js';
 import { createStore } from '../db/index.js';
 import type {
   ApiProxyReference,
@@ -2828,6 +2828,40 @@ function runSmokeSuite(label: string, makeStore: () => Promise<SmokeTarget>): vo
       const stored = await store.grants.findById(grant.id);
       assert.equal(stored?.status, 'revoked');
       assert.equal(stored?.revoked_by, null, 'the losing revocation wrote nothing');
+    });
+
+    it('accessRequests: listLatestForUser reads one row per requested API, for one user', async () => {
+      const owner = await makeUser({ role: 'provider' });
+      const client = await makeUser();
+      const stranger = await makeUser();
+      const busy = await makeApi(owner.id);
+      const unasked = await makeApi(owner.id);
+      const offPage = await makeApi(owner.id);
+      const request = (apiId: string, userId: string, ageSeconds: number) =>
+        store.accessRequests.create({
+          api_id: apiId,
+          user_id: userId,
+          justification: 'history',
+          status: 'denied',
+          created_at: isoInSeconds(-ageSeconds),
+        });
+      // Inserted out of order, so neither insertion nor storage order helps.
+      await request(busy.id, client.id, 40);
+      const newest = await request(busy.id, client.id, 10);
+      await request(busy.id, client.id, 30);
+      await request(offPage.id, client.id, 5);
+      const theirs = await request(busy.id, stranger.id, 1);
+
+      const latest = (userId: string, apiIds: string[]) =>
+        store.accessRequests.listLatestForUser(userId, apiIds);
+      assert.deepEqual(await latest(client.id, [busy.id, unasked.id, newId()]), [newest]);
+      assert.deepEqual(await latest(client.id, [busy.id, busy.id]), [newest], 'one row, not two');
+      assert.deepEqual(await latest(stranger.id, [busy.id, unasked.id]), [theirs]);
+      assert.deepEqual(await latest(client.id, [unasked.id]), []);
+      assert.deepEqual(
+        await store.transaction((tx) => tx.accessRequests.listLatestForUser(client.id, [busy.id])),
+        [newest],
+      );
     });
 
     it('accessRequests: listLatestForUser carries the application and breaks ties by id', async () => {
@@ -6181,6 +6215,82 @@ describe('mongodb newest-message index', () => {
         .explain('executionStats');
       assert.equal(plan.executionStats?.totalDocsExamined, 1);
       assert.match(JSON.stringify(plan.queryPlanner?.winningPlan), IX_MESSAGES_THREAD_LATEST);
+    } finally {
+      try {
+        await mongo.connect();
+        await mongo.db(database).dropDatabase();
+      } finally {
+        await mongo.close();
+        await store.close();
+      }
+    }
+  });
+});
+
+describe('mongodb newest-request index', () => {
+  if (mongoUrl === undefined || mongoUrl.trim() === '') {
+    it('skipped — set NEXUS_TEST_MONGO_URL to run', { skip: 'NEXUS_TEST_MONGO_URL is not set' });
+    return;
+  }
+
+  it("reads an account's newest request per API through ix_access_requests_user_api_latest", async () => {
+    const database = throwawayDbName();
+    const url = withDatabase(mongoUrl, database);
+    const store = createStore(testConfig('mongodb', url));
+    const mongo = new MongoClient(url);
+    try {
+      await store.init();
+      await store.migrate();
+      await mongo.connect();
+      const client = await store.users.create({
+        email: `${newId()}@example.test`,
+        password_hash: 'scrypt:16384:8:1:c2FsdA==:aGFzaA==',
+        display_name: 'Index User',
+        role: 'client',
+        status: 'active',
+        email_verified: false,
+      });
+      const apiIds: string[] = [];
+      for (let index = 0; index < 2; index += 1) {
+        const api = await store.apis.create({
+          name: 'Index API',
+          slug: `index-${newId()}`,
+          owner_user_id: client.id,
+          namespace: 'nexus',
+          version: '1.0.0',
+          spec_format: 'openapi',
+          requestable: true,
+          auth_plugin: 'key_auth',
+          status: 'published',
+          visibility: 'public',
+        });
+        apiIds.push(api.id);
+        for (let age = 30; age > 0; age -= 1) {
+          await store.accessRequests.create({
+            api_id: api.id,
+            user_id: client.id,
+            justification: `History ${age}`,
+            status: 'denied',
+            created_at: isoInSeconds(-age),
+          });
+        }
+      }
+
+      const plan = await mongo
+        .db(database)
+        .collection('apis')
+        .aggregate(latestRequestsPipeline(client.id, apiIds))
+        .explain('executionStats');
+      const stages = (plan.stages ?? []) as Document[];
+      const lookupStage = stages.find((stage) => '$lookup' in stage);
+      assert.ok(lookupStage, JSON.stringify(plan));
+      assert.ok(
+        (lookupStage.indexesUsed as string[] | undefined)?.includes(
+          'ix_access_requests_user_api_latest',
+        ),
+        JSON.stringify(lookupStage),
+      );
+      assert.equal(lookupStage.totalDocsExamined, 2, 'one request read per API');
     } finally {
       try {
         await mongo.connect();

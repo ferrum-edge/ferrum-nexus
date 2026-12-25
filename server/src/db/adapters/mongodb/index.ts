@@ -1511,9 +1511,20 @@ export interface MongoMigration extends Migration {
 
 /**
  * The MongoDB forward migrations, in id order, one per migration id the SQL
- * dialects ship in `db/migrations/`. Empty in the 1.0 baseline.
+ * dialects ship in `db/migrations/`.
  */
-export const MONGO_MIGRATIONS: readonly MongoMigrationStep[] = [];
+export const MONGO_MIGRATIONS: readonly MongoMigrationStep[] = [
+  {
+    id: '016_access_requests_latest',
+    indexes: [
+      {
+        collection: COLLECTIONS.accessRequests,
+        name: 'ix_access_requests_user_api_latest',
+        key: { user_id: 1, api_id: 1, created_at: -1, _id: -1 },
+      },
+    ],
+  },
+];
 
 /**
  * Comparable form of a list of indexes. A key becomes an ordered list of
@@ -1649,6 +1660,33 @@ export function latestMessagesPipeline(threadIds: readonly string[]): Document[]
         let: { threadId: '$_id' },
         pipeline: [
           { $match: { $expr: { $eq: ['$thread_id', '$$threadId'] } } },
+          { $sort: NEWEST_FIRST },
+          { $limit: 1 },
+        ],
+        as: 'latest',
+      },
+    },
+    { $unwind: '$latest' },
+    { $replaceRoot: { newRoot: '$latest' } },
+  ];
+}
+
+/**
+ * The aggregation behind `accessRequests.listLatestForUser`, run on `apis`: the
+ * same shape as {@link latestMessagesPipeline}, one newest-request lookup per
+ * API, each a single seek of `ix_access_requests_user_api_latest`. An API the
+ * user never asked for is dropped by the `$unwind`. Exported so the smoke
+ * suite can explain the exact production pipeline.
+ */
+export function latestRequestsPipeline(userId: string, apiIds: readonly string[]): Document[] {
+  return [
+    { $match: { _id: { $in: [...apiIds] } } },
+    {
+      $lookup: {
+        from: COLLECTIONS.accessRequests,
+        let: { apiId: '$_id' },
+        pipeline: [
+          { $match: { user_id: userId, $expr: { $eq: ['$api_id', '$$apiId'] } } },
           { $sort: NEWEST_FIRST },
           { $limit: 1 },
         ],
@@ -3240,16 +3278,8 @@ class MongoStore implements NexusStore {
 
     listLatestForUser: async (userId, apiIds) => {
       if (apiIds.length === 0) return [];
-      const docs = await this.col(COLLECTIONS.accessRequests)
-        .aggregate(
-          [
-            { $match: { user_id: userId, api_id: { $in: apiIds } } },
-            { $sort: { created_at: -1, _id: -1 } },
-            { $group: { _id: '$api_id', doc: { $first: '$$ROOT' } } },
-            { $replaceRoot: { newRoot: '$doc' } },
-          ],
-          this.opts,
-        )
+      const docs = await this.col(COLLECTIONS.apis)
+        .aggregate(latestRequestsPipeline(userId, apiIds), this.opts)
         .toArray();
       return docs.map((doc) => mapAccessRequest(doc as Row));
     },

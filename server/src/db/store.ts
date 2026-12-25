@@ -1338,7 +1338,11 @@ export interface AccessRequestRepo {
   ): Promise<AccessRequestRecord | null>;
   /** Newest request regardless of status — drives the catalog `access_state`. */
   findLatestByApiAndUser(apiId: Uuid, userId: Uuid): Promise<AccessRequestRecord | null>;
-  /** Newest request per API for one user, for a page of catalog rows. */
+  /**
+   * Newest request per API for one user, for a page of catalog rows. Ties on
+   * `created_at` go to the larger id; an API without a request has no row, and
+   * the rows come in no particular order.
+   */
   listLatestForUser(userId: Uuid, apiIds: Uuid[]): Promise<AccessRequestRecord[]>;
   count(filter: AccessRequestFilter): Promise<number>;
   /** Cascade helper for API deletion. */
