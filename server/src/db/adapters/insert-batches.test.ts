@@ -16,9 +16,24 @@ describe('insertBatches', () => {
   });
 
   it('splits on encoded bytes, not characters', () => {
-    // Two bytes each in UTF-8: two rows fill a batch exactly.
-    const half = 'é'.repeat(INSERT_BATCH_MAX_BYTES / 4);
+    // Two bytes each in UTF-8, and eight for the value: two rows fill a batch.
+    const half = 'é'.repeat((INSERT_BATCH_MAX_BYTES / 2 - 8) / 2);
     assert.deepEqual(sizes([[half], [half], [half]]), [2, 1]);
+    assert.deepEqual(sizes([[half], [`${half}x`]]), [1, 1]);
+  });
+
+  it('counts every bound value, nulls included', () => {
+    const half = 'x'.repeat(INSERT_BATCH_MAX_BYTES / 2 - 8);
+    assert.deepEqual(sizes([[half], [half, null]]), [1, 1]);
+  });
+
+  it('keeps 100 long notices inside a 128 KiB packet', () => {
+    const rows = Array.from({ length: 100 }, () => ['x'.repeat(1_400), null]);
+    const batches = insertBatches(rows);
+    assert.equal(batches.flat().length, rows.length);
+    for (const batch of batches) {
+      assert.ok(Buffer.byteLength(batch.flat().join('')) <= 64 * 1024);
+    }
   });
 
   it('sends a row larger than the limit alone rather than refusing it', () => {

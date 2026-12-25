@@ -2,25 +2,31 @@
  * Splitting a bulk insert into multi-row statements every SQL engine accepts.
  *
  * PostgreSQL and MySQL allow 65,535 bound parameters in one statement, SQLite
- * 32,766 (999 in old builds), and MySQL refuses a statement larger than its
- * `max_allowed_packet`, which an operator may have set as low as a few MiB.
- * Both bounds below stay well inside all of them. The caller runs the batches
- * in one transaction, so splitting never makes a bulk insert partial.
+ * 32,766 (999 in old builds). MySQL also refuses a packet larger than its
+ * `max_allowed_packet`: 64 MiB by default, but an operator may set it as low as
+ * 1 KiB. The byte bound is fixed rather than read from the server, so it fits
+ * any limit of 128 KiB or more; below that, a batch can be refused where its
+ * rows one by one would not be. The caller runs the batches in one transaction,
+ * so splitting never makes a bulk insert partial.
  */
 
 /** Rows per statement: 900 parameters for a nine-column table. */
 export const INSERT_BATCH_MAX_ROWS = 100;
 
 /** Bytes of bound values per statement. One larger row still goes out, alone. */
-export const INSERT_BATCH_MAX_BYTES = 256 * 1024;
+export const INSERT_BATCH_MAX_BYTES = 64 * 1024;
 
-/** What a number, boolean or null counts for; none takes more on the wire. */
-const SCALAR_BYTES = 8;
+/**
+ * Counted for every bound value, whatever its type: a number, boolean or null
+ * takes no more on the wire, nor do a string's type and length prefix.
+ */
+const VALUE_BYTES = 8;
 
 function rowBytes(row: readonly unknown[]): number {
   let bytes = 0;
   for (const value of row) {
-    bytes += typeof value === 'string' ? Buffer.byteLength(value, 'utf8') : SCALAR_BYTES;
+    bytes += VALUE_BYTES;
+    if (typeof value === 'string') bytes += Buffer.byteLength(value, 'utf8');
   }
   return bytes;
 }
