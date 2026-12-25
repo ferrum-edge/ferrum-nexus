@@ -5,11 +5,7 @@ import type { Notification } from '@ferrum-nexus/shared';
 import { formatRelative } from '../../lib/format';
 import { cn } from '../../lib/cn';
 import { notificationIcon } from '../../lib/notification-icons';
-import {
-  useMarkNotificationsRead,
-  useNotifications,
-  useUnreadNotificationCount,
-} from '../../hooks/useNotifications';
+import { useMarkNotificationsRead, useNotificationBell } from '../../hooks/useNotifications';
 import { Button } from '../ui/Button';
 import { EmptyState } from '../ui/EmptyState';
 import { Icon } from '../ui/Icon';
@@ -19,14 +15,14 @@ import { LoadingPanel } from '../ui/Spinner';
 /**
  * Header bell: unread badge plus a dropdown of the latest notifications.
  *
- * The unread count is its own query, polled whether the menu is open or closed,
- * and the badge's only source. The list loads and polls only while it is open.
+ * Closed, it polls the unread count alone; open, it polls the list instead. Each
+ * list that loads also sets the count, so the badge, the menu header and "Mark
+ * all read" agree with the rows shown, and closing the menu keeps that count.
  */
 export function NotificationsBell(): ReactElement {
   const [open, setOpen] = useState(false);
   const navigate = useNavigate();
-  const count = useUnreadNotificationCount();
-  const query = useNotifications({ limit: 10 }, open, 0);
+  const { count, list: query } = useNotificationBell(open);
   const markRead = useMarkNotificationsRead();
 
   const items: Notification[] = query.data?.items ?? [];
@@ -72,7 +68,7 @@ export function NotificationsBell(): ReactElement {
               <span className="rounded-full bg-accent-soft px-2 py-0.5 text-[0.7rem] font-medium text-accent-text tabular-nums">
                 {unread} unread
               </span>
-            ) : count.isLoading ? null : (
+            ) : count.data === undefined ? null : (
               <span className="text-xs text-fg-subtle">All caught up</span>
             )}
           </div>

@@ -121,7 +121,7 @@ describe('notifications bell', () => {
     expect(await screen.findByText('All caught up')).toBeInTheDocument();
   });
 
-  it('polls the count throughout and the list only while open', async () => {
+  it('polls only the count while closed and only the list while open', async () => {
     vi.useFakeTimers();
     const { unmount } = renderPage(<NotificationsBell />);
     await tick(5);
@@ -143,8 +143,9 @@ describe('notifications bell', () => {
     expect(screen.getByText('Notification 2')).toBeInTheDocument();
     await tick(NOTIFICATION_POLL_MS);
     expect(notificationsApi.list).toHaveBeenCalledTimes(2);
-    expect(notificationsApi.unreadCount).toHaveBeenCalledTimes(3);
+    expect(notificationsApi.unreadCount).toHaveBeenCalledTimes(2);
 
+    // Closing reads the count at once, then polls it again.
     fireEvent.click(bell());
     await tick(NOTIFICATION_POLL_MS + 5);
     expect(notificationsApi.list).toHaveBeenCalledTimes(2);
@@ -166,6 +167,65 @@ describe('notifications bell', () => {
     await tick(NOTIFICATION_POLL_MS * 2);
     expect(notificationsApi.list).not.toHaveBeenCalled();
     expect(notificationsApi.unreadCount).not.toHaveBeenCalled();
+  });
+
+  it('agrees with a list that shows a notification newer than the count', async () => {
+    const arrived = notifications.slice(0, 1);
+    notifications = [];
+    renderPage(<NotificationsBell />);
+    await waitFor(() => expect(notificationsApi.unreadCount).toHaveBeenCalledTimes(1));
+    await act(async () => undefined);
+    expect(bell()).toHaveAccessibleName('Notifications');
+
+    // It arrives after the count was read and before the menu opens. The list
+    // counts every unread notification, not only the rows on its page.
+    notifications = arrived;
+    vi.mocked(notificationsApi.list).mockResolvedValueOnce({
+      items: arrived,
+      total: 12,
+      unread_count: 12,
+    });
+    fireEvent.click(bell());
+    expect(await screen.findByText('Notification 1')).toBeInTheDocument();
+    expect(await screen.findByText('12 unread')).toBeInTheDocument();
+    expect(bell()).toHaveAccessibleName('Notifications, 12 unread');
+    expect(screen.queryByText('All caught up')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Mark all read' })).toBeEnabled();
+    expect(notificationsApi.unreadCount).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the count from the list on closing, whatever the count read does', async () => {
+    const old = deferred<UnreadNotificationCountResponse>();
+    vi.mocked(notificationsApi.unreadCount).mockReturnValueOnce(old.promise);
+    renderPage(<NotificationsBell />);
+    await waitFor(() => expect(notificationsApi.unreadCount).toHaveBeenCalledTimes(1));
+    fireEvent.click(bell());
+    expect(await screen.findByText('2 unread')).toBeInTheDocument();
+    // A count read from before the menu opened answers late.
+    await act(async () => old.resolve({ unread_count: 0 }));
+    expect(bell()).toHaveAccessibleName('Notifications, 2 unread');
+
+    vi.mocked(notificationsApi.unreadCount).mockRejectedValueOnce(new Error('offline'));
+    fireEvent.click(bell());
+    expect(bell()).toHaveAccessibleName('Notifications, 2 unread');
+    await waitFor(() => expect(notificationsApi.unreadCount).toHaveBeenCalledTimes(2));
+    await act(async () => undefined);
+    expect(bell()).toHaveAccessibleName('Notifications, 2 unread');
+  });
+
+  it('drops a list still loading when the menu closes', async () => {
+    const late = deferred<ListNotificationsResponse>();
+    vi.mocked(notificationsApi.list).mockReturnValueOnce(late.promise);
+    renderPage(<NotificationsBell />);
+    await screen.findByRole('button', { name: 'Notifications, 2 unread' });
+    const old: ListNotificationsResponse = { items: notifications, total: 2, unread_count: 2 };
+    fireEvent.click(bell());
+    await waitFor(() => expect(notificationsApi.list).toHaveBeenCalledTimes(1));
+    notifications = notifications.map((item) => ({ ...item, read_at: CREATED_AT }));
+    fireEvent.click(bell());
+    expect(await screen.findByRole('button', { name: 'Notifications' })).toBeInTheDocument();
+    await act(async () => late.resolve(old));
+    expect(bell()).toHaveAccessibleName('Notifications');
   });
 
   it('updates the badge and the list after reading one notification', async () => {
