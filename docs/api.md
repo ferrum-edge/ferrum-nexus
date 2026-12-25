@@ -2051,13 +2051,17 @@ from the targets:
 
 - `type`, `enum` and `required` are compared as in any schema. A name either
   target lists in its own `required`, and a `type` on one side only that both
-  targets' own `type` already implies, are left out.
+  targets' own `type` already implies, are left out. Any other `type` difference
+  beside a target with `oneOf`, `anyOf` or `allOf` makes the result incomplete.
 - `properties` or `items` that differ make the result incomplete, since the
   target may restrict the same members. Where both sides have the keyword, the
   two are compared as well.
 - Any other keyword that differs (`allOf`, `not`, `const`, `minLength`, …) makes
   the result incomplete. Annotations such as `description` and `x-` extensions
   never count.
+- `properties`, `items`, `oneOf`, `anyOf` and `allOf` written the same on both
+  sides are still followed, since a `$ref` inside them may lead to a component
+  that changed.
 
 `x-` extensions in `responses` are not read as statuses. A component that is
 the boolean schema `true` is compared as `{}`, and one that is `false` as
@@ -2072,9 +2076,14 @@ the comparison met a difference it cannot judge:
 - a required name that gains or loses its declaration in a schema whose
   `allOf`, `additionalProperties` or `patternProperties` may already restrict
   its value, or that stops being required beside an `allOf` as it is declared;
+- a schema with a keyword the comparison does not read (`const`, `pattern`,
+  `minimum`, …) against an omitted schema (a required name that gains or loses
+  its declaration, `items`, a media type's `schema`) or a component that is
+  `true`;
 - a `oneOf` entry whose `$ref` starts or stops leading to a boolean schema, or
   an inline `true` against an untyped schema with other keywords;
-- schemas nested more than 200 levels deep across references;
+- schemas nested more than 200 levels deep across references, or a chain of more
+  than 32 schema `$ref`s;
 - the budget below running out, or a path item that cannot be followed.
 
 The comparison reads types (with `nullable`), properties, `required` (including
@@ -2104,7 +2113,9 @@ Some of what it does report needs reading with care:
   accepts more.
 - A change inside one `oneOf` entry is classified as if the entry stood alone.
   Restricting a read schema's entry can also make a value that matched two
-  entries match one, which the `oneOf` then accepts for the first time.
+  entries match one, which the `oneOf` then accepts for the first time, and
+  relaxing a sent schema's entry, also inside a component it references, can
+  make a value match two entries, which the `oneOf` then refuses.
 - A media type is compared by its own `schema`, the one the gateway enforces
   and the catalog shows; a `$ref` on the media type is followed only when it
   has no `schema`, to the first object along it that has one. A media type

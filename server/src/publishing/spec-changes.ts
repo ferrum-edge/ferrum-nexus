@@ -206,6 +206,12 @@ const ANNOTATIONS: ReadonlySet<string> = new Set([
   'xml',
 ]);
 
+/** The keywords the comparison reads that hold other schemas. */
+const HOLDS_SCHEMAS: ReadonlySet<string> = new Set(['properties', 'items', ...COMPOSITIONS]);
+
+/** Every keyword the comparison of two schemas reads. */
+const READ_KEYWORDS = new Set(['type', 'nullable', 'enum', 'required', ...HOLDS_SCHEMAS]);
+
 /** Whether an untyped schema speaks of an object's members. */
 function untypedWithMembers(schema: Record<string, unknown>): boolean {
   if (own(schema, 'type') !== undefined) return false;
@@ -651,9 +657,9 @@ export function compareSpecRevisions(
   };
   const assertionKeys = new WeakMap<object, readonly string[]>();
 
-  /** The keywords beside a schema's `$ref` that may restrict its value. */
-  const assertionsOf = (side: Side, schema: unknown): readonly string[] => {
-    if (!siblingsApply[side] || !isRecord(schema)) return [];
+  /** The keywords of a schema that may restrict its value. */
+  const assertionsIn = (schema: unknown): readonly string[] => {
+    if (!isRecord(schema)) return [];
     let keys = assertionKeys.get(schema);
     if (!keys) {
       const all = Object.keys(schema);
@@ -664,10 +670,21 @@ export function compareSpecRevisions(
     return keys;
   };
 
+  /** Those beside its `$ref`, where the document's version lets them count. */
+  const assertionsOf = (side: Side, schema: unknown): readonly string[] =>
+    siblingsApply[side] ? assertionsIn(schema) : [];
+
+  /** For a schema compared with one that allows any value: every keyword counts. */
+  const requireAllRead = (schema: unknown): void => {
+    if (assertionsIn(schema).some((key) => !READ_KEYWORDS.has(key))) unjudged = true;
+  };
+
   /** Where a reference leads: the first link with assertions beside it, or the end. */
   interface Followed {
     link: Record<string, unknown> | null;
     end: unknown;
+    /** Lookups it takes to get there. */
+    hops: number;
   }
   const followed = { before: new Map<string, Followed>(), after: new Map<string, Followed>() };
 
@@ -681,14 +698,23 @@ export function compareSpecRevisions(
       visited.push(next);
       const target = resolveOpenApiPointer(side === 'before' ? before : after, next);
       const onward = refOf(target);
-      if (onward === null) found = { link: null, end: target };
+      if (onward === null) found = { link: null, end: target, hops: 0 };
       else if (isRecord(target) && assertionsOf(side, target).length > 0) {
-        found = { link: target, end: undefined };
+        found = { link: target, end: undefined, hops: 0 };
       } else next = onward;
     }
-    if (!found) return { link: null, end: undefined };
-    for (const link of visited) followed[side].set(link, found);
-    return found;
+    // Only what is within the hop limit from a reference is kept for it, so the
+    // answer does not depend on which one was followed first.
+    if (found) {
+      let { hops } = found;
+      for (const link of visited.reverse()) {
+        hops += 1;
+        if (hops <= MAX_OPENAPI_REF_HOPS) followed[side].set(link, { ...found, hops });
+      }
+    }
+    const read = followed[side].get(ref);
+    if (!read) unjudged = true;
+    return read ?? { link: null, end: undefined, hops: 0 };
   };
 
   /** Whether two values are written the same; every part looked at is charged. */
@@ -705,9 +731,10 @@ export function compareSpecRevisions(
     }
     if (!isRecord(left) || !isRecord(right)) return false;
     const keys = Object.keys(left);
-    spend(Math.ceil(keys.length / ENTRIES_PER_UNIT));
+    const others = Object.keys(right).length;
+    spend(Math.ceil((keys.length + others) / ENTRIES_PER_UNIT));
     return (
-      keys.length === Object.keys(right).length &&
+      keys.length === others &&
       keys.every((key) => Object.hasOwn(right, key) && sameValue(left[key], right[key]))
     );
   };
@@ -938,7 +965,11 @@ export function compareSpecRevisions(
       fromTypes.length === toTypes.length && fromTypes.every((type, i) => type === toTypes[i]);
     // An untyped schema is read as an object once it has `properties`; one that
     // so far only named members in `required` did not change its type by that.
-    if (!sameTypes && !(untypedWithMembers(left) && untypedWithMembers(right))) {
+    const declaresMembers =
+      [...fromTypes, ...toTypes].join() === 'object' &&
+      untypedWithMembers(left) &&
+      untypedWithMembers(right);
+    if (!sameTypes && !declaresMembers) {
       record(place, 'schema_type_changed', typeChangeSeverity(fromTypes, toTypes, direction), {
         schemaPath: path,
         from: describeTypes(fromTypes),
@@ -1095,9 +1126,9 @@ export function compareSpecRevisions(
    * Compare what is written beside two references, whose targets are compared
    * as a component. Both hold together, so a sibling that accepts less can
    * only make the whole accept less. `type`, `enum` and `required` are judged
-   * alone, bar what a target already says; a member or item schema may
-   * interact with the target's, and other assertions are not read, so those
-   * make the comparison incomplete.
+   * alone, bar what a target already says; a member or item schema that
+   * differs may interact with the target's, and other assertions are not read,
+   * so those make the comparison incomplete.
    */
   const compareSiblings = (
     left: Record<string, unknown>,
@@ -1122,10 +1153,22 @@ export function compareSpecRevisions(
     };
     const from: Record<string, unknown> = {};
     const to: Record<string, unknown> = {};
+    // Written the same, but a reference inside may lead to something else.
+    const sameFrom: Record<string, unknown> = {};
+    const sameTo: Record<string, unknown> = {};
+    const composed = targets.some(
+      (target) => target && COMPOSITIONS.some((key) => own(target, key) !== undefined),
+    );
     for (const key of keys) {
       const earlier = siblingsApply.before ? own(left, key) : undefined;
       const later = siblingsApply.after ? own(right, key) : undefined;
-      if (sameValue(earlier, later)) continue;
+      if (sameValue(earlier, later)) {
+        if (HOLDS_SCHEMAS.has(key)) {
+          sameFrom[key] = earlier;
+          sameTo[key] = later;
+        }
+        continue;
+      }
       const oneSided = earlier === undefined || later === undefined;
       if (key === 'required') {
         if (earlier !== undefined) from.required = requiredBeyondTargets(left);
@@ -1136,6 +1179,11 @@ export function compareSpecRevisions(
           (target) => target && own(target, 'type') !== undefined && covers(types, typesOf(target)),
         );
         if (oneSided && said) continue;
+        if (composed) {
+          // The composition may already say it.
+          unjudged = true;
+          continue;
+        }
         from.type = earlier;
         to.type = later;
       } else if (key === 'enum') {
@@ -1149,6 +1197,7 @@ export function compareSpecRevisions(
       }
     }
     compareResolved(from, to, place, path, direction);
+    compareResolved(sameFrom, sameTo, place, path, direction);
   };
 
   /** Compare two schemas as written, to a bounded depth across references. */
@@ -1160,8 +1209,10 @@ export function compareSpecRevisions(
     direction: Direction,
   ): void => {
     schemaDepth += 1;
-    if (schemaDepth > MAX_SPEC_DEPTH) unjudged = true;
-    else compareWritten(left, right, place, path, direction);
+    if (schemaDepth > MAX_SPEC_DEPTH) {
+      spend(1);
+      unjudged = true;
+    } else compareWritten(left, right, place, path, direction);
     schemaDepth -= 1;
   };
 
@@ -1214,6 +1265,8 @@ export function compareSpecRevisions(
       }
       return;
     }
+    if (omittedSchemas.has(from)) requireAllRead(to);
+    if (omittedSchemas.has(to)) requireAllRead(from);
     compareResolved(from, to, place, path, direction);
   };
 
@@ -1262,6 +1315,8 @@ export function compareSpecRevisions(
         continue;
       }
       // `true` accepts what `{}` does.
+      if (from === true) requireAllRead(to);
+      if (to === true) requireAllRead(from);
       compareResolved(
         from === true ? {} : from,
         to === true ? {} : to,

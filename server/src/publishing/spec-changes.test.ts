@@ -2009,6 +2009,104 @@ describe('consumer-facing revision comparison: siblings, booleans and requiredne
     assert.deepEqual(incomplete(sent(true), sent({ enum: ['a'] })), []);
   });
 
+  it('is incomplete where a boolean target gains an assertion it does not read (#902)', () => {
+    for (const build of [sent, read]) {
+      const any = build(ORDER, { Order: true });
+      const nothing = build(ORDER, { Order: { not: {} } });
+      assert.deepEqual(incomplete(any, nothing), []);
+      assert.deepEqual(incomplete(nothing, any), []);
+      assert.deepEqual(changes(any, build(ORDER, { Order: { title: 'Any' } })), []);
+    }
+  });
+
+  it('applies the reference hop limit whatever is read first (#902)', () => {
+    const build = (end: boolean, xFirst: boolean): Document => {
+      const schemas: Document = { A33: end };
+      for (let index = 1; index <= 32; index += 1) {
+        schemas[`A${index}`] = { $ref: `#/components/schemas/A${index + 1}` };
+      }
+      const x = { '/x': operation({ $ref: '#/components/schemas/A1' }, {}) };
+      const y = { '/y': operation({}, { $ref: '#/components/schemas/A2' }) };
+      return document(xFirst ? { ...x, ...y } : { ...y, ...x }, { schemas });
+    };
+    for (const xFirst of [true, false]) {
+      // `A1` is 33 lookups from the end, one too many; `A2` is 32.
+      assert.deepEqual(incomplete(build(true, xFirst), build(false, xFirst)), [
+        'non_breaking | schema_type_changed | (component) | response | #/components/schemas/A2 | ',
+      ]);
+    }
+  });
+
+  it('charges the keys of both sides of a sibling (#902)', () => {
+    const wide: Document = {};
+    for (let index = 0; index < 20_000; index += 1) wide[`k${index}`] = 0;
+    const cost = (from: Document, to: Document): number => {
+      const counters = stats();
+      const schemas = { Order: {} };
+      compareSpecRevisions(
+        sent({ ...ORDER, const: from }, schemas),
+        sent({ ...ORDER, const: to }, schemas),
+        { stats: counters },
+      );
+      return counters.units;
+    };
+    assert.ok(cost({}, wide) >= 20_000 / 16);
+    assert.ok(cost(wide, {}) >= 20_000 / 16);
+  });
+
+  it('charges every entry it meets at the depth limit (#902)', () => {
+    const cost = (entries: number): number => {
+      const list = { allOf: Array.from({ length: entries }, () => ({})) };
+      const schemas: Document = {};
+      for (let index = 0; index < 300; index += 1) {
+        const next = { $ref: `#/components/schemas/A${index + 1}` };
+        const inner = { type: 'array', items: next, ...list };
+        schemas[`A${index}`] = { type: 'array', items: inner, ...list };
+      }
+      schemas.A300 = {};
+      const first = { $ref: '#/components/schemas/A0' };
+      const counters = stats();
+      const report = compareSpecRevisions(
+        sent(first, schemas),
+        sent({ type: 'array', items: first, ...list }, schemas),
+        { stats: counters },
+      );
+      assert.equal(report.complete, false);
+      return counters.units;
+    };
+    // The 200 levels, the last one included, each pay for their extra entries.
+    assert.ok(cost(11) - cost(1) >= 200 * 10);
+  });
+
+  it('is incomplete where `type` appears beside a composed target (#902)', () => {
+    const schemas = {
+      Order: { allOf: [{ $ref: '#/components/schemas/Base' }] },
+      Base: { type: 'object' },
+    };
+    assert.deepEqual(
+      incomplete(sent(ORDER, schemas), sent({ ...ORDER, type: 'object' }, schemas)),
+      [],
+    );
+  });
+
+  it('follows references inside siblings written the same (#902)', () => {
+    const child = { $ref: '#/components/schemas/Child' };
+    for (const sibling of [
+      { properties: { child } },
+      { items: child },
+      { oneOf: [child] },
+      { anyOf: [child] },
+      { allOf: [child] },
+    ]) {
+      const build = (type: string): Document =>
+        sent({ ...ORDER, ...sibling }, { Order: {}, Child: { type } });
+      assert.deepEqual(changes(build('string'), build('integer')), [
+        'breaking | schema_type_changed | (component) | request | #/components/schemas/Child | ',
+      ]);
+      assert.deepEqual(changes(build('string'), build('string')), []);
+    }
+  });
+
   it('never calls a boolean change inside `oneOf` safe (#902)', () => {
     const oneOf = (entry: unknown): Document => ({ oneOf: [{ type: 'string' }, entry] });
     // Every string now matches two entries.
@@ -2052,6 +2150,33 @@ describe('consumer-facing revision comparison: siblings, booleans and requiredne
       `non_breaking | schema_property_removed | ${SENT} | id`,
       `non_breaking | schema_type_changed | ${SENT} | id`,
     ]);
+  });
+
+  it('is incomplete where a declaration restricts a required name unread (#903)', () => {
+    const named = { type: 'object', required: ['id'] };
+    for (const limit of [{ const: 1 }, { pattern: '^a' }, { minimum: 1 }]) {
+      const declared = { ...named, properties: { id: limit } };
+      const target = { ...named, properties: { id: ORDER } };
+      assert.deepEqual(incomplete(sent(named), sent(declared)), [
+        `non_breaking | schema_property_added | ${SENT} | id`,
+      ]);
+      assert.deepEqual(incomplete(read(declared), read(named)), [
+        `non_breaking | schema_property_removed | ${READ} | id`,
+      ]);
+      incomplete(sent(named, { Order: limit }, '3.0.3'), sent(target, { Order: limit }, '3.0.3'));
+    }
+  });
+
+  it('still reports `nullable` on an untyped schema with properties (#903)', () => {
+    const plain = { properties: { id: {} } };
+    const schemas = {};
+    const report = compareSpecRevisions(
+      sent({ ...plain, nullable: true }, schemas, '3.0.3'),
+      sent(plain, schemas, '3.0.3'),
+    );
+    assert.deepEqual(lines(report), [`breaking | schema_type_changed | ${SENT} | `]);
+    assert.equal(report.changes[0]?.from, 'null | object');
+    assert.equal(report.changes[0]?.to, 'object');
   });
 
   it('is incomplete where another keyword may say the same of a required name (#903)', () => {
