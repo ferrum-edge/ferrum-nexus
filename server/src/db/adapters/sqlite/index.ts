@@ -2392,23 +2392,23 @@ class SqliteStore implements NexusStore {
 
     listLatestForUser: async (userId, apiIds) => {
       if (apiIds.length === 0) return [];
-      // One newest-first index seek per API (`ix_access_requests_user_api_latest`),
-      // ties on `created_at` broken by id, rather than ranking every request
-      // the user ever made for these APIs.
+      // One row per API — the newest request the user made for it. The window
+      // breaks a `created_at` tie by id, as the other adapters do; a
+      // `MAX(created_at) … GROUP BY` would pick an arbitrary row of the tie.
       const rows = queryAll(
         this.db,
-        `SELECT r.*
+        `SELECT id, api_id, user_id, application_id, justification, status, decided_by,
+                decided_at, decision_note, requested_tools_json, approved_tools_json, grant_id,
+                created_at, updated_at
          FROM (
-           SELECT (
-             SELECT q.id FROM access_requests AS q
-             WHERE q.user_id = ? AND q.api_id = a.id
-             ORDER BY q.created_at DESC, q.id DESC
-             LIMIT 1
-           ) AS latest_id
-           FROM apis AS a
-           WHERE a.id IN (${apiIds.map(() => '?').join(', ')})
-         ) AS l
-         JOIN access_requests AS r ON r.id = l.latest_id`,
+           SELECT r.*,
+                  ROW_NUMBER() OVER (
+                    PARTITION BY r.api_id ORDER BY r.created_at DESC, r.id DESC
+                  ) AS rn
+           FROM access_requests r
+           WHERE r.user_id = ? AND r.api_id IN (${apiIds.map(() => '?').join(', ')})
+         ) ranked
+         WHERE rn = 1`,
         [userId, ...apiIds],
       );
       return rows.map(mapAccessRequest);

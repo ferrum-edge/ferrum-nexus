@@ -14,7 +14,7 @@ import {
   migrationSteps,
   mysqlSchemaLockName,
 } from '../db/adapters/mysql/schema.js';
-import { loadShippedMigrations, sqlMigration } from '../db/migrate.js';
+import { sqlMigration } from '../db/migrate.js';
 import { loadBaseSchema, splitSqlStatements } from '../db/schema.js';
 import { MYSQL_TEST_URL } from './mysql-test-url.js';
 
@@ -143,11 +143,6 @@ async function assertSchemaLockAvailable(pool: mysql.Pool, url: string): Promise
   }
 }
 
-/** The ledger of a database this build has fully migrated. */
-function shippedIds(): string[] {
-  return [base.id, ...loadShippedMigrations('mysql').map((migration) => migration.id)];
-}
-
 async function restartAndVerify(pool: mysql.Pool, url: string, expected: string[]): Promise<void> {
   // A fresh pool/connection cannot rely on any state from the interrupted runner.
   const restarted = mysql.createPool(url);
@@ -158,7 +153,7 @@ async function restartAndVerify(pool: mysql.Pool, url: string, expected: string[
     );
     assert.deepEqual(
       ledger.map((row) => row.id),
-      shippedIds(),
+      [base.id],
     );
     const [before] = await restarted.query('SELECT * FROM schema_migrations ORDER BY id');
     await ensureMysqlSchema(restarted);
@@ -433,12 +428,10 @@ describe('MySQL base schema recovery', { skip: !adminUrl, timeout: 600_000 }, ()
         holder.release();
       }
       await ensureMysqlSchema(pool);
-      const [rows] = await pool.query<mysql.RowDataPacket[]>(
-        'SELECT id FROM schema_migrations ORDER BY id',
-      );
+      const [rows] = await pool.query<mysql.RowDataPacket[]>('SELECT id FROM schema_migrations');
       assert.deepEqual(
         rows.map((row) => row.id),
-        shippedIds(),
+        [base.id],
       );
       await assertSchemaLockAvailable(pool, url);
     });

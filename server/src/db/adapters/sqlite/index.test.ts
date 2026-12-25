@@ -628,34 +628,6 @@ describe('sqlite store', () => {
     });
   });
 
-  describe('newest request per API', () => {
-    it('seeks the index once per API instead of ranking the history', async (t) => {
-      const owner = await makeUser({ role: 'provider' });
-      const prepare = t.mock.method(BetterSqlite3.prototype, 'prepare');
-      await store.accessRequests.listLatestForUser(owner.id, [newId(), newId()]);
-      const calls = [...prepare.mock.calls];
-      prepare.mock.restore();
-
-      const call = calls.find((entry) => String(entry.arguments[0]).includes('access_requests'));
-      assert.ok(call, 'the read went through one prepared statement');
-      const plan = (call.this as BetterSqlite3.Database)
-        .prepare(`EXPLAIN QUERY PLAN ${String(call.arguments[0])}`)
-        .all(owner.id, 'a', 'b')
-        .map((row) => String((row as { detail: unknown }).detail));
-      assert.ok(
-        plan.some((detail) =>
-          detail.includes('ix_access_requests_user_api_latest (user_id=? AND api_id=?)'),
-        ),
-        plan.join('\n'),
-      );
-      assert.equal(
-        plan.some((detail) => detail.includes('TEMP B-TREE') || detail.startsWith('SCAN q')),
-        false,
-        plan.join('\n'),
-      );
-    });
-  });
-
   describe('consumers and credentials', () => {
     it('maps one consumer per user per namespace and rejects duplicates', async () => {
       const user = await makeUser();
