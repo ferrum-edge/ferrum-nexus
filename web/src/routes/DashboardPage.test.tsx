@@ -42,6 +42,7 @@ const state = vi.hoisted(() => ({
   session: { canProvider: true, canAdmin: true },
   queries: {} as Record<string, unknown>,
   apiQueries: [] as unknown[],
+  limits: {} as Record<string, number | undefined>,
 }));
 
 vi.mock('@tanstack/react-router', () => ({
@@ -51,29 +52,47 @@ vi.mock('../stores/auth', () => ({
   useAuth: () => ({ user: { display_name: 'Ada' }, ...state.session }),
 }));
 vi.mock('../hooks/useAccessRequests', () => ({
-  useAccessRequests: (query: { mine?: boolean }) =>
-    query.mine ? state.queries.myRequests : state.queries.providerRequests,
+  useAccessRequests: (query: { mine?: boolean; limit?: number }) => {
+    state.limits[query.mine ? 'myRequests' : 'providerRequests'] = query.limit;
+    return query.mine ? state.queries.myRequests : state.queries.providerRequests;
+  },
 }));
-vi.mock('../hooks/useGrants', () => ({ useGrants: () => state.queries.myGrants }));
+vi.mock('../hooks/useGrants', () => ({
+  useGrants: (query: { limit?: number }) => {
+    state.limits.myGrants = query.limit;
+    return state.queries.myGrants;
+  },
+}));
 vi.mock('../hooks/useCredentials', () => ({
-  useCredentials: () => state.queries.myCredentials,
+  useCredentials: (query: { limit?: number }) => {
+    state.limits.myCredentials = query.limit;
+    return state.queries.myCredentials;
+  },
 }));
 vi.mock('../hooks/useApis', () => ({
-  useApis: (query: unknown) => {
+  useApis: (query: { limit?: number }) => {
+    state.limits.allApis = query.limit;
     state.apiQueries.push(query);
     return state.queries.allApis;
   },
-  useMyApis: (query: unknown) => {
-    state.apiQueries.push({ ...(query as object), mine: true });
+  useMyApis: (query: { limit?: number }) => {
+    state.limits.providerApis = query.limit;
+    state.apiQueries.push({ ...query, mine: true });
     return state.queries.providerApis;
   },
 }));
-vi.mock('../hooks/useUsers', () => ({ useUsers: () => state.queries.allUsers }));
+vi.mock('../hooks/useUsers', () => ({
+  useUsers: (query: { limit?: number }) => {
+    state.limits.allUsers = query.limit;
+    return state.queries.allUsers;
+  },
+}));
 vi.mock('../hooks/useAuditLogs', () => ({ useAuditLogs: () => state.queries.recentAudit }));
 
 beforeEach(() => {
   state.session = { canProvider: true, canAdmin: true };
   state.apiQueries = [];
+  state.limits = {};
   state.queries = {
     myRequests: loaded(),
     providerRequests: loaded(),
@@ -127,4 +146,26 @@ it('counts only published APIs as live', () => {
   expect(
     state.apiQueries.every((query) => (query as { status?: string }).status === 'published'),
   ).toBe(true);
+});
+
+it('asks for the total alone where no panel shows the rows', () => {
+  state.queries.myGrants = { ...loaded(), data: { items: [], total: 7 } };
+  render(<DashboardPage />);
+  expect(state.limits).toEqual({
+    myRequests: 5,
+    providerRequests: 5,
+    myGrants: 0,
+    myCredentials: 0,
+    providerApis: 0,
+    allUsers: 0,
+    allApis: 0,
+  });
+  expect(screen.getByText('Active grants').previousElementSibling).toHaveTextContent('7');
+});
+
+it('still asks for the credential rows a client sees in a panel', () => {
+  state.session = { canProvider: false, canAdmin: false };
+  render(<DashboardPage />);
+  expect(state.limits.myCredentials).toBe(5);
+  expect(state.limits.myGrants).toBe(0);
 });

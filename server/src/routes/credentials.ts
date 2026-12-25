@@ -25,7 +25,7 @@ import type { ApplicationsService } from '../applications/service.js';
 import { CREDENTIAL_TYPES, type CredentialsService } from '../credentials/service.js';
 import { clientIp, requireAuth, requireAuthHook } from '../middleware/auth-plugin.js';
 import { parseOrThrow } from '../middleware/error-handler.js';
-import { idParamSchema, listOptions, listQuerySchema } from './common.js';
+import { countableListQuerySchema, idParamSchema, listOptions } from './common.js';
 
 /** Services this route plugin needs. */
 export interface CredentialsRoutesOptions {
@@ -34,7 +34,7 @@ export interface CredentialsRoutesOptions {
   applications: ApplicationsService;
 }
 
-const listCredentialsQuery = listQuerySchema.extend({
+const listCredentialsQuery = countableListQuerySchema.extend({
   status: z.enum(['active', 'retiring', 'revoked']).optional(),
   /** Admin-only: inspect somebody else's credential metadata. */
   user_id: z.string().trim().min(1).max(64).optional(),

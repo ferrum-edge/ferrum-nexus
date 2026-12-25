@@ -573,6 +573,18 @@ export function createAccessService(deps: AccessServiceDeps): AccessService {
     });
   }
 
+  /** One page of grants, already scoped by `filter` to what `reader` may list. */
+  async function grantPage(
+    filter: GrantFilter,
+    reader: UserRecord,
+    options?: ListOptions,
+  ): Promise<Paginated<Grant>> {
+    // `limit=0` asks for the total alone, so no row is read or joined.
+    if (options?.limit === 0) return { items: [], total: await store.grants.count(filter) };
+    const page = await store.grants.list(filter, options);
+    return { items: await decorateGrants(page.items, reader), total: page.total };
+  }
+
   function validateToolSubset(api: ApiRecord, tools: string[] | null | undefined): void {
     if (tools == null) return;
     if (api.agents?.operations.some((tool) => !tool.id)) {
@@ -3580,15 +3592,14 @@ export function createAccessService(deps: AccessServiceDeps): AccessService {
       };
 
       if (filter.mine || !roleAtLeast(actor.role, 'provider')) {
-        const page = await store.grants.list({ ...base, user_id: actor.id }, options);
-        return { items: await decorateGrants(page.items, actor), total: page.total };
+        return grantPage({ ...base, user_id: actor.id }, actor, options);
       }
       if (roleAtLeast(actor.role, 'admin')) {
-        const page = await store.grants.list(
+        return grantPage(
           { ...base, ...(filter.user_id !== undefined ? { user_id: filter.user_id } : {}) },
+          actor,
           options,
         );
-        return { items: await decorateGrants(page.items, actor), total: page.total };
       }
 
       const owned = await store.apis.listIdsByOwner(actor.id);
@@ -3596,15 +3607,15 @@ export function createAccessService(deps: AccessServiceDeps): AccessService {
       if (base.api_id !== undefined && !owned.includes(base.api_id)) {
         throw forbidden('You do not own that API');
       }
-      const page = await store.grants.list(
+      return grantPage(
         {
           ...base,
           ...(base.api_id === undefined ? { api_ids: owned } : {}),
           ...(filter.user_id !== undefined ? { user_id: filter.user_id } : {}),
         },
+        actor,
         options,
       );
-      return { items: await decorateGrants(page.items, actor), total: page.total };
     },
   };
 }

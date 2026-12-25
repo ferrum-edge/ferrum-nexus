@@ -164,6 +164,7 @@ import {
   type SsoPublicConfigResponse,
   type StartSsoLinkResponse,
   type UnlinkUserIdentityResponse,
+  type UnreadNotificationCountResponse,
   type UpdateSsoSettingsRequest,
   type UpdateSsoSettingsResponse,
   type ListUserIdentitiesResponse,
@@ -677,6 +678,8 @@ export const threadsApi = {
 export const notificationsApi = {
   list: (query: ListNotificationsQuery = {}): Promise<ListNotificationsResponse> =>
     get<ListNotificationsResponse>('/notifications', { ...query }),
+  unreadCount: (): Promise<UnreadNotificationCountResponse> =>
+    get<UnreadNotificationCountResponse>('/notifications/unread-count'),
   markRead: (body: MarkNotificationsReadRequest): Promise<MarkNotificationsReadResponse> =>
     post<MarkNotificationsReadResponse>('/notifications/read', body),
 };

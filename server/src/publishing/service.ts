@@ -3259,6 +3259,8 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
         ...(filter.status !== undefined ? { status: filter.status } : {}),
         ...(filter.q !== undefined ? { q: filter.q } : {}),
       };
+      // `limit=0` asks for the total alone.
+      if (options?.limit === 0) return { items: [], total: await store.apis.count(storeFilter) };
       const [page, gatewayUrl] = await Promise.all([
         store.apis.list(storeFilter, options),
         settings.getGatewayPublicUrl(),

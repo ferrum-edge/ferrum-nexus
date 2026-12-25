@@ -424,6 +424,8 @@ export function createUsersService(deps: UsersServiceDeps): UsersService {
         ...(filter.org_id !== undefined ? { org_id: filter.org_id } : {}),
         ...(filter.q !== undefined ? { q: filter.q } : {}),
       };
+      // `limit=0` asks for the total alone.
+      if (options?.limit === 0) return { items: [], total: await store.users.count(storeFilter) };
       const page = await store.users.list(storeFilter, options);
       return { items: page.items.map(toPublicUser), total: page.total };
     },

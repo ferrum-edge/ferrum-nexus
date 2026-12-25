@@ -1391,8 +1391,9 @@ unknown exceptions get a generic message.
 
 Input is validated with zod through `parseOrThrow`, which turns a `ZodError`
 into `VALIDATION_FAILED` with per-field `details`. `routes/common.ts` coerces
-query strings once: `limit` must be in `[1, MAX_PAGE_SIZE]`, `offset` ≥ 0, and
-query booleans are normalised.
+query strings once: `limit` must be in `[1, MAX_PAGE_SIZE]` (the lists
+that answer a total alone also take `0`), `offset` ≥ 0, and query booleans are
+normalised.
 
 List endpoints return `{ items, total }` (`Paginated<T>`), where `total`
 ignores `limit`/`offset`. Visibility predicates are pushed into the query, not

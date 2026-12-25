@@ -35,7 +35,7 @@ import { parseOrThrow } from '../middleware/error-handler.js';
 import { setSessionCookies } from '../middleware/session-cookies.js';
 import type { SsoService } from '../sso/service.js';
 import { toTeardownState, type UsersService } from '../users/service.js';
-import { idParamSchema, listOptions, listQuerySchema } from './common.js';
+import { countableListQuerySchema, idParamSchema, listOptions, listQuerySchema } from './common.js';
 
 /** Services this route plugin needs. */
 export interface UsersRoutesOptions {
@@ -89,7 +89,7 @@ const updateNotificationPreferencesBody = z
   })
   .strict();
 
-const listUsersQuery = listQuerySchema.extend({
+const listUsersQuery = countableListQuerySchema.extend({
   role: z.enum(ROLE_ORDER).optional(),
   status: z.enum(['active', 'disabled']).optional(),
   org_id: z.string().trim().min(1).max(64).optional(),

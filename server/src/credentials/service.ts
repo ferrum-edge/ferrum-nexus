@@ -2726,6 +2726,10 @@ export function createCredentialsService(deps: CredentialsServiceDeps): Credenti
         // credentials. `undefined` lists every identity's.
         ...(filter.application_id !== undefined ? { application_id: filter.application_id } : {}),
       };
+      // `limit=0` asks for the total alone.
+      if (options?.limit === 0) {
+        return { items: [], total: await store.credentials.count(storeFilter) };
+      }
       return store.credentials.list(storeFilter, options);
     },
 

@@ -87,6 +87,12 @@ Every list endpoint accepts `limit` (integer, `1`–`200`, default `25`) and
 `total` counts every row matching the filters, ignoring `limit`/`offset`. Query
 booleans accept `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off`.
 
+`GET /api/users`, `GET /api/apis`, `GET /api/grants` and `GET /api/credentials`
+also accept `limit=0`, which answers `total` with an empty `items` and reads
+none of the listed rows. The total is scoped to the caller exactly as the list
+is, and `GET /api/users` still answers `pending_gateway_teardowns`. An empty
+`limit` is refused, not read as `0`.
+
 ### Rate limits
 
 Every limiter below is installed only when `NEXUS_RATE_LIMIT_ENABLED=true` (the
@@ -1082,6 +1088,15 @@ completed is treated as possibly breaking: its title ends `(could not fully
 compare)` unless it also named a breaking change, its body says the comparison
 was incomplete, and that ending likewise survives a rewrite or a coalesced
 revision that compared cleanly (`(breaking changes)` outranks it).
+
+### `GET /api/notifications/unread-count`
+
+_session_ — the caller's unread count alone, the same number as `unread_count`
+above. The header bell polls this for its badge.
+
+```json
+{ "unread_count": 3 }
+```
 
 ### `POST /api/notifications/read`
 
