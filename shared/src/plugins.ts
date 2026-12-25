@@ -241,7 +241,7 @@ const HEADER_VALUE_PATTERN = '[\\t\\u0020-\\u007E]*';
 /**
  * Header names Edge rejects for `correlation_id.header_name`.
  *
- * An exact copy of Edge's closed `RESERVED_HEADER_NAMES` set at `v1.2.0`
+ * An exact copy of Edge's closed `RESERVED_HEADER_NAMES` set at `v1.4.0`
  * (verified against vendored `vocabularies/reserved-header-names.json`),
  * lowercased in Edge's own order (`src/plugins/correlation_id.rs`).
  * {@link isGatewayOwnedConsumerHeader} covers the separate `x-consumer-*`
@@ -708,7 +708,7 @@ export const PROVIDER_PLUGINS: readonly ProviderPluginDescriptor[] = [
         item_pattern: '\\S(?:.*\\S)?',
         item_max_length: 200,
         // Edge's own default list (`default_blocked_patterns` in
-        // `src/plugins/bot_detection.rs`, verified at Edge v1.2.0),
+        // `src/plugins/bot_detection.rs`, verified at Edge v1.4.0),
         // so a config saved without the key opens showing what Edge enforces,
         // and an untouched save does not narrow it.
         default: [

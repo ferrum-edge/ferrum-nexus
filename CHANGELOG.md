@@ -7,6 +7,22 @@ notes remain at their respective git tags.
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-25
+
+`v1.4.0` is a minor release of Ferrum Nexus on the 1.x line. There is no `v1.3.0`:
+the number was skipped so that all Ferrum products share one version. It is paired
+with published Ferrum Edge `v1.4.0`
+([release](https://github.com/ferrum-edge/ferrum-edge/releases/tag/v1.4.0),
+source `51db83be5d135b3d0351914a5555d52622a98865`, image
+`ferrumedge/ferrum-edge:v1.4.0@sha256:PENDING-EDGE-1.4.0-IMAGE-DIGEST`)
+and signed contract release `contracts-edge-1.4.0`
+(`PENDING-CONTRACTS-1.4.0-COMMIT`). It adds no schema migrations. From `v1.2.0` on
+Edge `v1.2.0`, back up Nexus and Edge together, upgrade Edge in place (control
+plane first, then every data plane in the same window), run the migrate
+command and start Nexus; see
+[Upgrading to Edge v1.4.0](docs/operations.md#upgrading-to-edge-v140), which
+lists what to check first. It covers Edge `v1.2.1`, `v1.3.0` and `v1.4.0`.
+
 ### Added
 
 - `GET /api/notifications/unread-count` returns only the caller's unread
@@ -16,6 +32,17 @@ notes remain at their respective git tags.
 
 ### Changed
 
+- **Requires Ferrum Edge `v1.4.0`.** `release/compatibility.env` pins it, and
+  `contracts/ferrum-contracts/` is vendored again from `contracts-edge-1.4.0`
+  (157 pinned files). No contract schema has a new major, and the shapes Nexus
+  reads and the plugin configs it writes are unchanged. **Upgrade note:** Edge now
+  refuses some malformed messages, incomplete backend responses and backups that
+  `v1.2.0` accepted, and reports some failures under another `error_class`. The
+  changes that concern a portal are listed under
+  [Upgrading to Edge v1.4.0](docs/operations.md#upgrading-to-edge-v140).
+- The **Plugins** tab and the provider guide say that a saved plugin usually
+  reaches the data planes of a control-plane deployment within a few seconds.
+  Since Edge `v1.3.0` a control plane no longer waits for its next poll.
 - **Upgrade note:** the 2,000-character limit for an upstream URL now also
   applies to its normalized form, with the port written out and the path
   percent-encoded, when an API is published or updated or a document is uploaded.

@@ -483,9 +483,9 @@ nothing is saved.
 
 **Saved is not the same as serving everywhere.** A gateway that runs as one
 process applies a saved plugin at once. A gateway with a separate control plane
-and data planes applies it on each data plane at that data plane's next
-configuration sync (Edge polls for changes every 30 seconds by default), so for
-that window calls are still handled as before, while the card already shows
+and data planes usually applies it on each data plane within a few seconds,
+otherwise at the next configuration sync (every 30 seconds by default). Until
+then calls are still handled as before, while the card already shows
 **On**. A fixed wait is not proof: a data plane that missed a sync is later
 still. Where the plugin's absence is unsafe, check it on every data plane before
 callers rely on it, as below for idempotency keys.

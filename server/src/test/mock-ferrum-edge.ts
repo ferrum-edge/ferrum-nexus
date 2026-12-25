@@ -382,7 +382,7 @@ export interface MockFerrumEdge {
   setConsumerTagIssued(issued: boolean): void;
   /**
    * Whether `POST /plugins/config` for a proxy-scoped config also appends its
-   * association to that proxy's `plugins[]`, as Edge v1.2.0 does in the same
+   * association to that proxy's `plugins[]`, as Edge v1.4.0 does in the same
    * transaction (ferrum-edge #4611). Off by default, so most tests see the
    * association written by Nexus itself. `reset()` turns it off.
    */
@@ -1918,7 +1918,7 @@ export function createMockFerrumEdge(options: MockFerrumEdgeOptions): MockFerrum
     return {
       gateway: {
         mode: 'database',
-        ferrum_version: '1.2.0',
+        ferrum_version: '1.4.0',
         uptime_seconds: MOCK_GATEWAY_UPTIME_SECONDS,
         total_requests: totalRequests,
         proxy_count: proxies.size,
