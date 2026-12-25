@@ -172,6 +172,7 @@ import {
   type SqlTransactionRunner,
 } from './sql-common.js';
 import type { SchemaOptions } from '../migrate.js';
+import { joinedAccountRow, SESSION_WITH_USER_SQL } from './session-account.js';
 import { runWithTransactionRetry } from './transaction-retry.js';
 
 /* ── Row mappers ────────────────────────────────────────────────────────── */
@@ -1356,6 +1357,13 @@ export function createSqlRepos(exec: SqlExecutor, inTransaction: SqlTransactionR
     findByTokenHash: async (tokenHash) => {
       const row = await queryOne(exec, 'SELECT * FROM sessions WHERE token_hash = ?', [tokenHash]);
       return row ? mapSession(row) : null;
+    },
+
+    findByTokenHashWithUser: async (tokenHash) => {
+      const row = await queryOne(exec, SESSION_WITH_USER_SQL, [tokenHash]);
+      if (!row) return null;
+      const account = joinedAccountRow(row);
+      return { session: mapSession(row), user: account ? mapUser(account) : null };
     },
 
     touch: async (id, expiresAt) => {

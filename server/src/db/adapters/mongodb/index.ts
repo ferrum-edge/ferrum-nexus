@@ -2402,6 +2402,30 @@ class MongoStore implements NexusStore {
       return row ? mapSession(row) : null;
     },
 
+    findByTokenHashWithUser: async (tokenHash) => {
+      const docs = await this.col(COLLECTIONS.sessions)
+        .aggregate(
+          [
+            { $match: { token_hash: tokenHash } },
+            { $limit: 1 },
+            {
+              $lookup: {
+                from: COLLECTIONS.users,
+                localField: 'user_id',
+                foreignField: '_id',
+                as: 'account',
+              },
+            },
+          ],
+          this.opts,
+        )
+        .toArray();
+      const row = asRow(docs[0]);
+      if (!row) return null;
+      const [account] = row.account as Row[];
+      return { session: mapSession(row), user: account ? mapUser(account) : null };
+    },
+
     touch: async (id, expiresAt) => {
       await this.col(COLLECTIONS.sessions).updateOne(
         { _id: id },

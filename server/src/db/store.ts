@@ -945,11 +945,26 @@ export interface PasswordLockRepo {
   findByUser(userId: Uuid): Promise<PasswordLockRecord | null>;
 }
 
+/** A session and the account it belongs to, as one read found them. */
+export interface SessionWithUser {
+  session: SessionRecord;
+  user: UserRecord | null;
+}
+
 /** Browser sessions. */
 export interface SessionRepo {
   create(input: CreateInput<SessionRecord>): Promise<SessionRecord>;
   /** Primary auth lookup: the hashed cookie value. */
   findByTokenHash(tokenHash: string): Promise<SessionRecord | null>;
+  /**
+   * {@link SessionRepo.findByTokenHash} and the session's account in one read,
+   * for the hook every authenticated request goes through.
+   *
+   * `null` means no such session; `user: null` means the session exists but
+   * its account does not. Neither row is judged here: an expired session and a
+   * disabled account come back as stored.
+   */
+  findByTokenHashWithUser(tokenHash: string): Promise<SessionWithUser | null>;
   findById(id: Uuid): Promise<SessionRecord | null>;
   /** Sliding expiration: push `expires_at` forward on an authenticated request. */
   touch(id: Uuid, expiresAt: IsoTimestamp): Promise<void>;

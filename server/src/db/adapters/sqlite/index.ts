@@ -219,6 +219,7 @@ import {
   type Param,
   type Row,
 } from './sql.js';
+import { joinedAccountRow, SESSION_WITH_USER_SQL } from '../session-account.js';
 
 /* ── Row mappers ────────────────────────────────────────────────────────── */
 
@@ -1613,6 +1614,13 @@ class SqliteStore implements NexusStore {
     findByTokenHash: async (tokenHash) => {
       const row = queryOne(this.db, 'SELECT * FROM sessions WHERE token_hash = ?', [tokenHash]);
       return row ? mapSession(row) : null;
+    },
+
+    findByTokenHashWithUser: async (tokenHash) => {
+      const row = queryOne(this.db, SESSION_WITH_USER_SQL, [tokenHash]);
+      if (!row) return null;
+      const account = joinedAccountRow(row);
+      return { session: mapSession(row), user: account ? mapUser(account) : null };
     },
 
     touch: async (id, expiresAt) => {

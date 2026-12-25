@@ -274,6 +274,70 @@ describe('auth flow', () => {
     );
   });
 
+  it('resolves each session outcome from one fresh read per request', async () => {
+    const session = await harness.registerUser({ email: 'one-read@example.test' });
+    const { sessions, users } = harness.store;
+    const hash = createCrypto(TEST_SECRET_KEY).hashToken(session.sessionToken);
+    // An unmatched API path: the auth hook runs and nothing else reads the store.
+    const probe = (cookie: string) =>
+      harness.app.inject({ method: 'GET', url: '/api/nope', headers: { cookie } });
+    const me = () =>
+      harness.app.inject({
+        method: 'GET',
+        url: '/api/auth/me',
+        headers: { cookie: session.cookieHeader },
+      });
+    const original = {
+      joined: sessions.findByTokenHashWithUser,
+      session: sessions.findByTokenHash,
+      user: users.findById,
+    };
+    const reads: string[] = [];
+    sessions.findByTokenHashWithUser = (tokenHash) => {
+      reads.push('joined');
+      return original.joined(tokenHash);
+    };
+    sessions.findByTokenHash = (tokenHash) => {
+      reads.push('session');
+      return original.session(tokenHash);
+    };
+    users.findById = (id) => {
+      reads.push('user');
+      return original.user(id);
+    };
+    try {
+      await probe(session.cookieHeader);
+      await probe(session.cookieHeader);
+      assert.deepEqual(reads, ['joined', 'joined'], 'one read per request, never cached');
+      reads.length = 0;
+      await probe(`${SESSION_COOKIE}=unknown-token`);
+      assert.deepEqual(reads, ['joined'], 'an unknown token looks up no account');
+    } finally {
+      sessions.findByTokenHash = original.session;
+      users.findById = original.user;
+      sessions.findByTokenHashWithUser = original.joined;
+    }
+
+    // A role change shows on the very next request.
+    await harness.store.users.update(session.user.id, { role: 'provider' });
+    const changed = await me();
+    assert.equal(changed.statusCode, 200, changed.body);
+    assert.equal(changed.json<{ user: { role: string } }>().user.role, 'provider');
+
+    // A session whose account is missing is refused, and every session of that
+    // account id is dropped. (Foreign keys keep SQL from storing one.)
+    sessions.findByTokenHashWithUser = async (tokenHash) => {
+      const found = await original.joined(tokenHash);
+      return found && { ...found, user: null };
+    };
+    try {
+      assert.equal((await me()).statusCode, 401);
+    } finally {
+      sessions.findByTokenHashWithUser = original.joined;
+    }
+    assert.equal(await sessions.findByTokenHash(hash), null);
+  });
+
   it('exposes the public captcha configuration without auth', async () => {
     const response = await harness.app.inject({ method: 'GET', url: '/api/auth/captcha' });
     assert.equal(response.statusCode, 200);

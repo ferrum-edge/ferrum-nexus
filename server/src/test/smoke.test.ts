@@ -785,6 +785,50 @@ function runSmokeSuite(label: string, makeStore: () => Promise<SmokeTarget>): vo
       assert.equal(await store.sessions.delete(session.id), false);
     });
 
+    it('sessions: findByTokenHashWithUser returns the session and its current account', async () => {
+      const user = await makeUser({ role: 'provider' });
+      const session = await store.sessions.create({
+        token_hash: `joined-${newId()}`,
+        user_id: user.id,
+        csrf_token: 'csrf',
+        // Expired on purpose: the read reports rows, the caller judges them.
+        expires_at: isoInSeconds(-60),
+        ip: '127.0.0.1',
+        user_agent: 'smoke',
+      });
+      const read = () => store.sessions.findByTokenHashWithUser(session.token_hash);
+      assert.deepEqual(await read(), { session, user: await store.users.findById(user.id) });
+
+      // Always current: nothing is remembered between two reads.
+      const disabled = await store.users.update(user.id, { status: 'disabled', role: 'client' });
+      assert.equal(disabled?.status, 'disabled');
+      assert.deepEqual(await read(), { session, user: disabled });
+      assert.deepEqual(
+        await store.transaction((tx) => tx.sessions.findByTokenHashWithUser(session.token_hash)),
+        { session, user: disabled },
+      );
+
+      assert.equal(await store.sessions.findByTokenHashWithUser(`missing-${newId()}`), null);
+      await store.sessions.delete(session.id);
+      assert.equal(await read(), null);
+
+      // Only MongoDB, which has no foreign keys, can hold a session without
+      // its account; that is a different answer from no session at all.
+      if (store.driver === 'mongodb') {
+        const orphan = await store.sessions.create({
+          token_hash: `orphan-${newId()}`,
+          user_id: newId(),
+          csrf_token: 'csrf',
+          expires_at: isoInSeconds(60),
+        });
+        assert.deepEqual(await store.sessions.findByTokenHashWithUser(orphan.token_hash), {
+          session: orphan,
+          user: null,
+        });
+        await store.sessions.delete(orphan.id);
+      }
+    });
+
     it('sessions: bulk deletion by user and by expiry', async () => {
       const user = await makeUser();
       for (let i = 0; i < 3; i += 1) {
