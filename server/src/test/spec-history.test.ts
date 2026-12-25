@@ -310,6 +310,39 @@ describe('specification history, review and rollback', () => {
     assert.equal((await harness.store.apis.findById(routedId))?.ferrum_proxy_id, proxyId);
   });
 
+  it('restores a revision whose server URL is too long only once normalized (#917)', async () => {
+    const document = JSON.parse(V2) as Record<string, unknown>;
+    document.servers = [{ url: 'https://billing.example.com/'.padEnd(2_000, 'a') }];
+    const legacy = await harness.store.apiSpecs.create({
+      api_id: apiId,
+      version: '2.0.0',
+      raw_spec: JSON.stringify(document),
+      parsed_title: 'Billing API',
+      parsed_version: '2.0.0',
+      is_current: false,
+      created_by: provider.user.id,
+      rolled_back_from_id: null,
+    });
+    const review = await harness.authed(provider, {
+      method: 'GET',
+      url: `/api/apis/${apiId}/revisions/${legacy.id}/diff`,
+    });
+    assert.equal(review.statusCode, 200, review.body);
+    const restored = await harness.authed(provider, {
+      method: 'POST',
+      url: `/api/apis/${apiId}/revisions/${legacy.id}/rollback`,
+      payload: {},
+    });
+    assert.equal(restored.statusCode, 200, restored.body);
+    // The same document uploaded anew is held to the limit.
+    const uploaded = await harness.authed(provider, {
+      method: 'PUT',
+      url: `/api/apis/${apiId}/spec`,
+      payload: { spec: JSON.stringify(document) },
+    });
+    assert.equal(uploaded.statusCode, 400, uploaded.body);
+  });
+
   it('does not claim a rollback the gateway refused', async () => {
     const original = (await revisions()).items[0];
     assert.ok(original);

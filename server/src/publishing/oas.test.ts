@@ -274,8 +274,9 @@ describe('OpenAPI parsing', () => {
     const long = document(MAX_UPSTREAM_URL_LENGTH - 3);
     const failure = expectSpecInvalid(() => parseUploadedOpenApiSpec(long));
     assert.deepEqual(failure.details, { field: 'servers', limit: MAX_UPSTREAM_URL_LENGTH });
-    // One stored before the check existed still parses.
+    // One stored before the check existed still parses, and can be restored.
     assert.ok(parseOpenApiSpec(long).defaultUpstream);
+    assert.ok(parseUploadedOpenApiSpec(long, true).defaultUpstream);
   });
 
   it('reads title, version, description and path count out of YAML', () => {

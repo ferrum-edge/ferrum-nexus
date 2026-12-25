@@ -2046,10 +2046,13 @@ function lineCount(text: string): number {
  * pushes over that limit. The catalog still checks its own output for rows
  * stored before this check existed.
  *
+ * `retained` is for a rollback to a stored revision, whose server URL may
+ * predate the limit on the normalized form and is not checked against it.
+ *
  * @throws NexusError `SPEC_INVALID` with `reason: 'expanded_too_large'` for a
  * rendering past the limit, and everything {@link parseOpenApiSpec} throws
  */
-export function parseUploadedOpenApiSpec(text: string): ParsedSpec {
+export function parseUploadedOpenApiSpec(text: string, retained = false): ParsedSpec {
   const parsed = parseOpenApiSpec(text);
   // Strings from the document reach text columns (its `info`, operation paths
   // in change notices, …), and PostgreSQL cannot store U+0000. The upload text
@@ -2059,9 +2062,11 @@ export function parseUploadedOpenApiSpec(text: string): ParsedSpec {
   if (nul !== null) {
     throw specInvalid(`'${nul}' must not contain the NUL character (U+0000)`, { field: nul });
   }
-  // Checked on upload only: a stored document accepted before this check must
-  // still parse.
-  if (parsed.defaultUpstream && !isUpstreamUrlWithinLimit(parsed.defaultUpstream.url)) {
+  if (
+    !retained &&
+    parsed.defaultUpstream &&
+    !isUpstreamUrlWithinLimit(parsed.defaultUpstream.url)
+  ) {
     throw specInvalid(
       `The document's server URL must not exceed ${MAX_UPSTREAM_URL_LENGTH} characters once ` +
         'normalized (explicit port, percent-encoded path)',
