@@ -2545,6 +2545,18 @@ class SqliteStore implements NexusStore {
       return rows.map((row) => text(row.user_id));
     },
 
+    listActiveApiIds: async (userId, apiIds) => {
+      if (apiIds.length === 0) return [];
+      const rows = queryAll(
+        this.db,
+        `SELECT DISTINCT api_id FROM grants
+          WHERE user_id = ? AND status = 'active'
+            AND api_id IN (${apiIds.map(() => '?').join(', ')})`,
+        [userId, ...apiIds],
+      );
+      return rows.map((row) => text(row.api_id));
+    },
+
     count: async (filter) => {
       const where = grantWhere(filter).build();
       return queryCount(this.db, `SELECT COUNT(*) AS count FROM grants${where.sql}`, where.params);
@@ -4091,25 +4103,22 @@ function userWhere(filter: UserFilter): WhereBuilder {
 }
 
 /**
- * `owner OR granted OR openly listed` — {@link ApiViewerFilter} as one
- * parenthesised disjunction, so it ANDs cleanly with the other filters.
+ * `owner OR granted OR authorized OR openly listed` — {@link ApiViewerFilter}
+ * as one parenthesised disjunction, so it ANDs cleanly with the other filters.
  *
- * An empty grant list or visibility list simply drops its disjunct rather than
- * emitting `IN ()`, which is a syntax error.
+ * The grants and authorizations are subqueries on the viewer alone, not
+ * correlated with the row, so the server evaluates each once and the statement
+ * binds the same few parameters whatever the account holds. An empty
+ * visibility list drops its disjunct rather than emitting `IN ()`, which is a
+ * syntax error.
  */
 function apiViewerCondition(viewer: ApiViewerFilter): { sql: string; params: Param[] } {
-  const parts = ['owner_user_id = ?'];
-  const params: Param[] = [viewer.owner_user_id];
-  const granted = [...new Set(viewer.granted_api_ids)];
-  if (granted.length > 0) {
-    parts.push(`id IN (${granted.map(() => '?').join(', ')})`);
-    params.push(...granted);
-  }
-  const authorized = [...new Set(viewer.authorized_api_ids)];
-  if (authorized.length > 0) {
-    parts.push(`id IN (${authorized.map(() => '?').join(', ')})`);
-    params.push(...authorized);
-  }
+  const parts = [
+    'owner_user_id = ?',
+    "id IN (SELECT g.api_id FROM grants AS g WHERE g.user_id = ? AND g.status = 'active')",
+    'id IN (SELECT v.api_id FROM api_viewers AS v WHERE v.user_id = ?)',
+  ];
+  const params: Param[] = [viewer.user_id, viewer.user_id, viewer.user_id];
   const visibilities = [...new Set(viewer.open_visibilities)];
   if (visibilities.length > 0) {
     parts.push(`(status = ? AND visibility IN (${visibilities.map(() => '?').join(', ')}))`);

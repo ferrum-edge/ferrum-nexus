@@ -610,26 +610,16 @@ export interface UserFilter {
  * `visibility=internal` still sees only rows this clause admits.
  */
 export interface ApiViewerFilter {
-  /** Rows owned by this user pass whatever their status or visibility. */
-  owner_user_id: Uuid;
   /**
-   * Rows the viewer holds a grant on, which pass whatever their status.
+   * The viewer. Whatever their status or visibility, rows pass that this
+   * account owns, that any of its identities holds an **active** grant on, or
+   * whose documentation it was explicitly authorized to read (`api_viewers`).
    *
-   * Bounded by the viewer's own grants, and every id becomes one bound
-   * parameter — the reason it is a caller-supplied list rather than a join is
-   * that MongoDB has no cross-collection `find` filter.
+   * The adapter resolves all three inside the query, so nothing the account
+   * holds is loaded to browse one page. MongoDB, which has no cross-collection
+   * `find` filter, reads the matching API ids (and only those) first.
    */
-  granted_api_ids: readonly Uuid[];
-  /**
-   * Rows the viewer was explicitly authorized to *read* — `api_viewers`.
-   *
-   * Separate from {@link ApiViewerFilter.granted_api_ids} because the two are
-   * different permissions that happen to widen the same query: a grant lets an
-   * account call the API, an authorization only lets it read the
-   * documentation. Folding them into one list here would make the next reader
-   * of this filter believe a viewer holds a grant.
-   */
-  authorized_api_ids: readonly Uuid[];
+  user_id: Uuid;
   /** Any other row must carry this status… */
   open_status: ApiStatus;
   /** …and one of these visibilities. An empty list admits none of them. */
@@ -1408,6 +1398,12 @@ export interface GrantRepo {
    * identities, each once: one query for a batch of accounts.
    */
   listActiveHolders(apiId: Uuid, userIds: Uuid[]): Promise<Uuid[]>;
+  /**
+   * Which of `apiIds` the account holds an active grant on through any of its
+   * identities, each once: one query for a page of APIs, however many grants
+   * the account holds elsewhere.
+   */
+  listActiveApiIds(userId: Uuid, apiIds: Uuid[]): Promise<Uuid[]>;
   count(filter: GrantFilter): Promise<number>;
   /**
    * Grants in `status` per application, for a whole page of applications in

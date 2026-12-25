@@ -960,18 +960,20 @@ function userFilter(filter: UserFilter): Filter<NexusDoc> {
 }
 
 /**
- * `owner OR granted OR openly listed` — {@link ApiViewerFilter} as one `$or`.
+ * `owner OR granted OR authorized OR openly listed` — {@link ApiViewerFilter}
+ * as one `$or`. `admittedIds` are the granted and authorized API ids, read
+ * beforehand because a `find` filter cannot reach another collection.
  *
  * It is nested under `$and` by the caller rather than assigned to `query.$or`,
  * because the `q` search already claims that key and a document must satisfy
  * both.
  */
-function apiViewerCondition(viewer: ApiViewerFilter): Record<string, unknown> {
-  const parts: Record<string, unknown>[] = [{ owner_user_id: viewer.owner_user_id }];
-  const granted = [...new Set(viewer.granted_api_ids)];
-  if (granted.length > 0) parts.push({ _id: { $in: granted } });
-  const authorized = [...new Set(viewer.authorized_api_ids)];
-  if (authorized.length > 0) parts.push({ _id: { $in: authorized } });
+function apiViewerCondition(
+  viewer: ApiViewerFilter,
+  admittedIds: readonly string[],
+): Record<string, unknown> {
+  const parts: Record<string, unknown>[] = [{ owner_user_id: viewer.user_id }];
+  if (admittedIds.length > 0) parts.push({ _id: { $in: admittedIds } });
   const visibilities = [...new Set(viewer.open_visibilities)];
   if (visibilities.length > 0) {
     parts.push({ status: viewer.open_status, visibility: { $in: visibilities } });
@@ -990,7 +992,8 @@ function applicationFilter(filter: ApplicationFilter): Filter<NexusDoc> {
   return query as Filter<NexusDoc>;
 }
 
-function apiFilter(filter: ApiFilter): Filter<NexusDoc> {
+/** `admittedIds` accompanies `visible_to`; see {@link apiViewerCondition}. */
+function apiFilter(filter: ApiFilter, admittedIds: readonly string[]): Filter<NexusDoc> {
   const conditions: Record<string, unknown>[] = [];
   const query: Record<string, unknown> = {};
   if (filter.owner_user_id !== undefined) query.owner_user_id = filter.owner_user_id;
@@ -1004,7 +1007,9 @@ function apiFilter(filter: ApiFilter): Filter<NexusDoc> {
     const match = containsInsensitive(filter.q.trim());
     conditions.push({ $or: [{ name: match }, { slug: match }, { description: match }] });
   }
-  if (filter.visible_to !== undefined) conditions.push(apiViewerCondition(filter.visible_to));
+  if (filter.visible_to !== undefined) {
+    conditions.push(apiViewerCondition(filter.visible_to, admittedIds));
+  }
   if (conditions.length > 0) query.$and = conditions;
   return query as Filter<NexusDoc>;
 }
@@ -1911,6 +1916,31 @@ class MongoStore implements NexusStore {
   }
 
   /**
+   * {@link apiFilter} with the viewer's granted and authorized API ids read
+   * for it. Resolved once per call, so a page and its total share one
+   * predicate; only `api_id` leaves the server.
+   */
+  private async apiQuery(filter: ApiFilter): Promise<Filter<NexusDoc>> {
+    const userId = filter.visible_to?.user_id;
+    if (userId === undefined) return apiFilter(filter, []);
+    const apiIds = async (name: string, query: Record<string, unknown>): Promise<string[]> => {
+      const docs = await this.col(name)
+        .find(query as Filter<NexusDoc>, { ...this.opts, projection: { _id: 0, api_id: 1 } })
+        .toArray();
+      return docs.map((doc) => str((doc as Row).api_id));
+    };
+    const reads = [
+      () => apiIds(COLLECTIONS.grants, { user_id: userId, status: 'active' }),
+      () => apiIds(COLLECTIONS.apiViewers, { user_id: userId }),
+    ] as const;
+    // A session runs one operation at a time.
+    const [granted, authorized] = this.session
+      ? [await reads[0](), await reads[1]()]
+      : await Promise.all([reads[0](), reads[1]()]);
+    return apiFilter(filter, [...new Set([...granted, ...authorized])]);
+  }
+
+  /**
    * Shared `{ items, total }` list implementation. `projection`, when given,
    * is applied on the server, so the fields it drops are never sent.
    */
@@ -2705,10 +2735,10 @@ class MongoStore implements NexusStore {
     },
 
     list: async (filter, options) =>
-      this.paginate(COLLECTIONS.apis, apiFilter(filter), NEWEST_FIRST, options, mapApi),
+      this.paginate(COLLECTIONS.apis, await this.apiQuery(filter), NEWEST_FIRST, options, mapApi),
 
     count: async (filter = {}) =>
-      this.col(COLLECTIONS.apis).countDocuments(apiFilter(filter), this.opts),
+      this.col(COLLECTIONS.apis).countDocuments(await this.apiQuery(filter), this.opts),
 
     listProxyReferences: async (options) => {
       const query: Record<string, unknown> = {
@@ -3397,6 +3427,16 @@ class MongoStore implements NexusStore {
         this.opts,
       );
       return found.map((userId) => str(userId));
+    },
+
+    listActiveApiIds: async (userId, apiIds) => {
+      if (apiIds.length === 0) return [];
+      const found = await this.col(COLLECTIONS.grants).distinct(
+        'api_id',
+        { user_id: userId, status: 'active', api_id: { $in: [...apiIds] } } as Filter<NexusDoc>,
+        this.opts,
+      );
+      return found.map((apiId) => str(apiId));
     },
 
     count: async (filter) =>
