@@ -1297,7 +1297,7 @@ patch applies nothing.
 | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `branding`     | `portal_name` (1–120); `logo_data_url` (base64 `data:image/…` URL, ≤ 512 KiB, nullable); `primary_color`, `accent_color` (`#rgb` or `#rrggbb`, stored lowercase `#rrggbb`; alpha and 5/7-digit forms are refused); `default_theme` (`dark`\|`light`\|`system`); `tagline` (≤ 280, nullable); `support_email` (email, nullable); `radius` (`none`\|`sm`\|`md`\|`lg`); `font_preset` (`system`\|`inter`\|`manrope`); `sidebar_style` (`surface`\|`contrast`); `login_layout` (`split`\|`centered`); `footer_text` (≤ 200, nullable); `footer_links` (≤ 5 × `{ label (1–60), url }`, `http(s)` only) |
 | `captcha`      | `enabled`; `provider` (`none`\|`recaptcha`\|`hcaptcha`\|`turnstile`); `site_key` (nullable); `secret_key` — **write-only**, stored AES-256-GCM encrypted, `null`/`""` clears; `captcha_token` — the activation self-test's proof (below)                                                                                                                                                                                                                                                                                                                                                          |
-| `smtp`         | `host`, `port` (1–65535), `secure`, `username`, `password` — **write-only**, encrypted, `null`/`""` clears — and `from_address` (≤ 320; exactly one RFC 5322 mailbox within SMTP's length limits, such as `name@example.com` or `Display Name <name@example.com>`, with a display name containing a comma quoted and no whitespace or comment around the address's `@` or dots; anything else is a `400 VALIDATION_FAILED`; `null`/`""` falls back to `NEXUS_EMAIL_FROM`; see [Email](operations.md#email))                                                                                       |
+| `smtp`         | `host`, `port` (1–65535), `secure`, `username`, `password` — **write-only**, encrypted, `null`/`""` clears — and `from_address` (≤ 320 Unicode code points after trimming, so an emoji counts as one; exactly one RFC 5322 mailbox within SMTP's length limits, such as `name@example.com` or `Display Name <name@example.com>`, with a display name containing a comma quoted and no whitespace or comment around the address's `@` or dots; anything else is a `400 VALIDATION_FAILED`; `null`/`""` falls back to `NEXUS_EMAIL_FROM`; see [Email](operations.md#email))                         |
 | `registration` | `open_registration`, `require_email_verification`, `allowed_roles` (array of roles)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | `gateway`      | `public_url` — absolute `http(s)` **origin** of the gateway's proxy listener, with no path, query or credentials; a trailing slash is stripped; `null`/`""` falls back to `FERRUM_GATEWAY_PUBLIC_URL`                                                                                                                                                                                                                                                                                                                                                                                             |
 
@@ -2007,25 +2007,49 @@ A schema is _sent_ when it is a parameter's or a request body's, and _read_
 when it is a response's. A change is `breaking` when a caller written against
 the previous revision may fail against the new one:
 
-| Kind                                                                | Breaking when                                                                           |
-| ------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
-| `operation_added`, `operation_deprecated`, `operation_undeprecated` | never                                                                                   |
-| `operation_removed`                                                 | always: requests to it may now fail                                                     |
-| `parameter_added`                                                   | the parameter is required (every `path` parameter is)                                   |
-| `parameter_removed`, `parameter_required`                           | always                                                                                  |
-| `parameter_optional`                                                | never                                                                                   |
-| `request_body_added`                                                | the body is required                                                                    |
-| `request_body_removed`, `request_body_required`                     | always                                                                                  |
-| `request_body_optional`, `response_added`                           | never                                                                                   |
-| `response_removed`                                                  | the status is a `2xx` success                                                           |
-| `media_type_added`                                                  | a parameter switches from `schema` to `content`, which changes how its value is written |
-| `media_type_removed`                                                | always                                                                                  |
-| `schema_type_changed`                                               | a sent schema accepts fewer types, or a read one more (`integer` to `number` widens)    |
-| `schema_property_added`                                             | a sent schema gains a required property                                                 |
-| `schema_property_removed`, `schema_property_optional`               | the schema is read                                                                      |
-| `schema_property_required`, `schema_enum_values_removed`            | the schema is sent                                                                      |
-| `schema_enum_values_added`                                          | the schema is read, or an enum now restricts a sent one                                 |
-| `schema_composition_changed`                                        | a sent schema accepts less, or a read one more; see below                               |
+| Kind                                                                | Breaking when                                                                                                    |
+| ------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `operation_added`, `operation_deprecated`, `operation_undeprecated` | never                                                                                                            |
+| `operation_removed`                                                 | always: requests to it may now fail                                                                              |
+| `parameter_added`                                                   | the parameter is required (every `path` parameter is)                                                            |
+| `parameter_removed`, `parameter_required`                           | always                                                                                                           |
+| `parameter_optional`                                                | never                                                                                                            |
+| `request_body_added`                                                | the body is required                                                                                             |
+| `request_body_removed`, `request_body_required`                     | always                                                                                                           |
+| `request_body_optional`, `response_added`                           | never                                                                                                            |
+| `response_removed`                                                  | the status is a `2xx` success                                                                                    |
+| `media_type_added`                                                  | a parameter switches from `schema` to `content`, which changes how its value is written                          |
+| `media_type_removed`                                                | always                                                                                                           |
+| `schema_type_changed`                                               | a sent schema accepts fewer types, or a read one more (`integer` to `number` widens), or one side cannot be read |
+| `schema_property_added`                                             | a sent schema gains a property that is required and was not before                                               |
+| `schema_property_removed`                                           | the schema is read, and no longer requires the property                                                          |
+| `schema_property_optional`                                          | the schema is read                                                                                               |
+| `schema_property_required`                                          | the schema is sent                                                                                               |
+| `schema_enum_values_added`, `from` absent (`null`)                  | the schema is read: an existing enum lists more values                                                           |
+| `schema_enum_values_added`, `from: "any value"`                     | the schema is sent: an enum now restricts what had none                                                          |
+| `schema_enum_values_removed`, `to` absent (`null`)                  | the schema is sent: an existing enum lists fewer values                                                          |
+| `schema_enum_values_removed`, `to: "any value"`                     | the schema is read: the whole enum is gone, so any value may come                                                |
+| `schema_composition_changed`                                        | a sent schema accepts less, or a read one more; see below                                                        |
+
+`"any value"` stands for a schema with no `enum`. Adding a whole `enum` narrows
+a schema and removing it widens it, the reverse of adding a value to an `enum`
+or removing one from it. Between two `enum` arrays only primitive values
+(strings, numbers, booleans and `null`) are compared; a change to an object or
+array value is not reported.
+
+`required` is compared whether or not the property is declared on either side. A
+name that was already required and is now declared too is a non-breaking
+`schema_property_added`, one that stays required and loses its declaration is a
+non-breaking `schema_property_removed`, and in both cases a declaration that
+restricts the value is also compared against "any value".
+
+From OpenAPI 3.1 on, keywords written beside a schema `$ref` apply together with
+its target. They are compared where they are written, under that operation, and
+reported only when they change what the two say together: a name added to
+`required` there is no change when the target already requires it. OpenAPI 3.0
+ignores them, and so does the comparison. The boolean schema `true` is compared
+as `{}`, and `false` as a schema that allows `nothing`. `x-` extensions
+in `responses` are not read as statuses.
 
 The comparison reads types (with `nullable`), properties, `required` (including
 names a schema requires without declaring them, as in
@@ -2083,8 +2107,11 @@ It is bounded however large the documents are:
   charges them less than the comparison reads them: a component reached from
   more than one of parameters, request bodies and responses; a request body or
   response written as a `$ref` and named by many operations; and enums longer
-  than 12 values. A comparison that runs out stops and reports
-  `complete: false`; it never blocks the publish.
+  than 12 values. So can very many `$ref`s with keywords beside them, each of
+  which reads up to 64 schemas of its target. A comparison that runs out stops
+  and reports `complete: false`; it never blocks the publish. References with
+  such keywords that lead back into each other more than 32 levels deep are cut
+  off and reported as incomplete too.
 - Provider-written strings in a change are cut to 200 characters.
 - A previous revision whose stored document no longer passes the upload checks
   is not compared at all: its summary is empty with `complete: false`.
@@ -2256,7 +2283,7 @@ the Edge proxy and plugins, then stores the API.
 | `slug`             | string                                      | optional, ≤ 60; normalized to lowercase letters, digits and single hyphens; derived from `name` when omitted                                           |
 | `description`      | string \| null                              | ≤ 4000; defaults to the spec's `info.description`                                                                                                      |
 | `version`          | string                                      | ≤ 60; defaults to the spec's `info.version`                                                                                                            |
-| `upstream_url`     | string                                      | ≤ 2000; optional when the document has a usable absolute `servers[].url`, and overrides it when given                                                  |
+| `upstream_url`     | string                                      | ≤ 2000 as written and once normalized (see below); optional when the document has a usable absolute `servers[].url`, and overrides it when given       |
 | `spec`             | string                                      | required — OpenAPI 3.x as JSON or YAML text, ≤ 2 MiB                                                                                                   |
 | `auth_plugin`      | `key_auth` \| `basic_auth` \| `jwt_auth`    | required                                                                                                                                               |
 | `requestable`      | boolean                                     | required — `true` attaches `access_control`                                                                                                            |
@@ -2325,7 +2352,12 @@ the Edge proxy and plugins, then stores the API.
   declares but no changed ones (or no operations at all when a stored document
   cannot be read even as data, for example one over the stored size limit).
 - A derived upstream URL, after server-variable expansion, must fit 2 000
-  characters (`details.limit: 2000`, naming the server).
+  characters (`details.limit: 2000`, naming the server), and so must its
+  normalized form, `scheme://host:port[/basePath]` with the port written out and
+  the path percent-encoded (`details.field: "servers"`). A typed `upstream_url`
+  is held to the same two limits on `POST` and `PATCH`, as
+  `400 VALIDATION_FAILED`, so the `upstream_url` a publish returns can be sent
+  back unchanged.
 - `routes` with no declared operation (`details.reason: "no_operations"`).
 
 YAML documents are read with the YAML 1.2 core schema, even when they declare
@@ -2632,10 +2664,14 @@ _provider_, owner or admin — publish a new spec revision. Body: `spec`
   is logged and never fails the publish, and on a graceful stop the server
   waits at most 10 seconds for it and skips the batches left; nothing retries
   them.
-- **Backend following.** The proxy is re-pointed at the new document's
-  `servers[0]` only when the API's `upstream_url` still equals the normalized
-  `servers[0]` of the previous revision (scheme, host, port and base path).
-  Otherwise `upstream_url` is treated as a pin and left alone.
+- **Backend following.** A document's server URL is its first usable absolute
+  `servers[].url` after variable expansion, not necessarily `servers[0]`:
+  relative entries and unresolved templates are skipped, in the old revision
+  and the new one alike. The proxy is re-pointed at the new document's server
+  URL only when the API's `upstream_url` still equals the normalized server URL
+  of the previous revision (scheme, host, port and base path). Otherwise
+  `upstream_url` is treated as a pin and left alone. A new document with no
+  usable server URL moves nothing.
 - A `routes` API has its document re-submitted to Edge, which regenerates the
   operation table (and applies any backend move) in one call. Portal plugin
   configs are untouched, so the API is never unauthenticated.
