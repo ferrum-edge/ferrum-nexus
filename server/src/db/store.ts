@@ -1097,6 +1097,11 @@ export interface ApiSpecRepo {
    * `(api_id, revision_seq)` turns two writers that raced for one position
    * into a `CONFLICT` rather than a tie — the same guard the concurrent
    * `is_current` swap already relies on.
+   *
+   * With `is_current: true` the new revision **is** the API's only current one
+   * once this resolves: the previous current revision is demoted, and stamped,
+   * in the same transaction. No other revision is written, so a caller never
+   * follows it with {@link ApiSpecRepo.setCurrent}.
    */
   create(input: CreateApiSpecInput): Promise<ApiSpecRecord>;
   findById(id: Uuid): Promise<ApiSpecRecord | null>;

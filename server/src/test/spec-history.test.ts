@@ -17,6 +17,8 @@
 import assert from 'node:assert/strict';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 
+import BetterSqlite3 from 'better-sqlite3';
+
 import type {
   DiffApiSpecResponse,
   GetApiRevisionDiffResponse,
@@ -129,6 +131,34 @@ describe('specification history, review and rollback', () => {
       assert.equal(item.rolled_back_from_id, null, 'neither of these is a rollback');
       assert.ok(item.created_at);
     }
+  });
+
+  it('publishes without rewriting the history behind the replaced revision', async (t) => {
+    const first = (await revisions()).items[0];
+    assert.ok(first);
+    await publishRevision(V2);
+    const settled = await harness.store.apiSpecs.findById(first.id);
+    assert.ok(settled);
+    // Past the millisecond the row was last stamped in.
+    await new Promise((resolve) => setTimeout(resolve, 5));
+
+    const prepare = t.mock.method(BetterSqlite3.prototype, 'prepare');
+    const { spec: published } = await publishRevision(V1);
+    const swaps = prepare.mock.calls
+      .map((call) => String(call.arguments[0]))
+      .filter((sql) => /UPDATE api_specs/.test(sql));
+    prepare.mock.restore();
+
+    assert.equal(swaps.length, 1, 'only the revision being replaced is demoted');
+    assert.deepEqual(await harness.store.apiSpecs.findById(first.id), settled);
+    assert.equal(published.is_current, true);
+    const page = await revisions();
+    assert.deepEqual(
+      page.items.filter((item) => item.is_current).map((item) => item.id),
+      [published.id],
+    );
+    const audited = await harness.auditRows(AuditAction.API_SPEC_UPDATE);
+    assert.ok(audited.some((entry) => entry.details.spec_id === published.id));
   });
 
   it('serves one retained revision’s document', async () => {

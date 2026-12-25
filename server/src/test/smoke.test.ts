@@ -1623,6 +1623,66 @@ function runSmokeSuite(label: string, makeStore: () => Promise<SmokeTarget>): vo
       assert.equal(await store.apiSpecs.deleteByApi(api.id), 2);
     });
 
+    it('apiSpecs: creating a current revision writes only it and the one it replaces', async () => {
+      const owner = await makeUser({ role: 'provider' });
+      const api = await makeApi(owner.id);
+      const then = '2026-01-01T00:00:00.000Z';
+      const publish = (repos: NexusStore, version: string, at?: string) =>
+        repos.apiSpecs.create({
+          api_id: api.id,
+          version,
+          raw_spec: `openapi: 3.1.0 # ${version}`,
+          is_current: true,
+          ...(at ? { created_at: at } : {}),
+        });
+      const first = await publish(store, '1', then);
+      await publish(store, '2', then);
+      const oldest = await store.apiSpecs.findById(first.id);
+      assert.ok(oldest);
+      assert.equal(oldest.is_current, false);
+      assert.equal(oldest.updated_at, then);
+
+      const third = await publish(store, '3');
+      assert.equal(third.is_current, true);
+      assert.deepEqual(await store.apiSpecs.findById(third.id), third);
+      assert.deepEqual(
+        await store.apiSpecs.findById(first.id),
+        oldest,
+        'older history is untouched',
+      );
+      const page = await store.apiSpecs.list({ api_id: api.id });
+      assert.deepEqual(
+        page.items.map((spec) => [spec.version, spec.is_current]),
+        [
+          ['3', true],
+          ['2', false],
+          ['1', false],
+        ],
+      );
+      assert.equal(page.items[1]?.updated_at, third.updated_at, 'the replaced one is stamped');
+
+      // Racing publishes: each lands whole or is refused, and one is current.
+      const racing = await Promise.allSettled(
+        ['4', '5', '6'].map((version) => store.transaction((tx) => publish(tx, version))),
+      );
+      const landed = racing.flatMap((result) =>
+        result.status === 'fulfilled' ? [result.value.id] : [],
+      );
+      for (const result of racing) {
+        if (result.status === 'fulfilled') continue;
+        const reason: unknown = result.reason;
+        assert.ok(isNexusError(reason) && reason.code === 'CONFLICT', String(reason));
+      }
+      assert.ok(landed.length > 0);
+      const after = await store.apiSpecs.list({ api_id: api.id });
+      assert.equal(after.total, 3 + landed.length, 'no accepted revision is lost');
+      assert.deepEqual(
+        after.items.filter((spec) => spec.is_current).map((spec) => spec.id),
+        after.items.slice(0, 1).map((spec) => spec.id),
+      );
+      assert.ok(landed.includes(after.items[0]!.id));
+    });
+
     it('apiSpecs: records the author and the revision a rollback restored', async () => {
       const owner = await makeUser({ role: 'provider' });
       const api = await makeApi(owner.id);
