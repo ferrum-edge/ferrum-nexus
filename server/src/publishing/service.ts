@@ -2836,7 +2836,7 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
 
     if (api.ferrum_proxy_id) await edge.assertBackendEgress();
 
-    const parsed = parseUploadedOpenApiSpec(specText);
+    const parsed = parseUploadedOpenApiSpec(specText, restoredFrom !== null);
     let previous = await store.apiSpecs.findCurrentByApi(api.id);
     const nextVersion = version?.trim() || parsed.version;
     const recordedProxyId = api.ferrum_proxy_id;

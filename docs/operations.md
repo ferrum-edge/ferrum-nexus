@@ -1284,9 +1284,10 @@ IPv4 address must be in brackets
 - Nexus first trims whitespace, line breaks included, from both ends of the
   value. What remains must be one line: a folded value (a line break inside it)
   is refused. Nexus limits that trimmed value, display name and comments
-  included, to 998 UTF-16 code units in `NEXUS_EMAIL_FROM` and 320 in the
-  settings field (a character outside the Basic Multilingual Plane, such as an
-  emoji, counts as two). These are input limits of its own, separate from
+  included, to 998 UTF-16 code units in `NEXUS_EMAIL_FROM` and to 320 Unicode
+  code points in the settings field. The units differ for a character outside
+  the Basic Multilingual Plane, such as an emoji: it counts as two towards 998
+  and as one towards 320. These are input limits of its own, separate from
   SMTP's. Each line of the `From:` header Nexus writes from it must fit 998
   octets. Nexus folds that header only at spaces and tabs (never at a Unicode
   space such as U+00A0, which stays as written), and non-ASCII names are

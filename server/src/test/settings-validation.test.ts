@@ -252,6 +252,30 @@ describe('strict settings route validation', () => {
     assert.deepEqual(await harness.auditRows(), auditBefore);
   });
 
+  it('limits the From address to 320 code points, not UTF-16 units (#912)', async () => {
+    const original = await harness.services.settings.getAdminSettings();
+    const save = (from_address: string | null) =>
+      harness.authed(founder, {
+        method: 'PUT',
+        url: '/api/admin/settings',
+        payload: { smtp: { from_address } } satisfies UpdateSettingsRequest,
+      });
+    const sender = (emoji: number): string => `${'\u{1f600}'.repeat(emoji)} <team@example.com>`;
+    try {
+      assert.equal([...sender(301)].length, 320);
+      assert.equal(sender(301).length, 621);
+      const saved = await save(sender(301));
+      assert.equal(saved.statusCode, 200, saved.body);
+      assert.equal(saved.json<AdminSettingsResponse>().smtp.from_address, sender(301));
+      const refused = await save(sender(302));
+      assert.equal(refused.statusCode, 400, refused.body);
+      assert.equal(refused.json<ApiErrorBody>().error.code, 'VALIDATION_FAILED');
+    } finally {
+      const restored = await save(original.smtp.from_address);
+      assert.equal(restored.statusCode, 200, restored.body);
+    }
+  });
+
   it('preserves omitted fields and secrets in valid partial edits', async () => {
     const before = await harness.services.settings.getAdminSettings();
     const secretRows = [

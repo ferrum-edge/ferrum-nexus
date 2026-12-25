@@ -433,7 +433,11 @@ export const MAX_OPENAPI_ENUM_CHIPS = 12;
  */
 export const MAX_SPEC_EXPANDED_BYTES = 2 * MAX_SPEC_BYTES;
 
-/** Maximum upstream URL length, whether typed or expanded from an OpenAPI server. */
+/**
+ * Maximum upstream URL length, whether typed or expanded from an OpenAPI
+ * server. It holds for the URL as written and as normalized; see
+ * `isUpstreamUrlWithinLimit`.
+ */
 export const MAX_UPSTREAM_URL_LENGTH = 2_000;
 
 /**
@@ -577,7 +581,8 @@ export const MAX_SPEC_KEY_UNITS = Math.ceil(MAX_SPEC_EXPANDED_BYTES / SPEC_KEY_C
  * more than one of parameters, request bodies and responses, compared once for
  * each but counted once; a request body or response written as a `$ref`,
  * counted once but compared under every operation that names it; and an enum
- * longer than the twelve values the viewer shows. A comparison that reaches
+ * longer than the twelve values the viewer shows. So can very many `$ref`s with
+ * keywords beside them. A comparison that reaches
  * the ceiling stops and reports itself as incomplete rather than running on,
  * never as having found nothing.
  */

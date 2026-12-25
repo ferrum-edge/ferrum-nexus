@@ -113,7 +113,9 @@ with `variables.env.default: prod` becomes `https://prod.api.example.com/v1`.
 Entries with unresolved variables are skipped. Relative URLs (`/v2`) have no
 origin to resolve against and are skipped too. If nothing usable remains,
 publishing fails and asks for `upstream_url`. The upstream, after expansion,
-may be at most 2,000 characters.
+may be at most 2,000 characters, both as written and once normalized: the portal
+writes the port out (`:443`) and percent-encodes special characters, and refuses
+a URL that only fits before that.
 
 Scheme, host, port and base path all come from that URL.
 
@@ -374,8 +376,8 @@ For a document declaring `GET /invoices` and `GET /invoices/{id}`, published at
   your listen path in the copy it gives the gateway, and removes `servers`
   overrides on paths, operations and reusable path items (they would otherwise
   make every operation answer `400`). Your stored document is unchanged, and
-  `servers[0]` still names the upstream. Servers inside operation callbacks are
-  left alone.
+  its first usable absolute `servers[].url` still names the upstream. Servers
+  inside operation callbacks are left alone.
 - **Recursive schemas are fine.** The gateway refuses to expand a schema that
   refers back to itself (a category tree, a threaded comment), even though
   `routes` never validates a schema. So when your document has such a
@@ -767,10 +769,27 @@ and every approved client. If the gateway refuses, nothing changes.
 
 An upload **can** move the gateway's backend. The rule:
 
-> Your API follows its document while its recorded upstream is still the
-> `servers[0].url` of the **previous** revision. Then any change to that URL
-> (scheme, host, port **or base path**) moves the backend. If the recorded
-> upstream is anything else, it is pinned and uploads never touch it.
+> A document's **server URL** is its first usable absolute `servers[].url`, the
+> one [publishing picks](#the-upstream): relative entries and entries with
+> unresolved variables are skipped, and variables are replaced with their
+> defaults. Your API follows its document while its recorded upstream is still
+> the server URL of the **previous** revision. Then a new revision whose server
+> URL differs (scheme, host, port **or base path**) moves the backend. If the
+> recorded upstream is anything else, it is pinned and uploads never touch it.
+
+The server URL is not always `servers[0]`. With
+
+```yaml
+servers:
+  - url: /v1
+  - url: https://first.example.com/pay
+```
+
+it is `https://first.example.com/pay`. Changing only the second entry to
+`https://second.example.com/v2` moves the backend there; changing only `/v1` to
+another relative URL moves nothing. Putting a usable absolute URL before the
+second entry moves the backend to that one. A revision with no usable absolute
+URL leaves the backend where it is.
 
 URLs are compared after normalization, so `https://api.example.com/v2` and
 `https://api.example.com:443/v2/` are the same, while `/v2` → `/v3` on the same
@@ -779,21 +798,21 @@ host **is** a move.
 There is no separate "pinned" switch: only the two URLs are compared, not how
 the upstream was set. In practice:
 
-- If you never set **Upstream URL**, editing `servers[0].url` and publishing
+- If you never set **Upstream URL**, editing the document's server URL and publishing
   **moves your traffic**, even for a base-path-only change.
-- If **Upstream URL** differs from the current document's `servers[0].url`,
+- If **Upstream URL** differs from the current document's server URL,
   uploads only change documentation.
 - If you type an **Upstream URL** that equals the current document's
-  `servers[0].url`, after normalization, it is **not** a pin. For example, with
+  server URL, after normalization, it is **not** a pin. For example, with
   `https://api.example.com/v2` in both, an upload naming
   `https://api.example.com:443/v3/` moves the backend to `/v3`.
 - Setting the upstream back to the document's URL is how you make the API follow
   the document again.
 
 To keep publishing docs and moving the backend separate, make sure the
-document's `servers[0].url` is not your backend address, for example by listing
+document's server URL is not your backend address, for example by listing
 the gateway URL your consumers call there. Before each upload, compare the API's
-**Upstream** with the current document's `servers[0].url`: if they match, the
+**Upstream** with the current document's server URL: if they match, the
 upload can move traffic. If an upload that moves the backend fails, the move is
 undone.
 

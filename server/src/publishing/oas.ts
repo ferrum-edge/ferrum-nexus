@@ -104,6 +104,7 @@ import {
   createOpenApiRefResolver,
   expandServerUrl,
   firstUsableSpecServerUrl,
+  isUpstreamUrlWithinLimit,
   parseAbsoluteHttpUrl,
   resolveAgentPathItem,
   resolveOpenApiPointer,
@@ -2045,10 +2046,13 @@ function lineCount(text: string): number {
  * pushes over that limit. The catalog still checks its own output for rows
  * stored before this check existed.
  *
+ * `retained` is for a rollback to a stored revision, whose server URL may
+ * predate the limit on the normalized form and is not checked against it.
+ *
  * @throws NexusError `SPEC_INVALID` with `reason: 'expanded_too_large'` for a
  * rendering past the limit, and everything {@link parseOpenApiSpec} throws
  */
-export function parseUploadedOpenApiSpec(text: string): ParsedSpec {
+export function parseUploadedOpenApiSpec(text: string, retained = false): ParsedSpec {
   const parsed = parseOpenApiSpec(text);
   // Strings from the document reach text columns (its `info`, operation paths
   // in change notices, …), and PostgreSQL cannot store U+0000. The upload text
@@ -2057,6 +2061,17 @@ export function parseUploadedOpenApiSpec(text: string): ParsedSpec {
   const nul = findNulPath(parsed.document);
   if (nul !== null) {
     throw specInvalid(`'${nul}' must not contain the NUL character (U+0000)`, { field: nul });
+  }
+  if (
+    !retained &&
+    parsed.defaultUpstream &&
+    !isUpstreamUrlWithinLimit(parsed.defaultUpstream.url)
+  ) {
+    throw specInvalid(
+      `The document's server URL must not exceed ${MAX_UPSTREAM_URL_LENGTH} characters once ` +
+        'normalized (explicit port, percent-encoded path)',
+      { field: 'servers', limit: MAX_UPSTREAM_URL_LENGTH },
+    );
   }
   const rendered = renderCatalogSpec(parsed.document, parsed.contentType);
   if (byteLength(rendered) > MAX_SPEC_EXPANDED_BYTES) {
@@ -2175,7 +2190,8 @@ export function resolveUpstream(spec: ParsedSpec, explicit?: string | null): Spe
  * so it has to be canonical rather than whatever the provider typed: the port
  * is always explicit (the scheme default when none was given), the host was
  * lowercased by {@link parseUpstreamUrl}, and a trailing slash is not a base
- * path. An IPv6 host is re-bracketed here because the parser keeps it bare for
+ * path. The shared `canonicalUpstreamUrl` writes the same text for the length
+ * limit. An IPv6 host is re-bracketed here because the parser keeps it bare for
  * Edge's `backend_host`, and `https://::1:8080` would otherwise be
  * unparseable.
  */

@@ -1739,3 +1739,497 @@ describe('consumer-facing revision comparison: keywords one revision omits', () 
     assert.deepEqual(lines(compareSpecRevisions(filtered(json(text)), filtered(json(text)))), []);
   });
 });
+
+describe('consumer-facing revision comparison: siblings, booleans and requiredness', () => {
+  const ORDER = { $ref: '#/components/schemas/Order' };
+  const order = { type: 'object', properties: { name: { type: 'string' } } };
+  const SENT = 'POST /orders | request | application/json';
+  const READ = 'POST /orders | response | 200 application/json';
+
+  type Build = (schema: unknown, schemas?: Document, openapi?: string) => Document;
+  const operation = (requestSchema: unknown, responseSchema: unknown): Document => ({
+    post: {
+      requestBody: { content: { 'application/json': { schema: requestSchema } } },
+      responses: { '200': jsonResponse(responseSchema) },
+    },
+  });
+  const sent: Build = (schema, schemas = { Order: order }, openapi = '3.1.0') =>
+    document({ '/orders': operation(schema, {}) }, { schemas }, { openapi });
+  const read: Build = (schema, schemas = { Order: order }, openapi = '3.1.0') =>
+    document({ '/orders': operation({}, schema) }, { schemas }, { openapi });
+  const changes = (before: Document, after: Document): string[] => {
+    const report = compareSpecRevisions(before, after);
+    assert.equal(report.complete, true);
+    return lines(report);
+  };
+
+  it('compares a constraint written beside an unchanged reference (#902)', () => {
+    const required = { ...ORDER, required: ['name'] };
+    assert.deepEqual(changes(sent(ORDER), sent(required)), [
+      `breaking | schema_property_required | ${SENT} | name`,
+    ]);
+    assert.deepEqual(changes(sent(required), sent(ORDER)), [
+      `non_breaking | schema_property_optional | ${SENT} | name`,
+    ]);
+    // A reader breaks the other way round.
+    assert.deepEqual(changes(read(ORDER), read(required)), [
+      `non_breaking | schema_property_required | ${READ} | name`,
+    ]);
+    assert.deepEqual(changes(read(required), read(ORDER)), [
+      `breaking | schema_property_optional | ${READ} | name`,
+    ]);
+    // OpenAPI 3.0 ignores what is written beside a `$ref`.
+    const schemas = { Order: order };
+    assert.deepEqual(changes(sent(ORDER, schemas, '3.0.3'), sent(required, schemas, '3.0.3')), []);
+    // An annotation constrains nothing.
+    assert.deepEqual(changes(sent(ORDER), sent({ ...ORDER, description: 'An order' })), []);
+  });
+
+  it('reports a sibling only for the operation that gains it (#902)', () => {
+    const build = (second: unknown, target: unknown): Document =>
+      document(
+        { '/a': operation(ORDER, {}), '/b': operation(second, {}) },
+        { schemas: { Order: target } },
+      );
+    const counters = stats();
+    const wider = { ...order, properties: { ...order.properties, note: { type: 'string' } } };
+    const report = compareSpecRevisions(
+      build(ORDER, order),
+      build({ ...ORDER, required: ['name'] }, wider),
+      { stats: counters },
+    );
+    assert.deepEqual(lines(report), [
+      'breaking | schema_property_required | POST /b | request | application/json | name',
+      'non_breaking | schema_property_added | (component) | request | #/components/schemas/Order | note',
+    ]);
+    assert.equal(counters.componentPairs, 1);
+  });
+
+  /** Neither side claimed more than it could tell. */
+  const incomplete = (before: Document, after: Document): string[] => {
+    const report = compareSpecRevisions(before, after);
+    assert.equal(report.complete, false);
+    return lines(report);
+  };
+
+  it('does not report a sibling the target already says (#902)', () => {
+    const strict = { ...order, required: ['name'] };
+    for (const [target, sibling] of [
+      [strict, { required: ['name'] }],
+      [order, { type: 'object' }],
+      [order, { type: ['object', 'null'] }],
+    ]) {
+      const schemas = { Order: target };
+      for (const build of [sent, read]) {
+        const plain = build(ORDER, schemas);
+        const beside = build({ ...ORDER, ...sibling }, schemas);
+        assert.deepEqual(changes(plain, beside), [], JSON.stringify(sibling));
+        assert.deepEqual(changes(beside, plain), [], JSON.stringify(sibling));
+      }
+    }
+  });
+
+  it('judges `type` and `enum` beside a reference (#902)', () => {
+    const report = (target: unknown, sibling: Document): string[] =>
+      compareSpecRevisions(
+        sent(ORDER, { Order: target }),
+        sent({ ...ORDER, ...sibling }, { Order: target }),
+      ).changes.map((change) => `${line(change)} | ${change.from} -> ${change.to}`);
+    assert.deepEqual(report({ type: ['string', 'null'] }, { type: 'string' }), [
+      `breaking | schema_type_changed | ${SENT} |  | any -> string`,
+    ]);
+    assert.deepEqual(report({ type: 'string' }, { enum: ['a'] }), [
+      `breaking | schema_enum_values_added | ${SENT} |  | any value -> "a"`,
+    ]);
+  });
+
+  it('is incomplete where a sibling it cannot judge differs (#902)', () => {
+    const wide = { allOf: Array.from({ length: 64 }, () => ({})) };
+    for (const [target, sibling] of [
+      [order, { allOf: [false] }],
+      [order, { anyOf: [{ required: ['name'] }] }],
+      [order, { not: {} }],
+      [order, { const: 'a' }],
+      [order, { minProperties: 1 }],
+      [order, { properties: { name: { type: 'integer' } } }],
+      [{ type: 'array' }, { items: false }],
+      // The 65th member of the target requires what the sibling restricts.
+      [
+        { allOf: [...wide.allOf, { required: ['id'] }] },
+        { properties: { id: { type: 'string' } } },
+      ],
+    ]) {
+      const schemas = { Order: target };
+      const beside = { ...ORDER, ...sibling };
+      assert.deepEqual(incomplete(sent(ORDER, schemas), sent(beside, schemas)), []);
+      // Unchanged, it is no difference, and OpenAPI 3.0 does not read it.
+      assert.deepEqual(changes(sent(beside, schemas), sent({ ...beside }, schemas)), []);
+      assert.deepEqual(changes(sent(ORDER, schemas, '3.0.3'), sent(beside, schemas, '3.0.3')), []);
+    }
+  });
+
+  it('is incomplete where only one side is a reference with siblings (#902)', () => {
+    const any = { Order: true };
+    for (const [inline, beside] of [
+      [{}, { ...ORDER, not: {} }],
+      [{ type: 'array' }, { ...ORDER, type: 'array', items: false }],
+      [
+        { ...order, required: ['name'] },
+        { ...ORDER, required: ['name'] },
+      ],
+    ]) {
+      for (const schemas of [any, { Order: order }]) {
+        incomplete(sent(inline, schemas), sent(beside, schemas));
+        incomplete(sent(beside, schemas), sent(inline, schemas));
+      }
+    }
+  });
+
+  it('reads siblings along a reference chain (#902)', () => {
+    const chain = (link: Document, base: unknown = order): Document => ({
+      Order: { $ref: '#/components/schemas/Base', ...link },
+      Base: base,
+    });
+    const id = { required: ['id'] };
+    const both = { required: ['id', 'name'] };
+    assert.deepEqual(changes(sent(ORDER, chain(id)), sent(ORDER, chain(both))), [
+      'breaking | schema_property_required | (component) | request | #/components/schemas/Order | name',
+    ]);
+    // The end of the chain is still compared, by its own type.
+    assert.deepEqual(
+      changes(sent(ORDER, chain(id, {})), sent(ORDER, chain(id, { type: 'object' }))),
+      ['breaking | schema_type_changed | (component) | request | #/components/schemas/Base | '],
+    );
+    incomplete(sent(ORDER, chain({})), sent(ORDER, chain(id)));
+  });
+
+  it(
+    'does not copy a long composition beside a reference for each use (#902)',
+    { timeout: 10_000 },
+    () => {
+      const schemas = {
+        Order: {
+          $ref: '#/components/schemas/Any',
+          allOf: Array.from({ length: 50_000 }, () => ({})),
+        },
+        Any: true,
+      };
+      const build = (schema: () => unknown): Document => {
+        const paths: Document = {};
+        for (let index = 0; index < 2_000; index += 1)
+          paths[`/o${index}`] = operation(schema(), {});
+        return document(paths, { schemas });
+      };
+      const counters = stats();
+      const report = compareSpecRevisions(
+        build(() => ({ $ref: '#/components/schemas/Order' })),
+        build(() => ({})),
+        { stats: counters },
+      );
+      assert.equal(report.complete, false);
+      assert.ok(counters.units < 40_000, `spent ${counters.units}`);
+    },
+  );
+
+  it('stops at a bounded depth when references and inline schemas alternate (#902)', () => {
+    const schemas: Document = {};
+    const length = 5_000;
+    for (let index = 0; index < length; index += 1) {
+      const next = index + 1 < length ? { $ref: `#/components/schemas/A${index + 1}` } : {};
+      schemas[`A${index}`] = { type: 'array', items: { type: 'array', items: next } };
+    }
+    const first = { $ref: '#/components/schemas/A0' };
+    // One level apart, so exactly one side is a reference at every step.
+    assert.deepEqual(
+      incomplete(sent(first, schemas), sent({ type: 'array', items: first }, schemas)),
+      [],
+    );
+  });
+
+  it('terminates on references with siblings that lead back to themselves (#902)', () => {
+    const again = { $ref: '#/components/schemas/Order', required: ['name'] };
+    const schemas = (type: string): Document => ({
+      Order: { $ref: '#/components/schemas/Base', properties: { child: again } },
+      Base: { type: 'object', properties: { child: again, name: { type } } },
+      Loop: { $ref: '#/components/schemas/Loop', required: ['name'] },
+    });
+    assert.deepEqual(changes(sent(again, schemas('string')), sent(again, schemas('integer'))), [
+      'breaking | schema_type_changed | (component) | request | #/components/schemas/Base | name',
+    ]);
+    const loop = { $ref: '#/components/schemas/Loop' };
+    assert.deepEqual(changes(sent(loop, schemas('string')), sent(loop, schemas('string'))), []);
+  });
+
+  it('keeps many references with siblings within the budget (#902)', () => {
+    const properties: Document = {};
+    for (let index = 0; index < 500; index += 1) properties[`p${index}`] = { type: 'string' };
+    const build = (last: Document): Document => {
+      const paths: Document = {};
+      for (let index = 0; index < 1_000; index += 1) {
+        const sibling = index === 999 ? last : {};
+        paths[`/o${index}`] = operation({ ...ORDER, required: ['p0'], ...sibling }, {});
+      }
+      return document(paths, { schemas: { Order: { type: 'object', properties } } });
+    };
+    const counters = stats();
+    const report = compareSpecRevisions(build({}), build({ required: ['p0', 'p1'] }), {
+      stats: counters,
+    });
+    assert.equal(report.complete, true);
+    assert.deepEqual(lines(report), [
+      'breaking | schema_property_required | POST /o999 | request | application/json | p1',
+    ]);
+    // The target is compared once, not once per operation.
+    assert.ok(counters.units < 40_000, `spent ${counters.units}`);
+  });
+
+  it('compares boolean schemas by what they allow (#902)', () => {
+    const at = (section: string): string =>
+      `(component) | ${section} | #/components/schemas/Order | `;
+    const target = (value: unknown): Document => ({ Order: value });
+    assert.deepEqual(changes(sent(ORDER, target(true)), sent(ORDER, target(false))), [
+      `breaking | schema_type_changed | ${at('request')}`,
+    ]);
+    assert.deepEqual(changes(sent(ORDER, target(false)), sent(ORDER, target(true))), [
+      `non_breaking | schema_type_changed | ${at('request')}`,
+    ]);
+    assert.deepEqual(changes(read(ORDER, target(true)), read(ORDER, target(false))), [
+      `non_breaking | schema_type_changed | ${at('response')}`,
+    ]);
+    assert.deepEqual(changes(read(ORDER, target(false)), read(ORDER, target(true))), [
+      `breaking | schema_type_changed | ${at('response')}`,
+    ]);
+    assert.deepEqual(changes(sent(ORDER, target(true)), sent(ORDER, target({}))), []);
+    assert.deepEqual(changes(sent(ORDER, target(true)), sent(ORDER, target(order))), [
+      `breaking | schema_type_changed | ${at('request')}`,
+      `non_breaking | schema_property_added | ${at('request')}name`,
+    ]);
+    // Inline, `true` against an untyped schema that restricts something.
+    assert.deepEqual(changes(sent(true), sent({})), []);
+    assert.deepEqual(incomplete(sent(true), sent({ enum: ['a'] })), []);
+  });
+
+  it('is incomplete where a boolean target gains an assertion it does not read (#902)', () => {
+    for (const build of [sent, read]) {
+      const any = build(ORDER, { Order: true });
+      const nothing = build(ORDER, { Order: { not: {} } });
+      assert.deepEqual(incomplete(any, nothing), []);
+      assert.deepEqual(incomplete(nothing, any), []);
+      assert.deepEqual(changes(any, build(ORDER, { Order: { title: 'Any' } })), []);
+    }
+  });
+
+  it('applies the reference hop limit whatever is read first (#902)', () => {
+    const build = (end: boolean, xFirst: boolean): Document => {
+      const schemas: Document = { A33: end };
+      for (let index = 1; index <= 32; index += 1) {
+        schemas[`A${index}`] = { $ref: `#/components/schemas/A${index + 1}` };
+      }
+      const x = { '/x': operation({ $ref: '#/components/schemas/A1' }, {}) };
+      const y = { '/y': operation({}, { $ref: '#/components/schemas/A2' }) };
+      return document(xFirst ? { ...x, ...y } : { ...y, ...x }, { schemas });
+    };
+    for (const xFirst of [true, false]) {
+      // `A1` is 33 lookups from the end, one too many; `A2` is 32.
+      assert.deepEqual(incomplete(build(true, xFirst), build(false, xFirst)), [
+        'non_breaking | schema_type_changed | (component) | response | #/components/schemas/A2 | ',
+      ]);
+    }
+  });
+
+  it('charges the keys of both sides of a sibling (#902)', () => {
+    const wide: Document = {};
+    for (let index = 0; index < 20_000; index += 1) wide[`k${index}`] = 0;
+    const cost = (from: Document, to: Document): number => {
+      const counters = stats();
+      const schemas = { Order: {} };
+      compareSpecRevisions(
+        sent({ ...ORDER, const: from }, schemas),
+        sent({ ...ORDER, const: to }, schemas),
+        { stats: counters },
+      );
+      return counters.units;
+    };
+    assert.ok(cost({}, wide) >= 20_000 / 16);
+    assert.ok(cost(wide, {}) >= 20_000 / 16);
+  });
+
+  it('charges every entry it meets at the depth limit (#902)', () => {
+    const cost = (entries: number): number => {
+      const list = { allOf: Array.from({ length: entries }, () => ({})) };
+      const schemas: Document = {};
+      for (let index = 0; index < 300; index += 1) {
+        const next = { $ref: `#/components/schemas/A${index + 1}` };
+        const inner = { type: 'array', items: next, ...list };
+        schemas[`A${index}`] = { type: 'array', items: inner, ...list };
+      }
+      schemas.A300 = {};
+      const first = { $ref: '#/components/schemas/A0' };
+      const counters = stats();
+      const report = compareSpecRevisions(
+        sent(first, schemas),
+        sent({ type: 'array', items: first, ...list }, schemas),
+        { stats: counters },
+      );
+      assert.equal(report.complete, false);
+      return counters.units;
+    };
+    // The 200 levels, the last one included, each pay for their extra entries.
+    assert.ok(cost(11) - cost(1) >= 200 * 10);
+  });
+
+  it('is incomplete where `type` appears beside a composed target (#902)', () => {
+    const schemas = {
+      Order: { allOf: [{ $ref: '#/components/schemas/Base' }] },
+      Base: { type: 'object' },
+    };
+    assert.deepEqual(
+      incomplete(sent(ORDER, schemas), sent({ ...ORDER, type: 'object' }, schemas)),
+      [],
+    );
+  });
+
+  it('follows references inside siblings written the same (#902)', () => {
+    const child = { $ref: '#/components/schemas/Child' };
+    for (const sibling of [
+      { properties: { child } },
+      { items: child },
+      { oneOf: [child] },
+      { anyOf: [child] },
+      { allOf: [child] },
+    ]) {
+      const build = (type: string): Document =>
+        sent({ ...ORDER, ...sibling }, { Order: {}, Child: { type } });
+      assert.deepEqual(changes(build('string'), build('integer')), [
+        'breaking | schema_type_changed | (component) | request | #/components/schemas/Child | ',
+      ]);
+      assert.deepEqual(changes(build('string'), build('string')), []);
+    }
+  });
+
+  it('never calls a boolean change inside `oneOf` safe (#902)', () => {
+    const oneOf = (entry: unknown): Document => ({ oneOf: [{ type: 'string' }, entry] });
+    // Every string now matches two entries.
+    assert.deepEqual(changes(sent(oneOf(false)), sent(oneOf(true))), [
+      `breaking | schema_type_changed | ${SENT} | oneOf[1]`,
+    ]);
+    incomplete(sent(oneOf(ORDER), { Order: false }), sent(oneOf(ORDER), { Order: true }));
+  });
+
+  it('compares requiredness whether or not a property is declared (#903)', () => {
+    const named = { type: 'object', required: ['id'] };
+    const declared = { type: 'object', properties: { id: { type: 'string' } } };
+    // The reader could rely on `id`, and no longer can.
+    assert.deepEqual(changes(read(named), read(declared)), [
+      `breaking | schema_property_optional | ${READ} | id`,
+      `non_breaking | schema_property_added | ${READ} | id`,
+      `non_breaking | schema_type_changed | ${READ} | id`,
+    ]);
+    // Declaring a required name with any value changes nothing for a caller.
+    for (const base of [named, { required: ['id'] }]) {
+      const loose = { ...base, properties: { id: {} } };
+      assert.deepEqual(changes(sent(base), sent(loose)), [
+        `non_breaking | schema_property_added | ${SENT} | id`,
+      ]);
+      assert.deepEqual(changes(read(loose), read(base)), [
+        `non_breaking | schema_property_removed | ${READ} | id`,
+      ]);
+    }
+    // Restricting its value does.
+    assert.deepEqual(changes(sent(named), sent({ ...named, ...declared })), [
+      `breaking | schema_type_changed | ${SENT} | id`,
+      `non_breaking | schema_property_added | ${SENT} | id`,
+    ]);
+    assert.deepEqual(changes(read({ ...named, ...declared }), read(named)), [
+      `breaking | schema_type_changed | ${READ} | id`,
+      `non_breaking | schema_property_removed | ${READ} | id`,
+    ]);
+    // Undeclared and now required: the caller must send it.
+    assert.deepEqual(changes(sent(declared), sent(named)), [
+      `breaking | schema_property_required | ${SENT} | id`,
+      `non_breaking | schema_property_removed | ${SENT} | id`,
+      `non_breaking | schema_type_changed | ${SENT} | id`,
+    ]);
+  });
+
+  it('is incomplete where a declaration restricts a required name unread (#903)', () => {
+    const named = { type: 'object', required: ['id'] };
+    for (const limit of [{ const: 1 }, { pattern: '^a' }, { minimum: 1 }]) {
+      const declared = { ...named, properties: { id: limit } };
+      const target = { ...named, properties: { id: ORDER } };
+      assert.deepEqual(incomplete(sent(named), sent(declared)), [
+        `non_breaking | schema_property_added | ${SENT} | id`,
+      ]);
+      assert.deepEqual(incomplete(read(declared), read(named)), [
+        `non_breaking | schema_property_removed | ${READ} | id`,
+      ]);
+      incomplete(sent(named, { Order: limit }, '3.0.3'), sent(target, { Order: limit }, '3.0.3'));
+    }
+  });
+
+  it('still reports `nullable` on an untyped schema with properties (#903)', () => {
+    const plain = { properties: { id: {} } };
+    const schemas = {};
+    const report = compareSpecRevisions(
+      sent({ ...plain, nullable: true }, schemas, '3.0.3'),
+      sent(plain, schemas, '3.0.3'),
+    );
+    assert.deepEqual(lines(report), [`breaking | schema_type_changed | ${SENT} | `]);
+    assert.equal(report.changes[0]?.from, 'null | object');
+    assert.equal(report.changes[0]?.to, 'object');
+  });
+
+  it('is incomplete where another keyword may say the same of a required name (#903)', () => {
+    const id = { properties: { id: { type: 'string' } } };
+    for (const limit of [
+      { additionalProperties: { type: 'string' } },
+      { patternProperties: { '^id$': { type: 'string' } } },
+      { allOf: [{ properties: { id: { type: 'string' } } }] },
+    ]) {
+      const base = { type: 'object', ...limit };
+      assert.deepEqual(incomplete(sent({ ...base, required: ['id'] }), sent({ ...base, ...id })), [
+        `non_breaking | schema_property_added | ${SENT} | id`,
+        ...('allOf' in limit ? [] : [`non_breaking | schema_property_optional | ${SENT} | id`]),
+      ]);
+    }
+    // `allOf` goes on requiring what the schema itself no longer does.
+    const inherited = { type: 'object', allOf: [{ required: ['id'] }] };
+    assert.deepEqual(
+      incomplete(
+        read({ ...inherited, required: ['id'] }),
+        read({ ...inherited, properties: { id: {} } }),
+      ),
+      [`non_breaking | schema_property_added | ${READ} | id`],
+    );
+  });
+
+  it('does not read response extensions as statuses (#904)', () => {
+    const at = 'GET /orders | response';
+    const responses = (extra: Document): Document =>
+      document({ '/orders': { get: { responses: { '200': jsonResponse({}), ...extra } } } });
+    const analytics = (type: string): Document => ({ 'x-analytics': jsonResponse({ type }) });
+    for (const [from, to] of [
+      [{}, { 'x-owner': 'Team A' }],
+      [{ 'x-owner': 'Team A' }, {}],
+      [analytics('string'), { 'x-analytics': {} }],
+      [analytics('string'), analytics('integer')],
+    ] as [Document, Document][]) {
+      assert.deepEqual(
+        compareSpecRevisions(responses(from), responses(to)),
+        emptySpecChangeReport(),
+      );
+    }
+    // Statuses, ranges and `default` are still compared.
+    assert.deepEqual(
+      changes(
+        responses({ '2XX': {}, default: jsonResponse({ type: 'string' }) }),
+        responses({ '404': {}, default: jsonResponse({ type: 'integer' }) }),
+      ),
+      [
+        `breaking | schema_type_changed | ${at} | default application/json | `,
+        `breaking | response_removed | ${at} | 2XX | -`,
+        `non_breaking | response_added | ${at} | 404 | -`,
+      ],
+    );
+  });
+});

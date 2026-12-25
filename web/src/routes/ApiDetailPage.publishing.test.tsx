@@ -23,6 +23,7 @@ const DESCRIPTION = /^Description/;
 const VERSION = /^Version/;
 const UPSTREAM_URL = /^Upstream URL/;
 const ABSOLUTE_HTTP_URL = /Enter an absolute http:\/\/ or https:\/\/ URL/;
+const ONCE_PORT_WRITTEN = /once its port is written out/;
 const EVERYONE_HOLDING_ACCESS_CREDENTIAL = /Everyone holding access with a credential/;
 const INVALIDATE_PORTAL_ISSUED_OLD = /Invalidate portal-issued old-method credentials/;
 const TYPE_BILLING_CONFIRM = /Type billing to confirm/;
@@ -466,7 +467,13 @@ describe('provider API workspace', () => {
       expect(screen.getByText(ABSOLUTE_HTTP_URL)).toBeInTheDocument();
       fireEvent.submit(form);
     }
+    // Short enough as typed, but not once `:443` is written out (issue #917).
+    changeField(UPSTREAM_URL, 'https://billing.example.test/'.padEnd(1_997, 'a'));
+    expect(screen.getByText(ONCE_PORT_WRITTEN)).toBeInTheDocument();
+    fireEvent.submit(form);
     expect(apisApi.update).not.toHaveBeenCalled();
+    changeField(UPSTREAM_URL, 'https://billing.example.test/'.padEnd(1_996, 'a'));
+    expect(screen.queryByText(ONCE_PORT_WRITTEN)).not.toBeInTheDocument();
     // Blank keeps the current upstream and is not an error.
     changeField(UPSTREAM_URL, '   ');
     expect(screen.queryByText(ABSOLUTE_HTTP_URL)).not.toBeInTheDocument();
