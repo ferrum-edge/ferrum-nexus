@@ -582,7 +582,7 @@ export const MAX_SPEC_KEY_UNITS = Math.ceil(MAX_SPEC_EXPANDED_BYTES / SPEC_KEY_C
  * each but counted once; a request body or response written as a `$ref`,
  * counted once but compared under every operation that names it; and an enum
  * longer than the twelve values the viewer shows. So can very many `$ref`s with
- * keywords beside them, whose targets are read for context. A comparison that reaches
+ * keywords beside them. A comparison that reaches
  * the ceiling stops and reports itself as incomplete rather than running on,
  * never as having found nothing.
  */

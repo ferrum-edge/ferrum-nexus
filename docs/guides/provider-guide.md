@@ -376,8 +376,8 @@ For a document declaring `GET /invoices` and `GET /invoices/{id}`, published at
   your listen path in the copy it gives the gateway, and removes `servers`
   overrides on paths, operations and reusable path items (they would otherwise
   make every operation answer `400`). Your stored document is unchanged, and
-  `servers[0]` still names the upstream. Servers inside operation callbacks are
-  left alone.
+  its first usable absolute `servers[].url` still names the upstream. Servers
+  inside operation callbacks are left alone.
 - **Recursive schemas are fine.** The gateway refuses to expand a schema that
   refers back to itself (a category tree, a threaded comment), even though
   `routes` never validates a schema. So when your document has such a

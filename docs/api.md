@@ -1982,14 +1982,14 @@ not viewable, or the revision has no summary under this API.
 
 #### The `SpecChangeReport` shape
 
-| Field          | Meaning                                                                                                                                                        |
-| -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `changed`      | whether anything differs, `info_changes` included                                                                                                              |
-| `complete`     | `false` when the comparison stopped at its budget or could not read the previous revision; the lists and counts are then only what it found                    |
-| `changes`      | at most 100 `SpecChange`s: breaking ones first, then the rest, each group in document order                                                                    |
-| `counts`       | `breaking`, `non_breaking`, `operations_added`, `operations_removed`, `operations_deprecated` and `operations_changed`, over every change found, listed or not |
-| `truncated`    | whether `changes` lists fewer changes than `counts` counts                                                                                                     |
-| `info_changes` | the `info` fields (`title`, `version`, `description`) that differ; their values are not carried                                                                |
+| Field          | Meaning                                                                                                                                                                                       |
+| -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `changed`      | whether anything differs, `info_changes` included                                                                                                                                             |
+| `complete`     | `false` when the comparison stopped at its budget, could not read the previous revision, or met a difference it cannot judge (listed below); the lists and counts are then only what it found |
+| `changes`      | at most 100 `SpecChange`s: breaking ones first, then the rest, each group in document order                                                                                                   |
+| `counts`       | `breaking`, `non_breaking`, `operations_added`, `operations_removed`, `operations_deprecated` and `operations_changed`, over every change found, listed or not                                |
+| `truncated`    | whether `changes` lists fewer changes than `counts` counts                                                                                                                                    |
+| `info_changes` | the `info` fields (`title`, `version`, `description`) that differ; their values are not carried                                                                                               |
 
 Each `SpecChange`:
 
@@ -2040,16 +2040,42 @@ array value is not reported.
 `required` is compared whether or not the property is declared on either side. A
 name that was already required and is now declared too is a non-breaking
 `schema_property_added`, one that stays required and loses its declaration is a
-non-breaking `schema_property_removed`, and in both cases a declaration that
-restricts the value is also compared against "any value".
+non-breaking `schema_property_removed`, and in both cases the declared schema is
+also compared against any value. An optional property that is added is
+`non_breaking` whatever its schema says.
 
 From OpenAPI 3.1 on, keywords written beside a schema `$ref` apply together with
-its target. They are compared where they are written, under that operation, and
-reported only when they change what the two say together: a name added to
-`required` there is no change when the target already requires it. OpenAPI 3.0
-ignores them, and so does the comparison. The boolean schema `true` is compared
-as `{}`, and `false` as a schema that allows `nothing`. `x-` extensions
-in `responses` are not read as statuses.
+its target; OpenAPI 3.0 ignores them, and so does the comparison. Where both
+revisions have a `$ref`, the siblings are compared where they are written, apart
+from the targets:
+
+- `type`, `enum` and `required` are compared as in any schema. A name either
+  target lists in its own `required`, and a `type` on one side only that both
+  targets' own `type` already implies, are left out.
+- `properties` or `items` that differ make the result incomplete, since the
+  target may restrict the same members. Where both sides have the keyword, the
+  two are compared as well.
+- Any other keyword that differs (`allOf`, `not`, `const`, `minLength`, …) makes
+  the result incomplete. Annotations such as `description` and `x-` extensions
+  never count.
+
+`x-` extensions in `responses` are not read as statuses. A component that is
+the boolean schema `true` is compared as `{}`, and one that is `false` as
+allowing `nothing`; an inline boolean schema that becomes, or
+replaces, something of another type is always `breaking`.
+
+`complete` is `false`, and the change is announced as possibly breaking, when
+the comparison met a difference it cannot judge:
+
+- the sibling keywords above, or a `$ref` with sibling keywords (there or on a
+  link of its chain) on one side only;
+- a required name that gains or loses its declaration in a schema whose
+  `allOf`, `additionalProperties` or `patternProperties` may already restrict
+  its value, or that stops being required beside an `allOf` as it is declared;
+- a `oneOf` entry whose `$ref` starts or stops leading to a boolean schema, or
+  an inline `true` against an untyped schema with other keywords;
+- schemas nested more than 200 levels deep across references;
+- the budget below running out, or a path item that cannot be followed.
 
 The comparison reads types (with `nullable`), properties, `required` (including
 names a schema requires without declaring them, as in
@@ -2107,11 +2133,9 @@ It is bounded however large the documents are:
   charges them less than the comparison reads them: a component reached from
   more than one of parameters, request bodies and responses; a request body or
   response written as a `$ref` and named by many operations; and enums longer
-  than 12 values. So can very many `$ref`s with keywords beside them, each of
-  which reads up to 64 schemas of its target. A comparison that runs out stops
-  and reports `complete: false`; it never blocks the publish. References with
-  such keywords that lead back into each other more than 32 levels deep are cut
-  off and reported as incomplete too.
+  than 12 values. So can very many `$ref`s with keywords beside them. A
+  comparison that runs out stops and reports `complete: false`; it never blocks
+  the publish.
 - Provider-written strings in a change are cut to 200 characters.
 - A previous revision whose stored document no longer passes the upload checks
   is not compared at all: its summary is empty with `complete: false`.
@@ -2357,7 +2381,8 @@ the Edge proxy and plugins, then stores the API.
   the path percent-encoded (`details.field: "servers"`). A typed `upstream_url`
   is held to the same two limits on `POST` and `PATCH`, as
   `400 VALIDATION_FAILED`, so the `upstream_url` a publish returns can be sent
-  back unchanged.
+  back unchanged. A rollback to a stored revision is not held to the limit on
+  the normalized form.
 - `routes` with no declared operation (`details.reason: "no_operations"`).
 
 YAML documents are read with the YAML 1.2 core schema, even when they declare
