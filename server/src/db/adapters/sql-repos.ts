@@ -172,6 +172,7 @@ import {
   type SqlTransactionRunner,
 } from './sql-common.js';
 import type { SchemaOptions } from '../migrate.js';
+import { joinedAccountRow, SESSION_WITH_USER_SQL } from './session-account.js';
 import { runWithTransactionRetry } from './transaction-retry.js';
 
 /* ── Row mappers ────────────────────────────────────────────────────────── */
@@ -721,29 +722,22 @@ function userWhere(filter: UserFilter): SqlWhereBuilder {
 }
 
 /**
- * `owner OR granted OR openly listed` — {@link ApiViewerFilter} as one
- * parenthesised disjunction, so it ANDs cleanly with the other filters.
+ * `owner OR granted OR authorized OR openly listed` — {@link ApiViewerFilter}
+ * as one parenthesised disjunction, so it ANDs cleanly with the other filters.
  *
- * Every granted id costs one placeholder. Both servers cap a statement's
- * parameters (PostgreSQL at 65 535, MySQL likewise), and the list is bounded by
- * how many grants one account holds, so a portal would need tens of thousands
- * of grants on a single account to approach it. An empty grant or visibility
- * list drops its disjunct rather than emitting `IN ()`, which is a syntax
- * error on both servers.
+ * The grants and authorizations are subqueries on the viewer alone, not
+ * correlated with the row, so the server evaluates each once and the statement
+ * binds the same few parameters whatever the account holds. An empty
+ * visibility list drops its disjunct rather than emitting `IN ()`, which is a
+ * syntax error.
  */
 function apiViewerCondition(viewer: ApiViewerFilter): { sql: string; params: SqlParam[] } {
-  const parts = ['owner_user_id = ?'];
-  const params: SqlParam[] = [viewer.owner_user_id];
-  const granted = [...new Set(viewer.granted_api_ids)];
-  if (granted.length > 0) {
-    parts.push(`id IN (${placeholders(granted.length)})`);
-    params.push(...granted);
-  }
-  const authorized = [...new Set(viewer.authorized_api_ids)];
-  if (authorized.length > 0) {
-    parts.push(`id IN (${placeholders(authorized.length)})`);
-    params.push(...authorized);
-  }
+  const parts = [
+    'owner_user_id = ?',
+    "id IN (SELECT g.api_id FROM grants AS g WHERE g.user_id = ? AND g.status = 'active')",
+    'id IN (SELECT v.api_id FROM api_viewers AS v WHERE v.user_id = ?)',
+  ];
+  const params: SqlParam[] = [viewer.user_id, viewer.user_id, viewer.user_id];
   const visibilities = [...new Set(viewer.open_visibilities)];
   if (visibilities.length > 0) {
     parts.push(`(status = ? AND visibility IN (${placeholders(visibilities.length)}))`);
@@ -1358,6 +1352,13 @@ export function createSqlRepos(exec: SqlExecutor, inTransaction: SqlTransactionR
       return row ? mapSession(row) : null;
     },
 
+    findByTokenHashWithUser: async (tokenHash) => {
+      const row = await queryOne(exec, SESSION_WITH_USER_SQL, [tokenHash]);
+      if (!row) return null;
+      const account = joinedAccountRow(row);
+      return { session: mapSession(row), user: account ? mapUser(account) : null };
+    },
+
     touch: async (id, expiresAt) => {
       await execute(exec, 'UPDATE sessions SET expires_at = ?, updated_at = ? WHERE id = ?', [
         expiresAt,
@@ -1598,6 +1599,34 @@ export function createSqlRepos(exec: SqlExecutor, inTransaction: SqlTransactionR
     count: async (filter = {}) => {
       const where = apiWhere(filter).build();
       return queryCount(exec, `SELECT COUNT(*) AS cnt FROM apis${where.sql}`, where.params);
+    },
+
+    listProxyReferences: async (options) => {
+      const builder = new SqlWhereBuilder()
+        .always('namespace = ?', options.namespace)
+        .always("ferrum_proxy_id IS NOT NULL AND ferrum_proxy_id <> ''");
+      const cursor = options.before;
+      if (cursor) {
+        builder.always(
+          '(created_at < ? OR (created_at = ? AND id < ?))',
+          cursor.created_at,
+          cursor.created_at,
+          cursor.id,
+        );
+      }
+      const where = builder.build();
+      const rows = await queryAll(
+        exec,
+        `SELECT id, slug, ferrum_proxy_id, created_at FROM apis${where.sql}
+          ORDER BY created_at DESC, id DESC LIMIT ?`,
+        [...where.params, page(options).limit],
+      );
+      return rows.map((row) => ({
+        id: text(row.id),
+        slug: text(row.slug),
+        ferrum_proxy_id: text(row.ferrum_proxy_id),
+        created_at: text(row.created_at),
+      }));
     },
 
     listIdsByOwner: async (ownerUserId) =>
@@ -2024,10 +2053,15 @@ export function createSqlRepos(exec: SqlExecutor, inTransaction: SqlTransactionR
       return { items: rows.map(mapApiViewer), total };
     },
 
-    listApiIdsByUser: async (userId) =>
-      (await queryAll(exec, 'SELECT api_id FROM api_viewers WHERE user_id = ?', [userId])).map(
-        (row) => text(row.api_id),
-      ),
+    listApiIdsByUser: async (userId, apiIds) => {
+      if (apiIds.length === 0) return [];
+      const rows = await queryAll(
+        exec,
+        `SELECT api_id FROM api_viewers WHERE user_id = ? AND api_id IN (${placeholders(apiIds.length)})`,
+        [userId, ...apiIds],
+      );
+      return rows.map((row) => text(row.api_id));
+    },
 
     delete: async (apiId, userId) =>
       (await execute(exec, 'DELETE FROM api_viewers WHERE api_id = ? AND user_id = ?', [
@@ -2143,22 +2177,23 @@ export function createSqlRepos(exec: SqlExecutor, inTransaction: SqlTransactionR
 
     listLatestForUser: async (userId, apiIds) => {
       if (apiIds.length === 0) return [];
-      // One row per API — the newest request the user made for it, ties on
-      // `created_at` broken by id exactly as the SQLite adapter breaks them.
+      // One newest-first index seek per API (`ix_access_requests_user_api_latest`),
+      // ties on `created_at` broken by id, rather than ranking every request
+      // the user ever made for these APIs.
       const rows = await queryAll(
         exec,
-        `SELECT id, api_id, user_id, application_id, justification, status, decided_by,
-                decided_at, decision_note, requested_tools_json, approved_tools_json, grant_id,
-                created_at, updated_at
+        `SELECT r.*
          FROM (
-           SELECT r.*,
-                  ROW_NUMBER() OVER (
-                    PARTITION BY r.api_id ORDER BY r.created_at DESC, r.id DESC
-                  ) AS rn
-           FROM access_requests r
-           WHERE r.user_id = ? AND r.api_id IN (${placeholders(apiIds.length)})
-         ) ranked
-         WHERE rn = 1`,
+           SELECT (
+             SELECT q.id FROM access_requests AS q
+             WHERE q.user_id = ? AND q.api_id = a.id
+             ORDER BY q.created_at DESC, q.id DESC
+             LIMIT 1
+           ) AS latest_id
+           FROM apis AS a
+           WHERE a.id IN (${placeholders(apiIds.length)})
+         ) AS l
+         JOIN access_requests AS r ON r.id = l.latest_id`,
         [userId, ...apiIds],
       );
       return rows.map(mapAccessRequest);
@@ -2306,6 +2341,18 @@ export function createSqlRepos(exec: SqlExecutor, inTransaction: SqlTransactionR
         [apiId, ...userIds],
       );
       return rows.map((row) => text(row.user_id));
+    },
+
+    listActiveApiIds: async (userId, apiIds) => {
+      if (apiIds.length === 0) return [];
+      const rows = await queryAll(
+        exec,
+        `SELECT DISTINCT api_id FROM grants
+          WHERE user_id = ? AND status = 'active'
+            AND api_id IN (${placeholders(apiIds.length)})`,
+        [userId, ...apiIds],
+      );
+      return rows.map((row) => text(row.api_id));
     },
 
     count: async (filter) => {

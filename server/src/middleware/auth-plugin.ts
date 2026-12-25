@@ -113,7 +113,7 @@ function headerValue(request: FastifyRequest, name: string): string | undefined 
  * answers is the static SPA: hashed assets and the `index.html` shell, which is
  * a fixed file that embeds no auth state (the SPA asks `/api/auth/me`). There
  * is no websocket or server-sent-events route. Resolving the cookie anyway
- * cost two store reads, and sometimes a sliding-expiry write, for every
+ * cost a store read, and sometimes a sliding-expiry write, for every
  * script, stylesheet and font a page load fetched (issue #343).
  *
  * The decision uses the route Fastify actually selected, exactly as the CSRF
@@ -145,8 +145,11 @@ const authPlugin: FastifyPluginAsync<AuthPluginOptions> = async (app, options) =
     const token = request.cookies[SESSION_COOKIE];
     if (!token) return;
 
-    const session = await store.sessions.findByTokenHash(crypto.hashToken(token));
-    if (!session) return;
+    // The session and its account in one round trip, read afresh every time:
+    // a revocation, role change or disable applies to the very next request.
+    const found = await store.sessions.findByTokenHashWithUser(crypto.hashToken(token));
+    if (!found) return;
+    const { session, user } = found;
 
     const now = Date.now();
     // Past its sliding expiry, or past its absolute lifetime however busy it
@@ -156,7 +159,6 @@ const authPlugin: FastifyPluginAsync<AuthPluginOptions> = async (app, options) =
       return;
     }
 
-    const user = await store.users.findById(session.user_id);
     if (!user || user.status !== 'active') {
       // A disabled or deleted account must not keep a usable session.
       await store.sessions.deleteForUser(session.user_id);

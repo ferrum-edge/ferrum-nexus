@@ -177,17 +177,13 @@ describe('hot-path reads overlap', () => {
     assert.equal(response.statusCode, 400, response.body);
   });
 
-  it('reads the catalog visibility lists, then the page joins, in two rounds', async () => {
-    const visibility = probe.expectOverlap([
-      { repo: 'grants', method: 'listActiveByUser' },
-      { repo: 'apiViewers', method: 'listApiIdsByUser' },
-    ]);
+  it('joins owners, requests and grants onto the catalog page together', async () => {
     const joins = probe.expectOverlap([
       { repo: 'users', method: 'findManyByIds' },
       { repo: 'accessRequests', method: 'listLatestForUser' },
+      { repo: 'grants', method: 'listActiveApiIds' },
     ]);
     const response = await harness.authed(client, { method: 'GET', url: '/api/catalog' });
-    await visibility;
     await joins;
     assert.equal(response.statusCode, 200, response.body);
     const [entry] = response.json<CatalogListResponse>().items;

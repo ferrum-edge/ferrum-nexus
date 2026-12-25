@@ -64,9 +64,10 @@ import {
   type RequestContext,
 } from '../auth/service.js';
 import { loadConfig } from '../config/index.js';
-import { latestMessagesPipeline } from '../db/adapters/mongodb/index.js';
+import { latestMessagesPipeline, latestRequestsPipeline } from '../db/adapters/mongodb/index.js';
 import { createStore } from '../db/index.js';
 import type {
+  ApiProxyReference,
   ApiSpecRecord,
   EnqueueEmailInput,
   LeaseRepo,
@@ -785,6 +786,50 @@ function runSmokeSuite(label: string, makeStore: () => Promise<SmokeTarget>): vo
       assert.equal(await store.sessions.delete(session.id), false);
     });
 
+    it('sessions: findByTokenHashWithUser returns the session and its current account', async () => {
+      const user = await makeUser({ role: 'provider' });
+      const session = await store.sessions.create({
+        token_hash: `joined-${newId()}`,
+        user_id: user.id,
+        csrf_token: 'csrf',
+        // Expired on purpose: the read reports rows, the caller judges them.
+        expires_at: isoInSeconds(-60),
+        ip: '127.0.0.1',
+        user_agent: 'smoke',
+      });
+      const read = () => store.sessions.findByTokenHashWithUser(session.token_hash);
+      assert.deepEqual(await read(), { session, user: await store.users.findById(user.id) });
+
+      // Always current: nothing is remembered between two reads.
+      const disabled = await store.users.update(user.id, { status: 'disabled', role: 'client' });
+      assert.equal(disabled?.status, 'disabled');
+      assert.deepEqual(await read(), { session, user: disabled });
+      assert.deepEqual(
+        await store.transaction((tx) => tx.sessions.findByTokenHashWithUser(session.token_hash)),
+        { session, user: disabled },
+      );
+
+      assert.equal(await store.sessions.findByTokenHashWithUser(`missing-${newId()}`), null);
+      await store.sessions.delete(session.id);
+      assert.equal(await read(), null);
+
+      // Only MongoDB, which has no foreign keys, can hold a session without
+      // its account; that is a different answer from no session at all.
+      if (store.driver === 'mongodb') {
+        const orphan = await store.sessions.create({
+          token_hash: `orphan-${newId()}`,
+          user_id: newId(),
+          csrf_token: 'csrf',
+          expires_at: isoInSeconds(60),
+        });
+        assert.deepEqual(await store.sessions.findByTokenHashWithUser(orphan.token_hash), {
+          session: orphan,
+          user: null,
+        });
+        await store.sessions.delete(orphan.id);
+      }
+    });
+
     it('sessions: bulk deletion by user and by expiry', async () => {
       const user = await makeUser();
       for (let i = 0; i < 3; i += 1) {
@@ -1091,6 +1136,71 @@ function runSmokeSuite(label: string, makeStore: () => Promise<SmokeTarget>): vo
       );
     });
 
+    it('apis: listProxyReferences pages one namespace’s proxy references, newest first', async () => {
+      const owner = await makeUser({ role: 'provider' });
+      const namespace = `refs-${newId().slice(0, 8)}`;
+      const seed = async (
+        proxyId: string | null,
+        ageSeconds: number,
+        overrides: { id?: string; namespace?: string; created_at?: string } = {},
+      ) =>
+        store.apis.create({
+          name: 'Reference',
+          slug: `ref-${newId()}`,
+          owner_user_id: owner.id,
+          ferrum_proxy_id: proxyId,
+          namespace,
+          version: '1.0.0',
+          spec_format: 'openapi',
+          requestable: true,
+          auth_plugin: 'key_auth',
+          status: 'published',
+          visibility: 'public',
+          created_at: isoInSeconds(-ageSeconds),
+          ...overrides,
+        });
+
+      const [lowId, highId] = [newId(), newId()].sort() as [string, string];
+      const oldest = await seed(newId(), 90);
+      const at = isoInSeconds(-60);
+      const low = await seed(newId(), 60, { id: lowId, created_at: at });
+      const high = await seed(newId(), 60, { id: highId, created_at: at });
+      const newest = await seed(newId(), 10);
+      // None of these is a reference of this namespace.
+      await seed(null, 5);
+      await seed('', 4);
+      await seed(newId(), 3, { namespace: `${namespace}-other` });
+
+      const expected = [newest, high, low, oldest].map((api) => ({
+        id: api.id,
+        slug: api.slug,
+        ferrum_proxy_id: api.ferrum_proxy_id,
+        created_at: api.created_at,
+      }));
+      assert.deepEqual(await store.apis.listProxyReferences({ namespace, limit: 50 }), expected);
+
+      // One row at a time, across the tie: every row once, in the same order.
+      const walked: ApiProxyReference[] = [];
+      for (;;) {
+        const [next] = await store.apis.listProxyReferences({
+          namespace,
+          limit: 1,
+          before: walked.at(-1),
+        });
+        if (!next) break;
+        walked.push(next);
+        assert.ok(walked.length <= expected.length, 'the walk ends');
+      }
+      assert.deepEqual(walked, expected);
+
+      // A cleared reference leaves the walk.
+      await store.apis.update(newest.id, { ferrum_proxy_id: null });
+      assert.deepEqual(
+        await store.apis.listProxyReferences({ namespace, limit: 50 }),
+        expected.slice(1),
+      );
+    });
+
     it('apis: visible_to paginates and counts the rows one viewer may browse', async () => {
       const owner = await makeUser({ role: 'provider' });
       const stranger = await makeUser();
@@ -1100,7 +1210,7 @@ function runSmokeSuite(label: string, makeStore: () => Promise<SmokeTarget>): vo
         ownerId: string,
         overrides: {
           status?: 'published' | 'retired';
-          visibility?: 'public' | 'internal';
+          visibility?: 'public' | 'internal' | 'private';
           name?: string;
         },
       ): Promise<string> {
@@ -1128,10 +1238,50 @@ function runSmokeSuite(label: string, makeStore: () => Promise<SmokeTarget>): vo
         name: `Own ${marker}`,
       });
 
-      const clause = {
+      const authorized = await seed(owner.id, { visibility: 'private' });
+      const viaApplication = await seed(owner.id, { visibility: 'private', status: 'retired' });
+      const revoked = await seed(owner.id, { visibility: 'private' });
+      const someoneElses = await seed(owner.id, { visibility: 'private' });
+
+      const bystander = await makeUser();
+      const application = await store.applications.create({
         owner_user_id: stranger.id,
-        granted_api_ids: [granted],
-        authorized_api_ids: [],
+        name: `Viewer ${marker}`,
+        description: 'Visibility fixture',
+        status: 'active',
+      });
+      const grant = (
+        apiId: string,
+        userId: string,
+        overrides: { application_id?: string; status?: 'active' | 'revoked' } = {},
+      ) =>
+        store.grants.create({
+          api_id: apiId,
+          user_id: userId,
+          acl_group: aclGroupForApi(apiId),
+          status: 'active',
+          granted_by: owner.id,
+          ...overrides,
+        });
+      const accountGrant = await grant(granted, stranger.id);
+      // Held twice, by the account and by its application: still one row.
+      await grant(granted, stranger.id, { application_id: application.id });
+      await grant(viaApplication, stranger.id, { application_id: application.id });
+      await grant(revoked, stranger.id, { status: 'revoked' });
+      await grant(someoneElses, bystander.id);
+      await store.apiViewers.upsert({
+        api_id: someoneElses,
+        user_id: bystander.id,
+        granted_by: owner.id,
+      });
+      await store.apiViewers.upsert({
+        api_id: authorized,
+        user_id: stranger.id,
+        granted_by: owner.id,
+      });
+
+      const clause = {
+        user_id: stranger.id,
         open_status: 'published' as const,
         open_visibilities: ['public' as const],
       };
@@ -1141,25 +1291,29 @@ function runSmokeSuite(label: string, makeStore: () => Promise<SmokeTarget>): vo
       const listed = await store.apis.list(mine, { limit: 50 });
       assert.deepEqual(
         new Set(listed.items.map((api) => api.id)),
-        new Set([openApi, granted, ownedByStranger]),
-        'owned, granted and published-public rows pass; internal and retired do not',
+        new Set([openApi, granted, ownedByStranger, authorized, viaApplication]),
+        'owned, granted, authorized and published-public rows pass; the rest do not',
       );
-      assert.equal(listed.total, 3, 'total counts the filtered set, not the table');
-      assert.equal(await store.apis.count(mine), 3, 'count applies the same clause');
-      for (const hidden of [unlisted, retired]) {
+      assert.equal(listed.items.length, 5, 'a row admitted twice over is listed once');
+      assert.equal(listed.total, 5, 'total counts the filtered set, not the table');
+      assert.equal(await store.apis.count(mine), 5, 'count applies the same clause');
+      for (const hidden of [unlisted, retired, revoked, someoneElses]) {
         assert.ok(!listed.items.some((api) => api.id === hidden));
       }
 
       // The clause narrows a page rather than being applied after it: one row
       // per page, walked to the end, yields each permitted row exactly once.
       const walked: string[] = [];
-      for (let offset = 0; offset < 4; offset += 1) {
+      for (let offset = 0; offset < 6; offset += 1) {
         const step = await store.apis.list(mine, { limit: 1, offset });
-        assert.equal(step.total, 3, 'every page reports the same filtered total');
+        assert.equal(step.total, 5, 'every page reports the same filtered total');
         walked.push(...step.items.map((api) => api.id));
       }
-      assert.equal(walked.length, 3, 'paging past the end returns nothing extra');
-      assert.equal(new Set(walked).size, 3, 'no row is served twice');
+      assert.deepEqual(
+        walked,
+        listed.items.map((api) => api.id),
+        'paging walks the same rows in the same order, each once, and nothing extra',
+      );
 
       // …and it ANDs with the other filters rather than widening them.
       assert.equal(
@@ -1173,15 +1327,32 @@ function runSmokeSuite(label: string, makeStore: () => Promise<SmokeTarget>): vo
         'search composes with the viewer clause',
       );
       assert.equal(
-        (await store.apis.list({ ...mine, visible_to: { ...clause, granted_api_ids: [] } })).total,
-        2,
-        'an empty grant list drops its disjunct instead of matching everything',
-      );
-      assert.equal(
         (await store.apis.list({ ...mine, visible_to: { ...clause, open_visibilities: [] } }))
           .total,
-        2,
-        'an empty visibility list leaves only owned and granted rows',
+        4,
+        'an empty visibility list leaves only owned, granted and authorized rows',
+      );
+      assert.equal(
+        (await store.transaction((tx) => tx.apis.list(mine, { limit: 50 }))).total,
+        5,
+        'the same rows inside a transaction',
+      );
+
+      // Standing is read by the query itself, so losing it hides the row at once.
+      await store.grants.updateIfStatus(accountGrant.id, 'active', { status: 'revoked' });
+      assert.equal(
+        await store.apis.count({ ...mine, ids: [granted] }),
+        1,
+        'the application’s stays',
+      );
+      await store.apiViewers.delete(authorized, stranger.id);
+      assert.equal(await store.apis.count({ ...mine, ids: [authorized] }), 0);
+
+      // Somebody with no standing at all sees the published public row alone.
+      const nobody = { ...clause, user_id: (await makeUser()).id };
+      assert.deepEqual(
+        (await store.apis.list({ ...mine, visible_to: nobody })).items.map((api) => api.id),
+        [openApi],
       );
     });
 
@@ -1528,20 +1699,26 @@ function runSmokeSuite(label: string, makeStore: () => Promise<SmokeTarget>): vo
       assert.equal((await store.apiViewers.list({ api_id: api.id })).total, 1);
 
       await store.apiViewers.upsert({ api_id: second.id, user_id: partner.id, granted_by: null });
+      const both = [api.id, second.id];
+      const resolve = (userId: string, apiIds: string[]) =>
+        store.apiViewers.listApiIdsByUser(userId, apiIds);
       assert.deepEqual(
-        (await store.apiViewers.listApiIdsByUser(partner.id)).sort(),
+        (await resolve(partner.id, [api.id, api.id, second.id, newId()])).sort(),
         [api.id, second.id].sort(),
+        'each once, whatever was asked for twice',
       );
-      assert.deepEqual(await store.apiViewers.listApiIdsByUser(other.id), []);
+      assert.deepEqual(await resolve(partner.id, [second.id]), [second.id], 'only the ids asked');
+      assert.deepEqual(await resolve(partner.id, []), []);
+      assert.deepEqual(await resolve(other.id, both), []);
 
       const byUser = await store.apiViewers.list({ user_id: partner.id }, { limit: 50 });
       assert.equal(byUser.total, 2);
 
       assert.equal(await store.apiViewers.delete(api.id, other.id), false);
       assert.equal(await store.apiViewers.delete(api.id, partner.id), true);
-      assert.deepEqual(await store.apiViewers.listApiIdsByUser(partner.id), [second.id]);
+      assert.deepEqual(await resolve(partner.id, both), [second.id]);
       assert.equal(await store.apiViewers.deleteByApi(second.id), 1);
-      assert.deepEqual(await store.apiViewers.listApiIdsByUser(partner.id), []);
+      assert.deepEqual(await resolve(partner.id, both), []);
     });
 
     it('apis: filters the rows one viewer may browse by authorization as well as grant', async () => {
@@ -1562,33 +1739,27 @@ function runSmokeSuite(label: string, makeStore: () => Promise<SmokeTarget>): vo
       });
       assert.equal(secret.visibility, 'private');
 
-      const unauthorized = {
-        owner_user_id: viewer.id,
-        granted_api_ids: [],
-        authorized_api_ids: [],
+      const clause = {
+        user_id: viewer.id,
         open_status: 'published' as const,
         open_visibilities: ['public' as const],
       };
-      const hidden = await store.apis.list({ visible_to: unauthorized }, { limit: 50 });
+      const hidden = await store.apis.list({ visible_to: clause }, { limit: 50 });
       assert.ok(!hidden.items.some((row) => row.id === secret.id), 'private stays out');
-      assert.equal(await store.apis.count({ visible_to: unauthorized, ids: [secret.id] }), 0);
+      assert.equal(await store.apis.count({ visible_to: clause, ids: [secret.id] }), 0);
 
       await store.apiViewers.upsert({
         api_id: secret.id,
         user_id: viewer.id,
         granted_by: owner.id,
       });
-      const authorized = {
-        ...unauthorized,
-        authorized_api_ids: await store.apiViewers.listApiIdsByUser(viewer.id),
-      };
-      const shown = await store.apis.list({ visible_to: authorized }, { limit: 50 });
+      const shown = await store.apis.list({ visible_to: clause }, { limit: 50 });
       assert.ok(
         shown.items.some((row) => row.id === secret.id),
         'authorization admits it',
       );
       // The count applies the same clause, so pagination totals agree.
-      assert.equal(await store.apis.count({ visible_to: authorized, ids: [secret.id] }), 1);
+      assert.equal(await store.apis.count({ visible_to: clause, ids: [secret.id] }), 1);
     });
 
     it('apiSpecs: keeps exactly one current revision per API', async () => {
@@ -2720,6 +2891,40 @@ function runSmokeSuite(label: string, makeStore: () => Promise<SmokeTarget>): vo
       assert.equal(stored?.revoked_by, null, 'the losing revocation wrote nothing');
     });
 
+    it('accessRequests: listLatestForUser reads one row per requested API, for one user', async () => {
+      const owner = await makeUser({ role: 'provider' });
+      const client = await makeUser();
+      const stranger = await makeUser();
+      const busy = await makeApi(owner.id);
+      const unasked = await makeApi(owner.id);
+      const offPage = await makeApi(owner.id);
+      const request = (apiId: string, userId: string, ageSeconds: number) =>
+        store.accessRequests.create({
+          api_id: apiId,
+          user_id: userId,
+          justification: 'history',
+          status: 'denied',
+          created_at: isoInSeconds(-ageSeconds),
+        });
+      // Inserted out of order, so neither insertion nor storage order helps.
+      await request(busy.id, client.id, 40);
+      const newest = await request(busy.id, client.id, 10);
+      await request(busy.id, client.id, 30);
+      await request(offPage.id, client.id, 5);
+      const theirs = await request(busy.id, stranger.id, 1);
+
+      const latest = (userId: string, apiIds: string[]) =>
+        store.accessRequests.listLatestForUser(userId, apiIds);
+      assert.deepEqual(await latest(client.id, [busy.id, unasked.id, newId()]), [newest]);
+      assert.deepEqual(await latest(client.id, [busy.id, busy.id]), [newest], 'one row, not two');
+      assert.deepEqual(await latest(stranger.id, [busy.id, unasked.id]), [theirs]);
+      assert.deepEqual(await latest(client.id, [unasked.id]), []);
+      assert.deepEqual(
+        await store.transaction((tx) => tx.accessRequests.listLatestForUser(client.id, [busy.id])),
+        [newest],
+      );
+    });
+
     it('accessRequests: listLatestForUser carries the application and breaks ties by id', async () => {
       const owner = await makeUser({ role: 'provider' });
       const client = await makeUser();
@@ -3700,6 +3905,55 @@ function runSmokeSuite(label: string, makeStore: () => Promise<SmokeTarget>): vo
       ]);
       assert.deepEqual([...found].sort(), [held.id, twice.id].sort(), 'each holder once');
       assert.deepEqual(await store.grants.listActiveHolders(api.id, []), []);
+    });
+
+    it('grants: listActiveApiIds answers for a batch of APIs, each once', async () => {
+      const owner = await makeUser({ role: 'provider' });
+      const client = await makeUser();
+      const other = await makeUser();
+      const [twice, viaApp, revoked, theirs, offPage] = await Promise.all(
+        Array.from({ length: 5 }, async () => (await makeApi(owner.id)).id),
+      );
+      assert.ok(twice && viaApp && revoked && theirs && offPage);
+      const application = await store.applications.create({
+        owner_user_id: client.id,
+        name: `Batch ${newId().slice(0, 8)}`,
+        description: 'Batch fixture',
+        status: 'active',
+      });
+      const grant = (
+        apiId: string,
+        overrides: {
+          user_id?: string;
+          application_id?: string;
+          status?: 'active' | 'revoked';
+        } = {},
+      ) =>
+        store.grants.create({
+          api_id: apiId,
+          user_id: client.id,
+          acl_group: aclGroupForApi(apiId),
+          status: 'active',
+          granted_by: owner.id,
+          ...overrides,
+        });
+      await grant(twice);
+      await grant(twice, { application_id: application.id });
+      await grant(viaApp, { application_id: application.id });
+      await grant(revoked, { status: 'revoked' });
+      await grant(theirs, { user_id: other.id });
+      await grant(offPage);
+
+      const found = await store.grants.listActiveApiIds(client.id, [
+        twice,
+        twice,
+        viaApp,
+        revoked,
+        theirs,
+        newId(),
+      ]);
+      assert.deepEqual([...found].sort(), [twice, viaApp].sort());
+      assert.deepEqual(await store.grants.listActiveApiIds(client.id, []), []);
     });
 
     it('notificationPreferences: defaults by absence, upserts and keeps created_at', async () => {
@@ -6071,6 +6325,82 @@ describe('mongodb newest-message index', () => {
         .explain('executionStats');
       assert.equal(plan.executionStats?.totalDocsExamined, 1);
       assert.match(JSON.stringify(plan.queryPlanner?.winningPlan), IX_MESSAGES_THREAD_LATEST);
+    } finally {
+      try {
+        await mongo.connect();
+        await mongo.db(database).dropDatabase();
+      } finally {
+        await mongo.close();
+        await store.close();
+      }
+    }
+  });
+});
+
+describe('mongodb newest-request index', () => {
+  if (mongoUrl === undefined || mongoUrl.trim() === '') {
+    it('skipped — set NEXUS_TEST_MONGO_URL to run', { skip: 'NEXUS_TEST_MONGO_URL is not set' });
+    return;
+  }
+
+  it("reads an account's newest request per API through ix_access_requests_user_api_latest", async () => {
+    const database = throwawayDbName();
+    const url = withDatabase(mongoUrl, database);
+    const store = createStore(testConfig('mongodb', url));
+    const mongo = new MongoClient(url);
+    try {
+      await store.init();
+      await store.migrate();
+      await mongo.connect();
+      const client = await store.users.create({
+        email: `${newId()}@example.test`,
+        password_hash: 'scrypt:16384:8:1:c2FsdA==:aGFzaA==',
+        display_name: 'Index User',
+        role: 'client',
+        status: 'active',
+        email_verified: false,
+      });
+      const apiIds: string[] = [];
+      for (let index = 0; index < 2; index += 1) {
+        const api = await store.apis.create({
+          name: 'Index API',
+          slug: `index-${newId()}`,
+          owner_user_id: client.id,
+          namespace: 'nexus',
+          version: '1.0.0',
+          spec_format: 'openapi',
+          requestable: true,
+          auth_plugin: 'key_auth',
+          status: 'published',
+          visibility: 'public',
+        });
+        apiIds.push(api.id);
+        for (let age = 30; age > 0; age -= 1) {
+          await store.accessRequests.create({
+            api_id: api.id,
+            user_id: client.id,
+            justification: `History ${age}`,
+            status: 'denied',
+            created_at: isoInSeconds(-age),
+          });
+        }
+      }
+
+      const plan = await mongo
+        .db(database)
+        .collection('apis')
+        .aggregate(latestRequestsPipeline(client.id, apiIds))
+        .explain('executionStats');
+      const stages = (plan.stages ?? []) as Document[];
+      const lookupStage = stages.find((stage) => '$lookup' in stage);
+      assert.ok(lookupStage, JSON.stringify(plan));
+      assert.ok(
+        (lookupStage.indexesUsed as string[] | undefined)?.includes(
+          'ix_access_requests_user_api_latest',
+        ),
+        JSON.stringify(lookupStage),
+      );
+      assert.equal(lookupStage.totalDocsExamined, 2, 'one request read per API');
     } finally {
       try {
         await mongo.connect();

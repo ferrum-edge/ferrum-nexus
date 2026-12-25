@@ -960,18 +960,20 @@ function userFilter(filter: UserFilter): Filter<NexusDoc> {
 }
 
 /**
- * `owner OR granted OR openly listed` — {@link ApiViewerFilter} as one `$or`.
+ * `owner OR granted OR authorized OR openly listed` — {@link ApiViewerFilter}
+ * as one `$or`. `admittedIds` are the granted and authorized API ids, read
+ * beforehand because a `find` filter cannot reach another collection.
  *
  * It is nested under `$and` by the caller rather than assigned to `query.$or`,
  * because the `q` search already claims that key and a document must satisfy
  * both.
  */
-function apiViewerCondition(viewer: ApiViewerFilter): Record<string, unknown> {
-  const parts: Record<string, unknown>[] = [{ owner_user_id: viewer.owner_user_id }];
-  const granted = [...new Set(viewer.granted_api_ids)];
-  if (granted.length > 0) parts.push({ _id: { $in: granted } });
-  const authorized = [...new Set(viewer.authorized_api_ids)];
-  if (authorized.length > 0) parts.push({ _id: { $in: authorized } });
+function apiViewerCondition(
+  viewer: ApiViewerFilter,
+  admittedIds: readonly string[],
+): Record<string, unknown> {
+  const parts: Record<string, unknown>[] = [{ owner_user_id: viewer.user_id }];
+  if (admittedIds.length > 0) parts.push({ _id: { $in: admittedIds } });
   const visibilities = [...new Set(viewer.open_visibilities)];
   if (visibilities.length > 0) {
     parts.push({ status: viewer.open_status, visibility: { $in: visibilities } });
@@ -990,7 +992,8 @@ function applicationFilter(filter: ApplicationFilter): Filter<NexusDoc> {
   return query as Filter<NexusDoc>;
 }
 
-function apiFilter(filter: ApiFilter): Filter<NexusDoc> {
+/** `admittedIds` accompanies `visible_to`; see {@link apiViewerCondition}. */
+function apiFilter(filter: ApiFilter, admittedIds: readonly string[]): Filter<NexusDoc> {
   const conditions: Record<string, unknown>[] = [];
   const query: Record<string, unknown> = {};
   if (filter.owner_user_id !== undefined) query.owner_user_id = filter.owner_user_id;
@@ -1004,7 +1007,9 @@ function apiFilter(filter: ApiFilter): Filter<NexusDoc> {
     const match = containsInsensitive(filter.q.trim());
     conditions.push({ $or: [{ name: match }, { slug: match }, { description: match }] });
   }
-  if (filter.visible_to !== undefined) conditions.push(apiViewerCondition(filter.visible_to));
+  if (filter.visible_to !== undefined) {
+    conditions.push(apiViewerCondition(filter.visible_to, admittedIds));
+  }
   if (conditions.length > 0) query.$and = conditions;
   return query as Filter<NexusDoc>;
 }
@@ -1511,9 +1516,20 @@ export interface MongoMigration extends Migration {
 
 /**
  * The MongoDB forward migrations, in id order, one per migration id the SQL
- * dialects ship in `db/migrations/`. Empty in the 1.0 baseline.
+ * dialects ship in `db/migrations/`.
  */
-export const MONGO_MIGRATIONS: readonly MongoMigrationStep[] = [];
+export const MONGO_MIGRATIONS: readonly MongoMigrationStep[] = [
+  {
+    id: '016_access_requests_latest',
+    indexes: [
+      {
+        collection: COLLECTIONS.accessRequests,
+        name: 'ix_access_requests_user_api_latest',
+        key: { user_id: 1, api_id: 1, created_at: -1, _id: -1 },
+      },
+    ],
+  },
+];
 
 /**
  * Comparable form of a list of indexes. A key becomes an ordered list of
@@ -1649,6 +1665,33 @@ export function latestMessagesPipeline(threadIds: readonly string[]): Document[]
         let: { threadId: '$_id' },
         pipeline: [
           { $match: { $expr: { $eq: ['$thread_id', '$$threadId'] } } },
+          { $sort: NEWEST_FIRST },
+          { $limit: 1 },
+        ],
+        as: 'latest',
+      },
+    },
+    { $unwind: '$latest' },
+    { $replaceRoot: { newRoot: '$latest' } },
+  ];
+}
+
+/**
+ * The aggregation behind `accessRequests.listLatestForUser`, run on `apis`: the
+ * same shape as {@link latestMessagesPipeline}, one newest-request lookup per
+ * API, each a single seek of `ix_access_requests_user_api_latest`. An API the
+ * user never asked for is dropped by the `$unwind`. Exported so the smoke
+ * suite can explain the exact production pipeline.
+ */
+export function latestRequestsPipeline(userId: string, apiIds: readonly string[]): Document[] {
+  return [
+    { $match: { _id: { $in: [...apiIds] } } },
+    {
+      $lookup: {
+        from: COLLECTIONS.accessRequests,
+        let: { apiId: '$_id' },
+        pipeline: [
+          { $match: { user_id: userId, $expr: { $eq: ['$api_id', '$$apiId'] } } },
           { $sort: NEWEST_FIRST },
           { $limit: 1 },
         ],
@@ -1870,6 +1913,31 @@ class MongoStore implements NexusStore {
   /** Session option threaded through every operation of a scoped store. */
   private get opts(): { session?: ClientSession } {
     return this.session ? { session: this.session } : {};
+  }
+
+  /**
+   * {@link apiFilter} with the viewer's granted and authorized API ids read
+   * for it. Resolved once per call, so a page and its total share one
+   * predicate; only `api_id` leaves the server.
+   */
+  private async apiQuery(filter: ApiFilter): Promise<Filter<NexusDoc>> {
+    const userId = filter.visible_to?.user_id;
+    if (userId === undefined) return apiFilter(filter, []);
+    const apiIds = async (name: string, query: Record<string, unknown>): Promise<string[]> => {
+      const docs = await this.col(name)
+        .find(query as Filter<NexusDoc>, { ...this.opts, projection: { _id: 0, api_id: 1 } })
+        .toArray();
+      return docs.map((doc) => str((doc as Row).api_id));
+    };
+    const reads = [
+      () => apiIds(COLLECTIONS.grants, { user_id: userId, status: 'active' }),
+      () => apiIds(COLLECTIONS.apiViewers, { user_id: userId }),
+    ] as const;
+    // A session runs one operation at a time.
+    const [granted, authorized] = this.session
+      ? [await reads[0](), await reads[1]()]
+      : await Promise.all([reads[0](), reads[1]()]);
+    return apiFilter(filter, [...new Set([...granted, ...authorized])]);
   }
 
   /**
@@ -2402,6 +2470,30 @@ class MongoStore implements NexusStore {
       return row ? mapSession(row) : null;
     },
 
+    findByTokenHashWithUser: async (tokenHash) => {
+      const docs = await this.col(COLLECTIONS.sessions)
+        .aggregate(
+          [
+            { $match: { token_hash: tokenHash } },
+            { $limit: 1 },
+            {
+              $lookup: {
+                from: COLLECTIONS.users,
+                localField: 'user_id',
+                foreignField: '_id',
+                as: 'account',
+              },
+            },
+          ],
+          this.opts,
+        )
+        .toArray();
+      const row = asRow(docs[0]);
+      if (!row) return null;
+      const [account] = row.account as Row[];
+      return { session: mapSession(row), user: account ? mapUser(account) : null };
+    },
+
     touch: async (id, expiresAt) => {
       await this.col(COLLECTIONS.sessions).updateOne(
         { _id: id },
@@ -2643,10 +2735,41 @@ class MongoStore implements NexusStore {
     },
 
     list: async (filter, options) =>
-      this.paginate(COLLECTIONS.apis, apiFilter(filter), NEWEST_FIRST, options, mapApi),
+      this.paginate(COLLECTIONS.apis, await this.apiQuery(filter), NEWEST_FIRST, options, mapApi),
 
     count: async (filter = {}) =>
-      this.col(COLLECTIONS.apis).countDocuments(apiFilter(filter), this.opts),
+      this.col(COLLECTIONS.apis).countDocuments(await this.apiQuery(filter), this.opts),
+
+    listProxyReferences: async (options) => {
+      const query: Record<string, unknown> = {
+        namespace: options.namespace,
+        ferrum_proxy_id: { $type: 'string', $ne: '' },
+      };
+      const cursor = options.before;
+      if (cursor) {
+        query.$or = [
+          { created_at: { $lt: cursor.created_at } },
+          { created_at: cursor.created_at, _id: { $lt: cursor.id } },
+        ];
+      }
+      const docs = await this.col(COLLECTIONS.apis)
+        .find(query as Filter<NexusDoc>, {
+          ...this.opts,
+          projection: { slug: 1, ferrum_proxy_id: 1, created_at: 1 },
+        })
+        .sort(NEWEST_FIRST)
+        .limit(page(options).limit)
+        .toArray();
+      return docs.map((doc) => {
+        const row = doc as Row;
+        return {
+          id: str(row._id),
+          slug: str(row.slug),
+          ferrum_proxy_id: str(row.ferrum_proxy_id),
+          created_at: str(row.created_at),
+        };
+      });
+    },
 
     listIdsByOwner: async (ownerUserId) => {
       const docs = await this.col(COLLECTIONS.apis)
@@ -3074,13 +3197,14 @@ class MongoStore implements NexusStore {
       );
     },
 
-    listApiIdsByUser: async (userId) =>
-      (
-        await this.col(COLLECTIONS.apiViewers)
-          .find({ user_id: userId } as Filter<NexusDoc>, this.opts)
-          .project({ api_id: 1 })
-          .toArray()
-      ).map((doc) => str((doc as Row).api_id)),
+    listApiIdsByUser: async (userId, apiIds) => {
+      if (apiIds.length === 0) return [];
+      const docs = await this.col(COLLECTIONS.apiViewers)
+        .find({ user_id: userId, api_id: { $in: [...apiIds] } } as Filter<NexusDoc>, this.opts)
+        .project({ api_id: 1 })
+        .toArray();
+      return docs.map((doc) => str((doc as Row).api_id));
+    },
 
     delete: async (apiId, userId) =>
       (
@@ -3185,16 +3309,8 @@ class MongoStore implements NexusStore {
 
     listLatestForUser: async (userId, apiIds) => {
       if (apiIds.length === 0) return [];
-      const docs = await this.col(COLLECTIONS.accessRequests)
-        .aggregate(
-          [
-            { $match: { user_id: userId, api_id: { $in: apiIds } } },
-            { $sort: { created_at: -1, _id: -1 } },
-            { $group: { _id: '$api_id', doc: { $first: '$$ROOT' } } },
-            { $replaceRoot: { newRoot: '$doc' } },
-          ],
-          this.opts,
-        )
+      const docs = await this.col(COLLECTIONS.apis)
+        .aggregate(latestRequestsPipeline(userId, apiIds), this.opts)
         .toArray();
       return docs.map((doc) => mapAccessRequest(doc as Row));
     },
@@ -3312,6 +3428,19 @@ class MongoStore implements NexusStore {
         this.opts,
       );
       return found.map((userId) => str(userId));
+    },
+
+    listActiveApiIds: async (userId, apiIds) => {
+      if (apiIds.length === 0) return [];
+      // `find`, not `distinct`: this decides who may see a private API, and on
+      // a sharded collection `distinct` can count an orphaned, stale grant.
+      const docs = await this.col(COLLECTIONS.grants)
+        .find(
+          { user_id: userId, status: 'active', api_id: { $in: [...apiIds] } } as Filter<NexusDoc>,
+          { ...this.opts, projection: { _id: 0, api_id: 1 } },
+        )
+        .toArray();
+      return [...new Set(docs.map((doc) => str((doc as Row).api_id)))];
     },
 
     count: async (filter) =>

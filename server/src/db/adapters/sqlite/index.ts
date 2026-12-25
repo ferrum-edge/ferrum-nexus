@@ -219,6 +219,7 @@ import {
   type Param,
   type Row,
 } from './sql.js';
+import { joinedAccountRow, SESSION_WITH_USER_SQL } from '../session-account.js';
 
 /* ── Row mappers ────────────────────────────────────────────────────────── */
 
@@ -1615,6 +1616,13 @@ class SqliteStore implements NexusStore {
       return row ? mapSession(row) : null;
     },
 
+    findByTokenHashWithUser: async (tokenHash) => {
+      const row = queryOne(this.db, SESSION_WITH_USER_SQL, [tokenHash]);
+      if (!row) return null;
+      const account = joinedAccountRow(row);
+      return { session: mapSession(row), user: account ? mapUser(account) : null };
+    },
+
     touch: async (id, expiresAt) => {
       execute(this.db, 'UPDATE sessions SET expires_at = ?, updated_at = ? WHERE id = ?', [
         expiresAt,
@@ -1858,6 +1866,34 @@ class SqliteStore implements NexusStore {
     count: async (filter = {}) => {
       const where = apiWhere(filter).build();
       return queryCount(this.db, `SELECT COUNT(*) AS count FROM apis${where.sql}`, where.params);
+    },
+
+    listProxyReferences: async (options) => {
+      const builder = new WhereBuilder()
+        .always('namespace = ?', options.namespace)
+        .always("ferrum_proxy_id IS NOT NULL AND ferrum_proxy_id <> ''");
+      const cursor = options.before;
+      if (cursor) {
+        builder.always(
+          '(created_at < ? OR (created_at = ? AND id < ?))',
+          cursor.created_at,
+          cursor.created_at,
+          cursor.id,
+        );
+      }
+      const where = builder.build();
+      const rows = queryAll(
+        this.db,
+        `SELECT id, slug, ferrum_proxy_id, created_at FROM apis${where.sql}
+          ORDER BY created_at DESC, id DESC LIMIT ?`,
+        [...where.params, page(options).limit],
+      );
+      return rows.map((row) => ({
+        id: text(row.id),
+        slug: text(row.slug),
+        ferrum_proxy_id: text(row.ferrum_proxy_id),
+        created_at: text(row.created_at),
+      }));
     },
 
     listIdsByOwner: async (ownerUserId) =>
@@ -2236,10 +2272,15 @@ class SqliteStore implements NexusStore {
       return { items: rows.map(mapApiViewer), total };
     },
 
-    listApiIdsByUser: async (userId) =>
-      queryAll(this.db, 'SELECT api_id FROM api_viewers WHERE user_id = ?', [userId]).map((row) =>
-        text(row.api_id),
-      ),
+    listApiIdsByUser: async (userId, apiIds) => {
+      if (apiIds.length === 0) return [];
+      const rows = queryAll(
+        this.db,
+        `SELECT api_id FROM api_viewers WHERE user_id = ? AND api_id IN (${apiIds.map(() => '?').join(', ')})`,
+        [userId, ...apiIds],
+      );
+      return rows.map((row) => text(row.api_id));
+    },
 
     delete: async (apiId, userId) =>
       execute(this.db, 'DELETE FROM api_viewers WHERE api_id = ? AND user_id = ?', [
@@ -2351,23 +2392,23 @@ class SqliteStore implements NexusStore {
 
     listLatestForUser: async (userId, apiIds) => {
       if (apiIds.length === 0) return [];
-      // One row per API — the newest request the user made for it. The window
-      // breaks a `created_at` tie by id, as the other adapters do; a
-      // `MAX(created_at) … GROUP BY` would pick an arbitrary row of the tie.
+      // One newest-first index seek per API (`ix_access_requests_user_api_latest`),
+      // ties on `created_at` broken by id, rather than ranking every request
+      // the user ever made for these APIs.
       const rows = queryAll(
         this.db,
-        `SELECT id, api_id, user_id, application_id, justification, status, decided_by,
-                decided_at, decision_note, requested_tools_json, approved_tools_json, grant_id,
-                created_at, updated_at
+        `SELECT r.*
          FROM (
-           SELECT r.*,
-                  ROW_NUMBER() OVER (
-                    PARTITION BY r.api_id ORDER BY r.created_at DESC, r.id DESC
-                  ) AS rn
-           FROM access_requests r
-           WHERE r.user_id = ? AND r.api_id IN (${apiIds.map(() => '?').join(', ')})
-         ) ranked
-         WHERE rn = 1`,
+           SELECT (
+             SELECT q.id FROM access_requests AS q
+             WHERE q.user_id = ? AND q.api_id = a.id
+             ORDER BY q.created_at DESC, q.id DESC
+             LIMIT 1
+           ) AS latest_id
+           FROM apis AS a
+           WHERE a.id IN (${apiIds.map(() => '?').join(', ')})
+         ) AS l
+         JOIN access_requests AS r ON r.id = l.latest_id`,
         [userId, ...apiIds],
       );
       return rows.map(mapAccessRequest);
@@ -2507,6 +2548,18 @@ class SqliteStore implements NexusStore {
         [apiId, ...userIds],
       );
       return rows.map((row) => text(row.user_id));
+    },
+
+    listActiveApiIds: async (userId, apiIds) => {
+      if (apiIds.length === 0) return [];
+      const rows = queryAll(
+        this.db,
+        `SELECT DISTINCT api_id FROM grants
+          WHERE user_id = ? AND status = 'active'
+            AND api_id IN (${apiIds.map(() => '?').join(', ')})`,
+        [userId, ...apiIds],
+      );
+      return rows.map((row) => text(row.api_id));
     },
 
     count: async (filter) => {
@@ -4055,25 +4108,22 @@ function userWhere(filter: UserFilter): WhereBuilder {
 }
 
 /**
- * `owner OR granted OR openly listed` — {@link ApiViewerFilter} as one
- * parenthesised disjunction, so it ANDs cleanly with the other filters.
+ * `owner OR granted OR authorized OR openly listed` — {@link ApiViewerFilter}
+ * as one parenthesised disjunction, so it ANDs cleanly with the other filters.
  *
- * An empty grant list or visibility list simply drops its disjunct rather than
- * emitting `IN ()`, which is a syntax error.
+ * The grants and authorizations are subqueries on the viewer alone, not
+ * correlated with the row, so the server evaluates each once and the statement
+ * binds the same few parameters whatever the account holds. An empty
+ * visibility list drops its disjunct rather than emitting `IN ()`, which is a
+ * syntax error.
  */
 function apiViewerCondition(viewer: ApiViewerFilter): { sql: string; params: Param[] } {
-  const parts = ['owner_user_id = ?'];
-  const params: Param[] = [viewer.owner_user_id];
-  const granted = [...new Set(viewer.granted_api_ids)];
-  if (granted.length > 0) {
-    parts.push(`id IN (${granted.map(() => '?').join(', ')})`);
-    params.push(...granted);
-  }
-  const authorized = [...new Set(viewer.authorized_api_ids)];
-  if (authorized.length > 0) {
-    parts.push(`id IN (${authorized.map(() => '?').join(', ')})`);
-    params.push(...authorized);
-  }
+  const parts = [
+    'owner_user_id = ?',
+    "id IN (SELECT g.api_id FROM grants AS g WHERE g.user_id = ? AND g.status = 'active')",
+    'id IN (SELECT v.api_id FROM api_viewers AS v WHERE v.user_id = ?)',
+  ];
+  const params: Param[] = [viewer.user_id, viewer.user_id, viewer.user_id];
   const visibilities = [...new Set(viewer.open_visibilities)];
   if (visibilities.length > 0) {
     parts.push(`(status = ? AND visibility IN (${visibilities.map(() => '?').join(', ')}))`);

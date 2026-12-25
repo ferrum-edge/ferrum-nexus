@@ -65,4 +65,30 @@ for (const dialect of ['pg', 'mysql'] as const) {
       assert.equal(full.length, 2, statements.join('\n'));
     });
   });
+
+  describe(`sql-repos catalog visibility (${dialect})`, () => {
+    it('counts and pages under one predicate that binds no id list', async () => {
+      const { exec, statements } = recordingExecutor(dialect);
+      const runner: SqlTransactionRunner = (fn) => fn(exec);
+      const repos = createSqlRepos(exec, runner);
+      await repos.apis.list({
+        visible_to: {
+          user_id: 'user-1',
+          open_status: 'published',
+          open_visibilities: ['public'],
+        },
+      });
+
+      const predicates = statements.map((sql) => /WHERE (\(.*\))/s.exec(sql)?.[1]);
+      assert.equal(predicates.length, 2, 'the count and the page');
+      assert.ok(predicates[0]);
+      assert.equal(predicates[0], predicates[1]);
+      // Owner, grants, authorizations, open status, open visibility.
+      assert.equal(predicates[0].split('?').length - 1, 5, predicates[0]);
+      assert.match(
+        predicates[0],
+        /FROM grants AS g WHERE g\.user_id = \? AND g\.status = 'active'/,
+      );
+    });
+  });
 }

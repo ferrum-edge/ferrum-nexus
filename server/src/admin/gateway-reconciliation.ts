@@ -111,7 +111,7 @@ import { approvalGroupsForIdentity } from '../access/approval-groups.js';
 import { AuditAction, type AuditService } from '../audit/service.js';
 import type { NexusConfig } from '../config/index.js';
 import { assertAclGroupCap, canonicalConsumerLockKey } from '../credentials/consumers.js';
-import type { NexusStore, UserRecord } from '../db/store.js';
+import type { ApiProxyReference, NexusStore, UserRecord } from '../db/store.js';
 import type { FerrumAdminClient } from '../ferrum-admin/index.js';
 import { edgeUnavailable, forbidden, validationFailed } from '../lib/errors.js';
 import { nowIso } from '../lib/ids.js';
@@ -293,22 +293,21 @@ export function createGatewayReconciliationService(
   }
 
   /**
-   * Walk the stored proxy references, oldest page first.
+   * Walk the stored proxy references of this namespace, newest API first.
    *
-   * `apis.list` has no "has a proxy" filter and no namespace filter, so both
-   * are applied here. Rows skipped that way are not counted as *checked* —
-   * an API with no proxy id has no reference to be orphaned — but they do
-   * count against the page walk, so a portal whose catalog is mostly retired
-   * rows still finishes.
+   * The store returns only APIs that name a proxy — one that does not has no
+   * reference to be orphaned — and the walk reads at most one reference past
+   * the sample. That extra row is never probed; it is how the pass knows it
+   * stopped at the bound rather than at the end.
    */
   async function scanProxies(orphans: OrphanedProxyRef[]): Promise<GatewayReferenceScan> {
     const result = emptyScan();
-    let offset = 0;
+    let before: ApiProxyReference | undefined;
     for (;;) {
-      const page = await store.apis.list({}, { limit: MAX_PAGE_SIZE, offset });
-      for (const api of page.items) {
+      const limit = Math.min(MAX_PAGE_SIZE, sample + 1 - result.checked);
+      const page = await store.apis.listProxyReferences({ namespace, limit, before });
+      for (const api of page) {
         const proxyId = api.ferrum_proxy_id;
-        if (!proxyId || api.namespace !== namespace) continue;
         if (result.checked >= sample) {
           result.complete = false;
           return result;
@@ -318,8 +317,8 @@ export function createGatewayReconciliationService(
         result.orphaned += 1;
         orphans.push({ api_id: api.id, slug: api.slug, ferrum_proxy_id: proxyId });
       }
-      offset += page.items.length;
-      if (page.items.length === 0 || offset >= page.total) return result;
+      if (page.length < limit) return result;
+      before = page.at(-1);
     }
   }
 

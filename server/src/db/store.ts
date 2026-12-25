@@ -610,26 +610,16 @@ export interface UserFilter {
  * `visibility=internal` still sees only rows this clause admits.
  */
 export interface ApiViewerFilter {
-  /** Rows owned by this user pass whatever their status or visibility. */
-  owner_user_id: Uuid;
   /**
-   * Rows the viewer holds a grant on, which pass whatever their status.
+   * The viewer. Whatever their status or visibility, rows pass that this
+   * account owns, that any of its identities holds an **active** grant on, or
+   * whose documentation it was explicitly authorized to read (`api_viewers`).
    *
-   * Bounded by the viewer's own grants, and every id becomes one bound
-   * parameter — the reason it is a caller-supplied list rather than a join is
-   * that MongoDB has no cross-collection `find` filter.
+   * The adapter resolves all three inside the query, so nothing the account
+   * holds is loaded to browse one page. MongoDB, which has no cross-collection
+   * `find` filter, reads the matching API ids (and only those) first.
    */
-  granted_api_ids: readonly Uuid[];
-  /**
-   * Rows the viewer was explicitly authorized to *read* — `api_viewers`.
-   *
-   * Separate from {@link ApiViewerFilter.granted_api_ids} because the two are
-   * different permissions that happen to widen the same query: a grant lets an
-   * account call the API, an authorization only lets it read the
-   * documentation. Folding them into one list here would make the next reader
-   * of this filter believe a viewer holds a grant.
-   */
-  authorized_api_ids: readonly Uuid[];
+  user_id: Uuid;
   /** Any other row must carry this status… */
   open_status: ApiStatus;
   /** …and one of these visibilities. An empty list admits none of them. */
@@ -945,11 +935,26 @@ export interface PasswordLockRepo {
   findByUser(userId: Uuid): Promise<PasswordLockRecord | null>;
 }
 
+/** A session and the account it belongs to, as one read found them. */
+export interface SessionWithUser {
+  session: SessionRecord;
+  user: UserRecord | null;
+}
+
 /** Browser sessions. */
 export interface SessionRepo {
   create(input: CreateInput<SessionRecord>): Promise<SessionRecord>;
   /** Primary auth lookup: the hashed cookie value. */
   findByTokenHash(tokenHash: string): Promise<SessionRecord | null>;
+  /**
+   * {@link SessionRepo.findByTokenHash} and the session's account in one read,
+   * for the hook every authenticated request goes through.
+   *
+   * `null` means no such session; `user: null` means the session exists but
+   * its account does not. Neither row is judged here: an expired session and a
+   * disabled account come back as stored.
+   */
+  findByTokenHashWithUser(tokenHash: string): Promise<SessionWithUser | null>;
   findById(id: Uuid): Promise<SessionRecord | null>;
   /** Sliding expiration: push `expires_at` forward on an authenticated request. */
   touch(id: Uuid, expiresAt: IsoTimestamp): Promise<void>;
@@ -1022,13 +1027,11 @@ export interface ApiViewerRepo {
   find(apiId: Uuid, userId: Uuid): Promise<ApiViewerRecord | null>;
   list(filter: ApiViewerFilterInput, options?: ListOptions): Promise<Paginated<ApiViewerRecord>>;
   /**
-   * Every API this account may read the documentation of.
-   *
-   * Bounded rather than paginated, and read on every catalog request, for the
-   * same reason the viewer's grants are: it becomes a list of ids in the
-   * `apis` query, and MongoDB has no cross-collection filter to do it with.
+   * Which of `apiIds` this account was authorized to read the documentation
+   * of, each once: one query for a page of APIs, however many authorizations
+   * the account holds elsewhere.
    */
-  listApiIdsByUser(userId: Uuid): Promise<Uuid[]>;
+  listApiIdsByUser(userId: Uuid, apiIds: Uuid[]): Promise<Uuid[]>;
   /** Returns `false` when that account was not authorized in the first place. */
   delete(apiId: Uuid, userId: Uuid): Promise<boolean>;
   /** Cascade helper for API deletion. Returns the number of rows removed. */
@@ -1072,6 +1075,23 @@ export interface ApplicationRepo {
   delete(id: Uuid): Promise<boolean>;
 }
 
+/** One API's stored gateway proxy reference, without the rest of the row. */
+export interface ApiProxyReference {
+  id: Uuid;
+  slug: string;
+  ferrum_proxy_id: string;
+  created_at: IsoTimestamp;
+}
+
+/** Options for {@link ApiRepo.listProxyReferences}. */
+export interface ApiProxyReferenceOptions {
+  namespace: string;
+  /** Page size; clamped to `[1, MAX_PAGE_SIZE]`. */
+  limit: number;
+  /** Only rows strictly older than this one. */
+  before?: Pick<ApiProxyReference, 'created_at' | 'id'>;
+}
+
 /** Published APIs and their Edge proxies. */
 export interface ApiRepo {
   create(input: CreateApiInput): Promise<ApiRecord>;
@@ -1082,6 +1102,12 @@ export interface ApiRepo {
   update(id: Uuid, patch: UpdateInput<ApiRecord>): Promise<ApiRecord | null>;
   list(filter: ApiFilter, options?: ListOptions): Promise<Paginated<ApiRecord>>;
   count(filter?: ApiFilter): Promise<number>;
+  /**
+   * The APIs of one namespace that name a gateway proxy (a non-empty
+   * `ferrum_proxy_id`), newest first by `(created_at, id)`: only the reference
+   * fields, and no total. Read on with `before` set to the last row returned.
+   */
+  listProxyReferences(options: ApiProxyReferenceOptions): Promise<ApiProxyReference[]>;
   /** Ids of every API owned by a provider — feeds the reviewer inbox filters. */
   listIdsByOwner(ownerUserId: Uuid): Promise<Uuid[]>;
   /** Removes the API row only; specs/requests/grants are cascaded by the caller's transaction. */
@@ -1300,7 +1326,11 @@ export interface AccessRequestRepo {
   ): Promise<AccessRequestRecord | null>;
   /** Newest request regardless of status — drives the catalog `access_state`. */
   findLatestByApiAndUser(apiId: Uuid, userId: Uuid): Promise<AccessRequestRecord | null>;
-  /** Newest request per API for one user, for a page of catalog rows. */
+  /**
+   * Newest request per API for one user, for a page of catalog rows. Ties on
+   * `created_at` go to the larger id; an API without a request has no row, and
+   * the rows come in no particular order.
+   */
   listLatestForUser(userId: Uuid, apiIds: Uuid[]): Promise<AccessRequestRecord[]>;
   count(filter: AccessRequestFilter): Promise<number>;
   /** Cascade helper for API deletion. */
@@ -1366,6 +1396,12 @@ export interface GrantRepo {
    * identities, each once: one query for a batch of accounts.
    */
   listActiveHolders(apiId: Uuid, userIds: Uuid[]): Promise<Uuid[]>;
+  /**
+   * Which of `apiIds` the account holds an active grant on through any of its
+   * identities, each once: one query for a page of APIs, however many grants
+   * the account holds elsewhere.
+   */
+  listActiveApiIds(userId: Uuid, apiIds: Uuid[]): Promise<Uuid[]>;
   count(filter: GrantFilter): Promise<number>;
   /**
    * Grants in `status` per application, for a whole page of applications in
