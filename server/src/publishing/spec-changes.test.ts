@@ -1959,10 +1959,7 @@ describe('consumer-facing revision comparison: siblings, booleans and requiredne
     ]);
     const loop = { $ref: '#/components/schemas/Loop' };
     // A loop with nothing at its end is past the hop limit, siblings or not.
-    assert.deepEqual(
-      incomplete(sent(loop, schemas('string')), sent(loop, schemas('string'))),
-      [],
-    );
+    assert.deepEqual(incomplete(sent(loop, schemas('string')), sent(loop, schemas('string'))), []);
   });
 
   it('keeps many references with siblings within the budget (#902)', () => {
