@@ -22,10 +22,16 @@ export const listQuerySchema = z.object({
 /**
  * {@link listQuerySchema} for a list whose service also answers `limit=0`: the
  * total alone, counted without reading a row, for a caller that shows only the
- * number.
+ * number. Coercion reads a blank value as zero, so a blank `limit` is refused
+ * first, as every other list refuses it.
  */
 export const countableListQuerySchema = listQuerySchema.extend({
-  limit: z.coerce.number().int().min(0).max(MAX_PAGE_SIZE).optional(),
+  limit: z
+    .preprocess(
+      (value) => (typeof value === 'string' && value.trim() === '' ? Number.NaN : value),
+      z.coerce.number().int().min(0).max(MAX_PAGE_SIZE),
+    )
+    .optional(),
 });
 
 /**

@@ -164,6 +164,19 @@ describe('list totals without rows', () => {
     }
   });
 
+  it('refuses a blank limit instead of reading it as zero', async () => {
+    for (const path of ['grants', 'credentials', 'apis', 'users', 'access-requests']) {
+      const url = `/api/${path}`;
+      for (const query of ['limit', 'limit=', 'limit=%20', 'limit=+++', 'limit=-1']) {
+        const response = await harness.authed(founder, { method: 'GET', url: `${url}?${query}` });
+        assert.equal(response.statusCode, 400, `${url}?${query}: ${response.body}`);
+      }
+      // Leaving it out still means the default page.
+      const page = await read(founder, url);
+      assert.equal(page.items.length, page.total, url);
+    }
+  });
+
   it('keeps refusing a zero page size on the other lists', async () => {
     for (const path of ['access-requests', 'notifications', 'threads', 'catalog']) {
       const response = await harness.authed(client, { method: 'GET', url: `/api/${path}?limit=0` });
