@@ -5,21 +5,36 @@ import type { Notification } from '@ferrum-nexus/shared';
 import { formatRelative } from '../../lib/format';
 import { cn } from '../../lib/cn';
 import { notificationIcon } from '../../lib/notification-icons';
-import { useMarkNotificationsRead, useNotifications } from '../../hooks/useNotifications';
+import {
+  useMarkNotificationsRead,
+  useNotifications,
+  useUnreadNotificationCount,
+} from '../../hooks/useNotifications';
 import { Button } from '../ui/Button';
 import { EmptyState } from '../ui/EmptyState';
 import { Icon } from '../ui/Icon';
 import { QueryErrorState } from '../ui/QueryErrorState';
+import { LoadingPanel } from '../ui/Spinner';
 
-/** Header bell: unread badge plus a dropdown of the latest notifications. */
+/**
+ * Header bell: unread badge plus a dropdown of the latest notifications.
+ *
+ * Closed, it polls the unread count alone; open, it polls the list, whose
+ * response carries the count, instead. The badge shows whichever is newer.
+ */
 export function NotificationsBell(): ReactElement {
   const [open, setOpen] = useState(false);
   const navigate = useNavigate();
-  const query = useNotifications({ limit: 10 });
+  const count = useUnreadNotificationCount(!open);
+  const query = useNotifications({ limit: 10 }, open, 0);
   const markRead = useMarkNotificationsRead();
 
-  const unread = query.data?.unread_count ?? 0;
   const items: Notification[] = query.data?.items ?? [];
+  const newest = query.dataUpdatedAt >= count.dataUpdatedAt ? query.data : count.data;
+  // An open menu never shows more unread rows than the badge counts.
+  const unreadShown =
+    open && !query.isError ? items.filter((item) => item.read_at === null).length : 0;
+  const unread = Math.max(newest?.unread_count ?? 0, unreadShown);
 
   const openNotification = (notification: Notification): void => {
     markRead.mutate({ ids: [notification.id] });
@@ -61,7 +76,7 @@ export function NotificationsBell(): ReactElement {
               <span className="rounded-full bg-accent-soft px-2 py-0.5 text-[0.7rem] font-medium text-accent-text tabular-nums">
                 {unread} unread
               </span>
-            ) : (
+            ) : query.isLoading ? null : (
               <span className="text-xs text-fg-subtle">All caught up</span>
             )}
           </div>
@@ -75,6 +90,8 @@ export function NotificationsBell(): ReactElement {
                 onRetry={() => query.refetch()}
                 retrying={query.isFetching}
               />
+            ) : query.isLoading ? (
+              <LoadingPanel label="Loading notifications" />
             ) : items.length === 0 ? (
               <EmptyState
                 compact

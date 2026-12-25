@@ -68,6 +68,7 @@ export const queryKeys = {
   notifications: {
     all: ['notifications'] as const,
     list: (params: unknown) => ['notifications', 'list', params] as const,
+    unreadCount: ['notifications', 'unread-count'] as const,
   },
 
   users: {

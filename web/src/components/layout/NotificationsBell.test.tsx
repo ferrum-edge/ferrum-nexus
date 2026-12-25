@@ -1,11 +1,14 @@
-import { cleanup, fireEvent, screen, waitFor } from '@testing-library/react';
-import type { ReactNode } from 'react';
+import { act, cleanup, fireEvent, screen, waitFor } from '@testing-library/react';
+import type { ReactElement, ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Notification } from '@ferrum-nexus/shared';
 import { CREATED_AT } from '../../../test/fixtures';
 import { clearClients, renderPage } from '../../../test/helpers';
+import { NOTIFICATION_POLL_MS } from '../../hooks/useNotifications';
 import { notificationsApi } from '../../lib/api';
 import { NotificationsBell } from './NotificationsBell';
+
+const BELL = /^Notifications/;
 
 vi.mock('@tanstack/react-router', async () => {
   const { TestLink } = await import('../../../test/helpers');
@@ -14,19 +17,52 @@ vi.mock('@tanstack/react-router', async () => {
 
 // Radix positions an open menu with layout measurements jsdom cannot answer,
 // and opening it there never settles. The bell's own behaviour is what this
-// file covers, so the menu primitives render their content in place.
-vi.mock('@radix-ui/react-dropdown-menu', () => {
+// file covers, so the menu primitives render their content in place, and a
+// click on the trigger opens and closes it.
+vi.mock('@radix-ui/react-dropdown-menu', async () => {
+  const { cloneElement, createContext, useContext } = await import('react');
+  const Menu = createContext({ open: false, toggle: (): void => undefined });
   const Pass = ({ children }: { children?: ReactNode }) => <>{children}</>;
   return {
-    Root: Pass,
-    Trigger: Pass,
+    Root: ({
+      open,
+      onOpenChange,
+      children,
+    }: {
+      open: boolean;
+      onOpenChange: (open: boolean) => void;
+      children?: ReactNode;
+    }) => (
+      <Menu.Provider value={{ open, toggle: () => onOpenChange(!open) }}>{children}</Menu.Provider>
+    ),
+    Trigger: ({ children }: { children: ReactElement<{ onClick?: () => void }> }) =>
+      cloneElement(children, { onClick: useContext(Menu).toggle }),
     Portal: Pass,
-    Content: ({ children }: { children?: ReactNode }) => <div role="menu">{children}</div>,
-    Item: Pass,
+    Content: ({ children }: { children?: ReactNode }) =>
+      useContext(Menu).open ? <div role="menu">{children}</div> : null,
+    Item: ({ children, onSelect }: { children?: ReactNode; onSelect?: () => void }) =>
+      onSelect ? (
+        <div role="menuitem" onClick={onSelect}>
+          {children}
+        </div>
+      ) : (
+        <>{children}</>
+      ),
   };
 });
 
 let notifications: Notification[];
+
+const unreadCount = (): number =>
+  notifications.filter((notification) => notification.read_at === null).length;
+
+const bell = (): HTMLElement => screen.getByRole('button', { name: BELL });
+
+/** Advance the fake clock and let whatever it started settle. */
+const tick = (ms: number): Promise<void> =>
+  act(async () => {
+    await vi.advanceTimersByTimeAsync(ms);
+  });
 
 beforeEach(() => {
   notifications = Array.from({ length: 2 }, (_, index) => ({
@@ -43,29 +79,107 @@ beforeEach(() => {
   vi.spyOn(notificationsApi, 'list').mockImplementation(async () => ({
     items: notifications,
     total: notifications.length,
-    unread_count: notifications.filter((notification) => notification.read_at === null).length,
+    unread_count: unreadCount(),
   }));
-  vi.spyOn(notificationsApi, 'markRead').mockImplementation(async () => {
-    notifications = notifications.map((item) => ({ ...item, read_at: CREATED_AT }));
-    return { updated: 2, unread_count: 0 };
+  vi.spyOn(notificationsApi, 'unreadCount').mockImplementation(async () => ({
+    unread_count: unreadCount(),
+  }));
+  vi.spyOn(notificationsApi, 'markRead').mockImplementation(async (body) => {
+    const before = unreadCount();
+    notifications = notifications.map((item) =>
+      body.all || body.ids?.includes(item.id) ? { ...item, read_at: CREATED_AT } : item,
+    );
+    return { updated: before - unreadCount(), unread_count: unreadCount() };
   });
 });
 
 afterEach(() => {
   cleanup();
   clearClients();
+  vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
 describe('notifications bell', () => {
-  it('links the preview to the full inbox and keeps mark all read', async () => {
+  it('links the preview to the full inbox and marks all read', async () => {
     renderPage(<NotificationsBell />);
-    await screen.findByRole('button', { name: 'Notifications, 2 unread' });
+    fireEvent.click(await screen.findByRole('button', { name: 'Notifications, 2 unread' }));
+    expect(await screen.findByText('Notification 1')).toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'View all' })).toHaveAttribute(
       'href',
       '/notifications',
     );
     fireEvent.click(screen.getByRole('button', { name: 'Mark all read' }));
     await waitFor(() => expect(notificationsApi.markRead).toHaveBeenCalledWith({ all: true }));
+    expect(await screen.findByRole('button', { name: 'Notifications' })).toBeInTheDocument();
+    expect(await screen.findByText('All caught up')).toBeInTheDocument();
+  });
+
+  it('polls only the count while closed and only the list while open', async () => {
+    vi.useFakeTimers();
+    const { unmount } = renderPage(<NotificationsBell />);
+    await tick(5);
+    expect(notificationsApi.unreadCount).toHaveBeenCalledTimes(1);
+
+    // The badge picks up a new notification at the next poll.
+    notifications = [...notifications, { ...notifications[0]!, id: 'notification-3' }];
+    await tick(NOTIFICATION_POLL_MS);
+    expect(notificationsApi.unreadCount).toHaveBeenCalledTimes(2);
+    expect(notificationsApi.list).not.toHaveBeenCalled();
+    expect(bell()).toHaveAccessibleName('Notifications, 3 unread');
+
+    // Opening loads the list at once, and says so rather than "nothing here".
+    fireEvent.click(bell());
+    expect(screen.queryByText('Nothing here yet')).not.toBeInTheDocument();
+    expect(bell()).toHaveAccessibleName('Notifications, 3 unread');
+    await tick(5);
+    expect(notificationsApi.list).toHaveBeenCalledTimes(1);
+    expect(screen.getByText('Notification 2')).toBeInTheDocument();
+    await tick(NOTIFICATION_POLL_MS);
+    expect(notificationsApi.list).toHaveBeenCalledTimes(2);
+    expect(notificationsApi.unreadCount).toHaveBeenCalledTimes(2);
+
+    fireEvent.click(bell());
+    await tick(NOTIFICATION_POLL_MS + 5);
+    expect(notificationsApi.list).toHaveBeenCalledTimes(2);
+    expect(notificationsApi.unreadCount).toHaveBeenCalledTimes(4);
+
+    // Reopening soon after still loads the list again.
+    fireEvent.click(bell());
+    await tick(5);
+    fireEvent.click(bell());
+    await tick(5);
+    fireEvent.click(bell());
+    await tick(5);
+    expect(notificationsApi.list).toHaveBeenCalledTimes(4);
+
+    // Signing out unmounts the header.
+    unmount();
+    vi.mocked(notificationsApi.list).mockClear();
+    vi.mocked(notificationsApi.unreadCount).mockClear();
+    await tick(NOTIFICATION_POLL_MS * 2);
+    expect(notificationsApi.list).not.toHaveBeenCalled();
+    expect(notificationsApi.unreadCount).not.toHaveBeenCalled();
+  });
+
+  it('updates the badge and the list after reading one notification', async () => {
+    renderPage(<NotificationsBell />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Notifications, 2 unread' }));
+    fireEvent.click(await screen.findByText('Notification 1'));
+    await waitFor(() =>
+      expect(notificationsApi.markRead).toHaveBeenCalledWith({ ids: ['notification-1'] }),
+    );
+    // Choosing an item closes the menu.
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+    fireEvent.click(await screen.findByRole('button', { name: 'Notifications, 1 unread' }));
+    expect(await screen.findByText('1 unread')).toBeInTheDocument();
+  });
+
+  it('keeps the known count on the badge when the list cannot be loaded', async () => {
+    vi.mocked(notificationsApi.list).mockRejectedValue(new Error('offline'));
+    renderPage(<NotificationsBell />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Notifications, 2 unread' }));
+    expect(await screen.findByText('Notifications unavailable')).toBeInTheDocument();
+    expect(bell()).toHaveAccessibleName('Notifications, 2 unread');
   });
 });

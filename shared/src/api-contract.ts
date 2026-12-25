@@ -1396,6 +1396,12 @@ export interface ListNotificationsResponse extends Paginated<Notification> {
   unread_count: number;
 }
 
+/** `GET /api/notifications/unread-count` */
+export interface UnreadNotificationCountResponse {
+  /** Count of the caller's unread notifications, for the header bell badge. */
+  unread_count: number;
+}
+
 /** `POST /api/notifications/read` — pass explicit ids or `all: true`. */
 export interface MarkNotificationsReadRequest {
   ids?: Uuid[];

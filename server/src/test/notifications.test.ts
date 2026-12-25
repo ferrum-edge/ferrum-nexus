@@ -4,6 +4,7 @@ import { after, before, describe, it } from 'node:test';
 import type {
   ListNotificationsResponse,
   MarkNotificationsReadResponse,
+  UnreadNotificationCountResponse,
 } from '@ferrum-nexus/shared';
 
 import { buildTestApp, type TestApp, type TestSession } from './helpers.js';
@@ -51,6 +52,34 @@ describe('notifications', () => {
       'Scheduled maintenance',
       'Welcome to the portal',
     ]);
+  });
+
+  it('counts only the caller unread notifications, without listing any', async () => {
+    const { notifications } = harness.store;
+    const original = notifications.list;
+    let listed = 0;
+    notifications.list = async (...args) => {
+      listed += 1;
+      return original.apply(notifications, args);
+    };
+    try {
+      for (const [session, expected] of [
+        [owner, 3],
+        [stranger, 2],
+      ] as const) {
+        const response = await harness.authed(session, {
+          method: 'GET',
+          url: `/api/notifications/unread-count?user_id=${owner.user.id}`,
+        });
+        assert.equal(response.statusCode, 200, response.body);
+        assert.deepEqual(response.json<UnreadNotificationCountResponse>(), {
+          unread_count: expected,
+        });
+      }
+      assert.equal(listed, 0);
+    } finally {
+      notifications.list = original;
+    }
   });
 
   it('filters by unread and by type', async () => {
@@ -140,7 +169,9 @@ describe('notifications', () => {
   });
 
   it('requires a session', async () => {
-    const response = await harness.app.inject({ method: 'GET', url: '/api/notifications' });
-    assert.equal(response.statusCode, 401);
+    for (const url of ['/api/notifications', '/api/notifications/unread-count']) {
+      const response = await harness.app.inject({ method: 'GET', url });
+      assert.equal(response.statusCode, 401, url);
+    }
   });
 });

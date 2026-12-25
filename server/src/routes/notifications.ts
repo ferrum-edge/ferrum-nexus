@@ -13,6 +13,7 @@ import type {
   ListNotificationsResponse,
   MarkNotificationsReadResponse,
   NotificationType,
+  UnreadNotificationCountResponse,
 } from '@ferrum-nexus/shared';
 
 import { AuditAction, type AuditService } from '../audit/service.js';
@@ -74,6 +75,12 @@ export const notificationsRoutes: FastifyPluginAsync<NotificationsRoutesOptions>
       },
       listOptions(query),
     );
+  });
+
+  // What the header bell polls while its menu is closed: one count, no rows.
+  app.get('/unread-count', async (request): Promise<UnreadNotificationCountResponse> => {
+    const { user } = requireAuth(request);
+    return { unread_count: await notifications.countUnread(user.id) };
   });
 
   app.post(

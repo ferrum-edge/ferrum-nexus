@@ -43,6 +43,9 @@ beforeEach(() => {
       unread_count: notifications.filter((notification) => notification.read_at === null).length,
     };
   });
+  vi.spyOn(notificationsApi, 'unreadCount').mockImplementation(async () => ({
+    unread_count: notifications.filter((notification) => notification.read_at === null).length,
+  }));
   vi.spyOn(notificationsApi, 'markRead').mockImplementation(async (body) => {
     let updated = 0;
     notifications = notifications.map((notification) => {
