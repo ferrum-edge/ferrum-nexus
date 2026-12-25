@@ -1698,20 +1698,26 @@ function runSmokeSuite(label: string, makeStore: () => Promise<SmokeTarget>): vo
       assert.equal((await store.apiViewers.list({ api_id: api.id })).total, 1);
 
       await store.apiViewers.upsert({ api_id: second.id, user_id: partner.id, granted_by: null });
+      const both = [api.id, second.id];
+      const resolve = (userId: string, apiIds: string[]) =>
+        store.apiViewers.listApiIdsByUser(userId, apiIds);
       assert.deepEqual(
-        (await store.apiViewers.listApiIdsByUser(partner.id)).sort(),
+        (await resolve(partner.id, [api.id, api.id, second.id, newId()])).sort(),
         [api.id, second.id].sort(),
+        'each once, whatever was asked for twice',
       );
-      assert.deepEqual(await store.apiViewers.listApiIdsByUser(other.id), []);
+      assert.deepEqual(await resolve(partner.id, [second.id]), [second.id], 'only the ids asked');
+      assert.deepEqual(await resolve(partner.id, []), []);
+      assert.deepEqual(await resolve(other.id, both), []);
 
       const byUser = await store.apiViewers.list({ user_id: partner.id }, { limit: 50 });
       assert.equal(byUser.total, 2);
 
       assert.equal(await store.apiViewers.delete(api.id, other.id), false);
       assert.equal(await store.apiViewers.delete(api.id, partner.id), true);
-      assert.deepEqual(await store.apiViewers.listApiIdsByUser(partner.id), [second.id]);
+      assert.deepEqual(await resolve(partner.id, both), [second.id]);
       assert.equal(await store.apiViewers.deleteByApi(second.id), 1);
-      assert.deepEqual(await store.apiViewers.listApiIdsByUser(partner.id), []);
+      assert.deepEqual(await resolve(partner.id, both), []);
     });
 
     it('apis: filters the rows one viewer may browse by authorization as well as grant', async () => {

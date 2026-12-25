@@ -2053,10 +2053,15 @@ export function createSqlRepos(exec: SqlExecutor, inTransaction: SqlTransactionR
       return { items: rows.map(mapApiViewer), total };
     },
 
-    listApiIdsByUser: async (userId) =>
-      (await queryAll(exec, 'SELECT api_id FROM api_viewers WHERE user_id = ?', [userId])).map(
-        (row) => text(row.api_id),
-      ),
+    listApiIdsByUser: async (userId, apiIds) => {
+      if (apiIds.length === 0) return [];
+      const rows = await queryAll(
+        exec,
+        `SELECT api_id FROM api_viewers WHERE user_id = ? AND api_id IN (${placeholders(apiIds.length)})`,
+        [userId, ...apiIds],
+      );
+      return rows.map((row) => text(row.api_id));
+    },
 
     delete: async (apiId, userId) =>
       (await execute(exec, 'DELETE FROM api_viewers WHERE api_id = ? AND user_id = ?', [

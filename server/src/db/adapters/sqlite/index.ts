@@ -2272,10 +2272,15 @@ class SqliteStore implements NexusStore {
       return { items: rows.map(mapApiViewer), total };
     },
 
-    listApiIdsByUser: async (userId) =>
-      queryAll(this.db, 'SELECT api_id FROM api_viewers WHERE user_id = ?', [userId]).map((row) =>
-        text(row.api_id),
-      ),
+    listApiIdsByUser: async (userId, apiIds) => {
+      if (apiIds.length === 0) return [];
+      const rows = queryAll(
+        this.db,
+        `SELECT api_id FROM api_viewers WHERE user_id = ? AND api_id IN (${apiIds.map(() => '?').join(', ')})`,
+        [userId, ...apiIds],
+      );
+      return rows.map((row) => text(row.api_id));
+    },
 
     delete: async (apiId, userId) =>
       execute(this.db, 'DELETE FROM api_viewers WHERE api_id = ? AND user_id = ?', [

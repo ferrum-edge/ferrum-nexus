@@ -3197,13 +3197,14 @@ class MongoStore implements NexusStore {
       );
     },
 
-    listApiIdsByUser: async (userId) =>
-      (
-        await this.col(COLLECTIONS.apiViewers)
-          .find({ user_id: userId } as Filter<NexusDoc>, this.opts)
-          .project({ api_id: 1 })
-          .toArray()
-      ).map((doc) => str((doc as Row).api_id)),
+    listApiIdsByUser: async (userId, apiIds) => {
+      if (apiIds.length === 0) return [];
+      const docs = await this.col(COLLECTIONS.apiViewers)
+        .find({ user_id: userId, api_id: { $in: [...apiIds] } } as Filter<NexusDoc>, this.opts)
+        .project({ api_id: 1 })
+        .toArray();
+      return docs.map((doc) => str((doc as Row).api_id));
+    },
 
     delete: async (apiId, userId) =>
       (

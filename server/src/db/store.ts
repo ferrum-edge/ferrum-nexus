@@ -1027,13 +1027,11 @@ export interface ApiViewerRepo {
   find(apiId: Uuid, userId: Uuid): Promise<ApiViewerRecord | null>;
   list(filter: ApiViewerFilterInput, options?: ListOptions): Promise<Paginated<ApiViewerRecord>>;
   /**
-   * Every API this account may read the documentation of.
-   *
-   * Bounded rather than paginated, and read on every catalog request, for the
-   * same reason the viewer's grants are: it becomes a list of ids in the
-   * `apis` query, and MongoDB has no cross-collection filter to do it with.
+   * Which of `apiIds` this account was authorized to read the documentation
+   * of, each once: one query for a page of APIs, however many authorizations
+   * the account holds elsewhere.
    */
-  listApiIdsByUser(userId: Uuid): Promise<Uuid[]>;
+  listApiIdsByUser(userId: Uuid, apiIds: Uuid[]): Promise<Uuid[]>;
   /** Returns `false` when that account was not authorized in the first place. */
   delete(apiId: Uuid, userId: Uuid): Promise<boolean>;
   /** Cascade helper for API deletion. Returns the number of rows removed. */

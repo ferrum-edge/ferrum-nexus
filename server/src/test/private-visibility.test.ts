@@ -45,12 +45,14 @@ import {
 } from '@ferrum-nexus/shared';
 
 import { AuditAction } from '../audit/service.js';
+import { filterReadableApis } from '../catalog/read-access.js';
 import { buildTestApp, SAMPLE_SPEC_YAML, type TestApp, type TestSession } from './helpers.js';
 
 const DOES_NOT_ACCEPT_ACCESS = /does not accept access requests/;
 const DOES_NOT_LET_YOU = /does not let you call it/;
 const REGISTER_FIRST = /register first/;
 const ALREADY_HAVE_ACCESS = /already have access/;
+const GRANTS_UNAVAILABLE = /grants unavailable/;
 
 describe('private API visibility', () => {
   let harness: TestApp;
@@ -765,5 +767,90 @@ describe('API summaries embedded in an account’s own rows', () => {
 
     const [ownerView] = await listRequests(provider, apiId);
     assert.equal(ownerView?.api?.name, 'Renamed once private');
+  });
+
+  it('asks about the gated APIs of the page only, and hides them when it cannot tell', async (t) => {
+    const { store } = harness;
+    const reader = await harness.registerUser({
+      email: 'summary-scoped@example.test',
+      role: 'client',
+    });
+    const seed = async (visibility: 'public' | 'private', owner = provider) =>
+      store.apis.create({
+        name: 'Scoped',
+        slug: `scoped-${randomUUID()}`,
+        owner_user_id: owner.user.id,
+        namespace: 'nexus',
+        version: '1.0.0',
+        spec_format: 'openapi',
+        requestable: true,
+        auth_plugin: 'key_auth',
+        status: 'published',
+        visibility,
+      });
+    const open = await seed('public');
+    const own = await seed('private', reader);
+    const authorized = await seed('private');
+    const viaApplication = await seed('private');
+    const revoked = await seed('private');
+    const unrelated = await seed('private');
+    const offPage = await seed('private');
+
+    const application = await store.applications.create({
+      owner_user_id: reader.user.id,
+      name: 'Scoped integration',
+      description: 'Holds the grant',
+      status: 'active',
+    });
+    const grant = {
+      user_id: reader.user.id,
+      status: 'active' as const,
+      granted_by: provider.user.id,
+    };
+    await store.grants.create({
+      ...grant,
+      api_id: viaApplication.id,
+      application_id: application.id,
+    });
+    await store.grants.create({ ...grant, api_id: revoked.id, status: 'revoked' });
+    await store.grants.create({ ...grant, api_id: offPage.id });
+    await store.apiViewers.upsert({
+      api_id: authorized.id,
+      user_id: reader.user.id,
+      granted_by: provider.user.id,
+    });
+
+    const viewer = await store.users.findById(reader.user.id);
+    assert.ok(viewer);
+    const page = [unrelated, open, revoked, own, viaApplication, authorized];
+    const everyGrant = t.mock.method(store.grants, 'listActiveByUser');
+    const grants = t.mock.method(store.grants, 'listActiveApiIds');
+    const viewers = t.mock.method(store.apiViewers, 'listApiIdsByUser');
+    assert.deepEqual(
+      (await filterReadableApis(store, viewer, page)).map((api) => api.id),
+      [open.id, own.id, viaApplication.id, authorized.id],
+      'the readable rows, in page order',
+    );
+    const gated = [unrelated.id, revoked.id, viaApplication.id, authorized.id];
+    assert.equal(everyGrant.mock.callCount(), 0);
+    assert.deepEqual(
+      grants.mock.calls.map((call) => call.arguments),
+      [[viewer.id, gated]],
+    );
+    assert.deepEqual(
+      viewers.mock.calls.map((call) => call.arguments),
+      [[viewer.id, gated]],
+    );
+
+    // Nothing gated, nothing asked.
+    await filterReadableApis(store, viewer, [open, own]);
+    assert.equal(grants.mock.callCount(), 1);
+    assert.equal(viewers.mock.callCount(), 1);
+
+    // A lookup that fails never turns into an answer.
+    grants.mock.mockImplementation(async () => {
+      throw new Error('grants unavailable');
+    });
+    await assert.rejects(() => filterReadableApis(store, viewer, page), GRANTS_UNAVAILABLE);
   });
 });

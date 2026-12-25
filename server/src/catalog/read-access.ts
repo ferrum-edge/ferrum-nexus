@@ -119,30 +119,31 @@ const NO_STANDING: ApiReadAccess = { grant: null, isAuthorizedViewer: false };
  * Only `private` is gated, as at write time: `internal` is unlisted rather
  * than secret, and a retired API is history the account took part in.
  *
- * The account's standing is read once for the whole page — its active grants
- * through every identity and its viewer authorizations, the two bounded reads
- * the catalog list makes — and only when a private API on the page is neither
- * the viewer's own nor readable by role.
+ * The account's standing is read once for the whole page, about the page's
+ * gated APIs only — active grants through every identity, and viewer
+ * authorizations — and only when a private API on the page is neither the
+ * viewer's own nor readable by role. An API neither read names stays hidden,
+ * and a read that fails fails the listing.
  */
 export async function filterReadableApis(
   store: NexusStore,
   viewer: UserRecord,
   apis: readonly ApiRecord[],
 ): Promise<ApiRecord[]> {
-  const gated = apis.filter(
-    (api) => api.visibility === 'private' && !canViewApi(viewer, api, NO_STANDING),
+  const gated = new Set(
+    apis
+      .filter((api) => api.visibility === 'private' && !canViewApi(viewer, api, NO_STANDING))
+      .map((api) => api.id),
   );
-  if (gated.length === 0) return [...apis];
-  const [grants, authorized] = await Promise.all([
-    store.grants.listActiveByUser(viewer.id),
-    store.apiViewers.listApiIdsByUser(viewer.id),
+  if (gated.size === 0) return [...apis];
+  const gatedIds = [...gated];
+  const [granted, authorized] = await Promise.all([
+    store.grants.listActiveApiIds(viewer.id, gatedIds),
+    store.apiViewers.listApiIdsByUser(viewer.id, gatedIds),
   ]);
-  const authorizedIds = new Set(authorized);
-  const standing = (api: ApiRecord): ApiReadAccess => ({
-    grant: grants.find((grant) => grant.api_id === api.id) ?? null,
-    isAuthorizedViewer: authorizedIds.has(api.id),
-  });
-  return apis.filter((api) => !gated.includes(api) || canViewApi(viewer, api, standing(api)));
+  // Either one makes the account an insider, whom `canViewApi` admits.
+  const admitted = new Set([...granted, ...authorized]);
+  return apis.filter((api) => !gated.has(api.id) || admitted.has(api.id));
 }
 
 /**
