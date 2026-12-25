@@ -7,16 +7,16 @@ notes remain at their respective git tags.
 
 ## [Unreleased]
 
-## [1.4.0] - 2026-12-25
+## [1.4.0] - 2026-12-26
 
 `v1.4.0` is a minor release of Ferrum Nexus on the 1.x line. There is no `v1.3.0`:
 the number was skipped so that all Ferrum products share one version. It is paired
 with published Ferrum Edge `v1.4.0`
 ([release](https://github.com/ferrum-edge/ferrum-edge/releases/tag/v1.4.0),
 source `51db83be5d135b3d0351914a5555d52622a98865`, image
-`ferrumedge/ferrum-edge:v1.4.0@sha256:PENDING-EDGE-1.4.0-IMAGE-DIGEST`)
+`ferrumedge/ferrum-edge:v1.4.0@sha256:94967df3c530313b8b5407debb1c3aafd16c72c265611a59d3aaad7854301973`)
 and signed contract release `contracts-edge-1.4.0`
-(`PENDING-CONTRACTS-1.4.0-COMMIT`). It adds no schema migrations. From `v1.2.0` on
+(`8f10c57c3293cae0a578bc73a908a60deaeea2f6`). It adds no schema migrations. From `v1.2.0` on
 Edge `v1.2.0`, back up Nexus and Edge together, upgrade Edge in place (control
 plane first, then every data plane in the same window), run the migrate
 command and start Nexus; see

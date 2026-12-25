@@ -4,8 +4,8 @@ Nexus ships a read-only preview of Ferrum service manifests, the Nexus
 consumer portion of [Alloy #27](https://github.com/ferrum-edge/ferrum-alloy/issues/27),
 implemented in [#519](https://github.com/ferrum-edge/ferrum-nexus/pull/519). Its shared
 v1 contract is published in `contracts-edge-1.4.0`, commit
-`PENDING-CONTRACTS-1.4.0-COMMIT` in
-[ferrum-contracts](https://github.com/ferrum-edge/ferrum-contracts/tree/PENDING-CONTRACTS-1.4.0-COMMIT).
+`8f10c57c3293cae0a578bc73a908a60deaeea2f6` in
+[ferrum-contracts](https://github.com/ferrum-edge/ferrum-contracts/tree/8f10c57c3293cae0a578bc73a908a60deaeea2f6).
 It keeps the shared v1 schema and fixtures tightened in `contracts-edge-0.9.21`
 (ferrum-contracts#74 and #82: Edge's field bounds, control-character and
 reserved path-character rules (`;`, `%`, `\`, `.` segments), loopback-only

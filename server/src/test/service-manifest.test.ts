@@ -31,7 +31,7 @@ describe('published immutable service-manifest consumer', () => {
     const pin = readFileSync(new URL('PIN', root), 'utf8');
     assert.deepEqual(pin.split('\n').slice(0, 2), [
       'tag contracts-edge-1.4.0',
-      'commit PENDING-CONTRACTS-1.4.0-COMMIT',
+      'commit 8f10c57c3293cae0a578bc73a908a60deaeea2f6',
     ]);
     const schema = fixture('schemas/service-manifest/v1.schema.json') as {
       'x-contract': {
@@ -319,7 +319,7 @@ describe('published immutable service-manifest consumer', () => {
       assert.equal(response.statusCode, 200, response.body);
       assert.equal(response.json().preview_only, true);
       assert.equal(response.json().contract_status, 'implemented');
-      assert.equal(response.json().contract_commit, 'PENDING-CONTRACTS-1.4.0-COMMIT');
+      assert.equal(response.json().contract_commit, '8f10c57c3293cae0a578bc73a908a60deaeea2f6');
       assert.equal(response.json().references.values, '[REDACTED]');
       for (const secret of [
         'edge-client',

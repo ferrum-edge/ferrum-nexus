@@ -1,5 +1,5 @@
 tag contracts-edge-1.4.0
-commit PENDING-CONTRACTS-1.4.0-COMMIT
+commit 8f10c57c3293cae0a578bc73a908a60deaeea2f6
 b0d445463a479eb36a4e1a3d9e12c77120a7679ea91801fbaeb613c731daa2a7  fixtures/admin-deployment-mutation-acknowledgement/invalid/cleanup-not-boolean.json
 d43fe26366ecd744c1d7083d24f9508d3f800e322b3df22082baf38c65c3d542  fixtures/admin-deployment-mutation-acknowledgement/invalid/durable-only-cleanup.json
 0c568aad86e7011b0d5044681cabf46f4251e44fe9a3b13bf3372c5510878fb2  fixtures/admin-deployment-mutation-acknowledgement/invalid/missing-cleanup-authorization.json
