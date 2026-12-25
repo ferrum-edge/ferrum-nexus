@@ -1868,6 +1868,34 @@ class SqliteStore implements NexusStore {
       return queryCount(this.db, `SELECT COUNT(*) AS count FROM apis${where.sql}`, where.params);
     },
 
+    listProxyReferences: async (options) => {
+      const builder = new WhereBuilder()
+        .always('namespace = ?', options.namespace)
+        .always("ferrum_proxy_id IS NOT NULL AND ferrum_proxy_id <> ''");
+      const cursor = options.before;
+      if (cursor) {
+        builder.always(
+          '(created_at < ? OR (created_at = ? AND id < ?))',
+          cursor.created_at,
+          cursor.created_at,
+          cursor.id,
+        );
+      }
+      const where = builder.build();
+      const rows = queryAll(
+        this.db,
+        `SELECT id, slug, ferrum_proxy_id, created_at FROM apis${where.sql}
+          ORDER BY created_at DESC, id DESC LIMIT ?`,
+        [...where.params, page(options).limit],
+      );
+      return rows.map((row) => ({
+        id: text(row.id),
+        slug: text(row.slug),
+        ferrum_proxy_id: text(row.ferrum_proxy_id),
+        created_at: text(row.created_at),
+      }));
+    },
+
     listIdsByOwner: async (ownerUserId) =>
       queryAll(this.db, 'SELECT id FROM apis WHERE owner_user_id = ?', [ownerUserId]).map((row) =>
         text(row.id),

@@ -1087,6 +1087,23 @@ export interface ApplicationRepo {
   delete(id: Uuid): Promise<boolean>;
 }
 
+/** One API's stored gateway proxy reference, without the rest of the row. */
+export interface ApiProxyReference {
+  id: Uuid;
+  slug: string;
+  ferrum_proxy_id: string;
+  created_at: IsoTimestamp;
+}
+
+/** Options for {@link ApiRepo.listProxyReferences}. */
+export interface ApiProxyReferenceOptions {
+  namespace: string;
+  /** Page size; clamped to `[1, MAX_PAGE_SIZE]`. */
+  limit: number;
+  /** Only rows strictly older than this one. */
+  before?: Pick<ApiProxyReference, 'created_at' | 'id'>;
+}
+
 /** Published APIs and their Edge proxies. */
 export interface ApiRepo {
   create(input: CreateApiInput): Promise<ApiRecord>;
@@ -1097,6 +1114,12 @@ export interface ApiRepo {
   update(id: Uuid, patch: UpdateInput<ApiRecord>): Promise<ApiRecord | null>;
   list(filter: ApiFilter, options?: ListOptions): Promise<Paginated<ApiRecord>>;
   count(filter?: ApiFilter): Promise<number>;
+  /**
+   * The APIs of one namespace that name a gateway proxy (a non-empty
+   * `ferrum_proxy_id`), newest first by `(created_at, id)`: only the reference
+   * fields, and no total. Read on with `before` set to the last row returned.
+   */
+  listProxyReferences(options: ApiProxyReferenceOptions): Promise<ApiProxyReference[]>;
   /** Ids of every API owned by a provider — feeds the reviewer inbox filters. */
   listIdsByOwner(ownerUserId: Uuid): Promise<Uuid[]>;
   /** Removes the API row only; specs/requests/grants are cascaded by the caller's transaction. */

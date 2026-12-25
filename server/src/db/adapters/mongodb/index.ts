@@ -2672,6 +2672,37 @@ class MongoStore implements NexusStore {
     count: async (filter = {}) =>
       this.col(COLLECTIONS.apis).countDocuments(apiFilter(filter), this.opts),
 
+    listProxyReferences: async (options) => {
+      const query: Record<string, unknown> = {
+        namespace: options.namespace,
+        ferrum_proxy_id: { $type: 'string', $ne: '' },
+      };
+      const cursor = options.before;
+      if (cursor) {
+        query.$or = [
+          { created_at: { $lt: cursor.created_at } },
+          { created_at: cursor.created_at, _id: { $lt: cursor.id } },
+        ];
+      }
+      const docs = await this.col(COLLECTIONS.apis)
+        .find(query as Filter<NexusDoc>, {
+          ...this.opts,
+          projection: { slug: 1, ferrum_proxy_id: 1, created_at: 1 },
+        })
+        .sort(NEWEST_FIRST)
+        .limit(page(options).limit)
+        .toArray();
+      return docs.map((doc) => {
+        const row = doc as Row;
+        return {
+          id: str(row._id),
+          slug: str(row.slug),
+          ferrum_proxy_id: str(row.ferrum_proxy_id),
+          created_at: str(row.created_at),
+        };
+      });
+    },
+
     listIdsByOwner: async (ownerUserId) => {
       const docs = await this.col(COLLECTIONS.apis)
         .find({ owner_user_id: ownerUserId }, this.opts)

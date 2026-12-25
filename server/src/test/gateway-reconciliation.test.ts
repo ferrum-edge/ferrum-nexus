@@ -10,7 +10,7 @@
  */
 
 import assert from 'node:assert/strict';
-import { after, before, describe, it } from 'node:test';
+import { after, before, beforeEach, describe, it } from 'node:test';
 
 import {
   aclGroupForApi,
@@ -376,5 +376,102 @@ describe('gateway reference reconciliation', () => {
     assert.equal(body.consumers.length, 1);
     assert.equal(body.consumers[0]?.ferrum_consumer_id, null);
     assert.match(body.consumers[0]?.error ?? '', NO_ORPHANED_GATEWAY_CONSUMER);
+  });
+});
+
+describe('gateway reference scan bounds', () => {
+  const SAMPLE = 2;
+  let harness: TestApp;
+  let owner: TestSession;
+  /** Rows each reference read returned, in call order. */
+  let referenceReads: number[];
+  let catalogReads: number;
+
+  before(async () => {
+    harness = await buildTestApp({ env: { NEXUS_GATEWAY_RECONCILE_SAMPLE: String(SAMPLE) } });
+    owner = await harness.registerUser({ email: 'recon-bounds@example.test' });
+
+    const { apis } = harness.store;
+    const listReferences = apis.listProxyReferences;
+    apis.listProxyReferences = async (options) => {
+      const rows = await listReferences(options);
+      referenceReads.push(rows.length);
+      return rows;
+    };
+    const list = apis.list;
+    apis.list = (...args) => {
+      catalogReads += 1;
+      return list(...args);
+    };
+  });
+
+  after(async () => {
+    await harness.close();
+  });
+
+  beforeEach(() => {
+    referenceReads = [];
+    catalogReads = 0;
+  });
+
+  /** An API row whose proxy, when it names one, the gateway does not hold. */
+  async function seed(slug: string, proxyId: string | null, second: number, namespace?: string) {
+    return harness.store.apis.create({
+      name: slug,
+      slug,
+      owner_user_id: owner.user.id,
+      ferrum_proxy_id: proxyId,
+      namespace: namespace ?? harness.config.edge.namespace,
+      version: '1.0.0',
+      spec_format: 'openapi',
+      requestable: true,
+      auth_plugin: 'key_auth',
+      status: 'published',
+      visibility: 'public',
+      created_at: new Date(Date.UTC(2026, 0, 1, 0, 0, second)).toISOString(),
+    });
+  }
+
+  it('reads nothing for APIs without a reference in this namespace', async () => {
+    for (let index = 0; index < 4; index += 1) {
+      await seed(`bounds-cleared-${index}`, null, 30 + index);
+      await seed(`bounds-other-${index}`, `other-proxy-${index}`, 40 + index, 'another-namespace');
+    }
+    const report = await harness.services.reconciliation.scan();
+    assert.equal(report.status, 'ok');
+    assert.deepEqual(report.proxies, { checked: 0, orphaned: 0, complete: true });
+    assert.deepEqual(referenceReads, [0], 'no unrelated row left the database');
+    assert.equal(catalogReads, 0, 'the catalog itself is never paged');
+  });
+
+  it('is complete at exactly the sample, and says so when one more exists', async () => {
+    const oldest = await seed('bounds-a', 'bounds-proxy-a', 1);
+    const middle = await seed('bounds-b', 'bounds-proxy-b', 2);
+    const atSample = await harness.services.reconciliation.scan();
+    assert.deepEqual(atSample.proxies, { checked: 2, orphaned: 2, complete: true });
+    assert.deepEqual(
+      atSample.orphaned_proxies.map((orphan) => orphan.api_id),
+      [middle.id, oldest.id],
+      'newest first',
+    );
+
+    const newest = await seed('bounds-c', 'bounds-proxy-c', 3);
+    referenceReads = [];
+    const past = await harness.services.reconciliation.scan();
+    assert.deepEqual(past.proxies, { checked: 2, orphaned: 2, complete: false });
+    assert.deepEqual(past.orphaned_proxies, [
+      { api_id: newest.id, slug: 'bounds-c', ferrum_proxy_id: 'bounds-proxy-c' },
+      { api_id: middle.id, slug: 'bounds-b', ferrum_proxy_id: 'bounds-proxy-b' },
+    ]);
+    assert.deepEqual(referenceReads, [SAMPLE + 1], 'one row past the sample, and no more');
+    assert.equal(catalogReads, 0);
+  });
+
+  it('discards the findings when a later probe fails', async () => {
+    harness.edge.queueFailure(500, { error: 'boom' }, '/proxies/bounds-proxy-b', 'GET');
+    const report = await harness.services.reconciliation.scan();
+    assert.equal(report.status, 'unknown');
+    assert.deepEqual(report.proxies, { checked: 0, orphaned: 0, complete: false });
+    assert.deepEqual(report.orphaned_proxies, []);
   });
 });

@@ -67,6 +67,7 @@ import { loadConfig } from '../config/index.js';
 import { latestMessagesPipeline } from '../db/adapters/mongodb/index.js';
 import { createStore } from '../db/index.js';
 import type {
+  ApiProxyReference,
   ApiSpecRecord,
   EnqueueEmailInput,
   LeaseRepo,
@@ -1132,6 +1133,71 @@ function runSmokeSuite(label: string, makeStore: () => Promise<SmokeTarget>): vo
       assert.equal(
         await store.apis.count({ namespace: 'nexus', gateway_state: 'repair_required' }),
         0,
+      );
+    });
+
+    it('apis: listProxyReferences pages one namespace’s proxy references, newest first', async () => {
+      const owner = await makeUser({ role: 'provider' });
+      const namespace = `refs-${newId().slice(0, 8)}`;
+      const seed = async (
+        proxyId: string | null,
+        ageSeconds: number,
+        overrides: { id?: string; namespace?: string; created_at?: string } = {},
+      ) =>
+        store.apis.create({
+          name: 'Reference',
+          slug: `ref-${newId()}`,
+          owner_user_id: owner.id,
+          ferrum_proxy_id: proxyId,
+          namespace,
+          version: '1.0.0',
+          spec_format: 'openapi',
+          requestable: true,
+          auth_plugin: 'key_auth',
+          status: 'published',
+          visibility: 'public',
+          created_at: isoInSeconds(-ageSeconds),
+          ...overrides,
+        });
+
+      const [lowId, highId] = [newId(), newId()].sort() as [string, string];
+      const oldest = await seed(newId(), 90);
+      const at = isoInSeconds(-60);
+      const low = await seed(newId(), 60, { id: lowId, created_at: at });
+      const high = await seed(newId(), 60, { id: highId, created_at: at });
+      const newest = await seed(newId(), 10);
+      // None of these is a reference of this namespace.
+      await seed(null, 5);
+      await seed('', 4);
+      await seed(newId(), 3, { namespace: `${namespace}-other` });
+
+      const expected = [newest, high, low, oldest].map((api) => ({
+        id: api.id,
+        slug: api.slug,
+        ferrum_proxy_id: api.ferrum_proxy_id,
+        created_at: api.created_at,
+      }));
+      assert.deepEqual(await store.apis.listProxyReferences({ namespace, limit: 50 }), expected);
+
+      // One row at a time, across the tie: every row once, in the same order.
+      const walked: ApiProxyReference[] = [];
+      for (;;) {
+        const [next] = await store.apis.listProxyReferences({
+          namespace,
+          limit: 1,
+          before: walked.at(-1),
+        });
+        if (!next) break;
+        walked.push(next);
+        assert.ok(walked.length <= expected.length, 'the walk ends');
+      }
+      assert.deepEqual(walked, expected);
+
+      // A cleared reference leaves the walk.
+      await store.apis.update(newest.id, { ferrum_proxy_id: null });
+      assert.deepEqual(
+        await store.apis.listProxyReferences({ namespace, limit: 50 }),
+        expected.slice(1),
       );
     });
 
