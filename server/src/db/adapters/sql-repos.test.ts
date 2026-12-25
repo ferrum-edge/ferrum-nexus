@@ -46,7 +46,8 @@ for (const dialect of ['pg', 'mysql'] as const) {
           dialect,
           query: async (_sql, params = []): Promise<Row[]> => {
             reads.push(params.length);
-            return params.flatMap((id) => rows.get(String(id)) ?? []).reverse();
+            const found = params.map((id) => rows.get(String(id)));
+            return found.filter((row): row is Row => row !== undefined).reverse();
           },
           execute: async (sql, params = []): Promise<number> => {
             assert.equal(sql.match(/\?/g)?.length, params.length);
