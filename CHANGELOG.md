@@ -32,7 +32,8 @@ notes remain at their respective git tags.
   every grant and viewer authorization of the account (#909; MongoDB still reads
   the API id of each), access request, grant and thread lists check private API
   access for the listed APIs only (#907), and a conversation counts its
-  messages once per page (#915). With MongoDB, keep the Nexus collections unsharded; see [operations](docs/operations.md).
+  messages once per page (#915). With MongoDB, keep the Nexus collections
+  unsharded; see [operations](docs/operations.md).
 - Writes do less work: publishing a revision updates only the revision it
   replaces (#914), notifications to many recipients are written in batches on
   SQLite, PostgreSQL and MySQL (#906), and on MongoDB pruning old revisions looks
