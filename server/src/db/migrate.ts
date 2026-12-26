@@ -55,9 +55,9 @@
  * `NNN_description.sql` (SQLite), `NNN_description.pg.sql` (PostgreSQL) and
  * `NNN_description.mysql.sql` (MySQL). The numeric prefix plus the
  * description is the migration **id**, shared across dialects; MongoDB
- * declares the step of the same id in `MONGO_MIGRATIONS`. No migration ships
- * with the baseline: the directory is created by the first schema change
- * after 1.0.0.
+ * declares the step of the same id in `MONGO_MIGRATIONS`, with no index and no
+ * update when it has nothing to do there. The first migration after the
+ * baseline is `016_access_requests_latest`.
  */
 
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
@@ -714,7 +714,7 @@ export function sqlMigration(id: string, source: string, sql: string): SqlMigrat
 /**
  * Read every migration for a dialect from `dir` (default
  * {@link migrationsDir}), sorted by id. A missing directory means no
- * migrations, which is what the baseline ships with.
+ * migrations, which {@link loadShippedMigrations} then refuses.
  */
 export function loadMigrations(
   dialect: SchemaDialect,

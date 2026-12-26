@@ -1546,6 +1546,10 @@ export const MONGO_MIGRATIONS: readonly MongoMigrationStep[] = [
       },
     ],
   },
+  // Nothing to do on MongoDB: `clearRollbackLinks` names the API, which
+  // `ux_api_specs_seq` indexes. The id is recorded because every backend ships
+  // the same ones.
+  { id: '017_api_specs_rolled_back_from_index', indexes: [] },
 ];
 
 /**
