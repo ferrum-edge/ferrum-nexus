@@ -296,7 +296,9 @@ Each backend has one base schema (`db/schema/base.sql`, `base.pg.sql`,
 1.0 baseline: `db/frozen-baseline.test.ts` pins each artifact's SHA-256. From
 1.0.0 onward every schema change is a numbered forward migration:
 `db/migrations/NNN_description.sql`, `.pg.sql` and `.mysql.sql`, plus a
-`MONGO_MIGRATIONS` step of the same id. The baseline ships none.
+`MONGO_MIGRATIONS` step of the same id. The baseline ships none. A backend with
+nothing to change still ships the id: a comment-only SQL file, or a MongoDB step
+without indexes.
 
 `db/migrate.ts` owns the rules every adapter applies at `migrate()`: adapters
 supply `ensureLedger`, `listRecorded`, `createBaseSchema` and `applyMigration`,

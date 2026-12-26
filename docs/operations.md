@@ -2024,6 +2024,44 @@ it. The gateway answers nothing for the few seconds its container is replaced.
 To roll back, restore the paired backup as described below, and check out and
 build the old release in the same way.
 
+#### Migrations after v1.4.0 (unreleased)
+
+The next release adds the first two migrations since the 1.0 baseline. Both only
+add an index; no row changes.
+
+| Migration                              | Adds                                                                                                   | Used by                                                 |
+| -------------------------------------- | ------------------------------------------------------------------------------------------------------ | ------------------------------------------------------- |
+| `016_access_requests_latest`           | `ix_access_requests_user_api_latest` on `access_requests`, on every backend                            | the access state on each catalog page                   |
+| `017_api_specs_rolled_back_from_index` | `ix_api_specs_rolled_back_from` on `api_specs`, on SQLite and PostgreSQL; nothing on MySQL and MongoDB | publishing past the revision limit, and deleting an API |
+
+**The new server refuses to start on an existing database until the migrate
+command has run.** Restarting with a new image is not enough, and a rolling
+upgrade is not possible:
+
+1. Stop every Nexus instance.
+2. Back up Nexus and Edge together ([§5](#5-backup-and-restore)).
+3. Run the migrate command once from the new release
+   ([upgrading Nexus](#upgrading-nexus), step 5, or
+   [the Compose stack](#upgrading-the-compose-stack)).
+4. Start the new release on every instance.
+
+`schema_migrations` then lists both ids on every backend, including the ones
+where `017` has nothing to do.
+
+Creating the indexes is short: with one million access requests and 220,000
+revisions, a few seconds on test servers with data in memory. Expect longer on
+slow disks. `016` needs about 175 MB of free space per million access requests.
+PostgreSQL blocks writes to each table while its index is built, and SQLite
+blocks all writes. On MySQL, a session that keeps a transaction open on
+`access_requests` makes the command fail after 30 seconds; end that session and
+run the command again.
+
+**Going back.** `v1.4.0` refuses a database with these migrations, and dropping
+the indexes or editing the ledger is not a supported way back. Stop every
+instance, restore the paired backup from step 2 and start `v1.4.0`
+([upgrade failures and rollback](#upgrade-failures-and-rollback)). Everything
+written after the backup is lost.
+
 #### Upgrade failures and rollback
 
 A failed migration exits non-zero and names itself
