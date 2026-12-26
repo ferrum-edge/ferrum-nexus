@@ -919,6 +919,33 @@ export function latestRequestsSql(apiCount: number): string {
          JOIN access_requests AS r ON r.id = l.latest_id`;
 }
 
+/**
+ * The statement behind `messages.findLatestByThreads`, for `threadCount`
+ * threads: one `(thread_id, created_at, id)` index seek per thread for its newest
+ * message id, then a primary-key lookup, rather than reading and ranking every
+ * message of every thread on the page. An empty thread has no match and yields
+ * no row. Parameters: the thread ids.
+ *
+ * As in {@link latestRequestsSql}, the leading order column and the hint are for
+ * MySQL and change no result. `ix_messages_thread` is its name for the index,
+ * whose `id` is the primary key InnoDB appends. Exported for the smoke suite.
+ */
+export function latestMessagesSql(threadCount: number): string {
+  return `SELECT m.*
+         FROM (
+           SELECT (
+             SELECT /*+ INDEX(n ix_messages_thread) */ n.id
+             FROM messages AS n
+             WHERE n.thread_id = t.id
+             ORDER BY n.thread_id DESC, n.created_at DESC, n.id DESC
+             LIMIT 1
+           ) AS latest_id
+           FROM message_threads AS t
+           WHERE t.id IN (${placeholders(threadCount)})
+         ) AS l
+         JOIN messages AS m ON m.id = l.latest_id`;
+}
+
 /* ── Timestamps ─────────────────────────────────────────────────────────── */
 
 interface Timestamps {
@@ -2913,26 +2940,7 @@ export function createSqlRepos(exec: SqlExecutor, inTransaction: SqlTransactionR
 
     findLatestByThreads: async (threadIds) => {
       if (threadIds.length === 0) return [];
-      const placeholders = threadIds.map(() => '?').join(', ');
-      // One `(thread_id, created_at, id)` index seek per requested thread for its
-      // newest message id, then a primary-key lookup, rather than reading and
-      // ranking every message of every thread on the page. An empty thread has
-      // no match and yields no row.
-      const rows = await queryAll(
-        exec,
-        `SELECT m.* FROM (
-           SELECT (
-             SELECT n.id FROM messages AS n
-             WHERE n.thread_id = t.id
-             ORDER BY n.created_at DESC, n.id DESC
-             LIMIT 1
-           ) AS latest_id
-           FROM message_threads AS t
-           WHERE t.id IN (${placeholders})
-         ) AS l
-         JOIN messages AS m ON m.id = l.latest_id`,
-        threadIds,
-      );
+      const rows = await queryAll(exec, latestMessagesSql(threadIds.length), threadIds);
       return rows.map(mapMessage);
     },
 
