@@ -191,7 +191,7 @@ describe('<PluginsTab>', () => {
   });
 
   // #807: on a control-plane/data-plane gateway a save reaches each data plane
-  // only at its next configuration sync, so the tab must not read as "live".
+  // within seconds or at its next configuration sync, so the tab must not read as "live".
   it('says a saved plugin reaches data planes at their next configuration sync', async () => {
     renderTab();
     await screen.findByText('Paused');

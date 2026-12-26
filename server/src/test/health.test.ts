@@ -494,7 +494,7 @@ describe('health endpoints', () => {
 
   it('names rejected admin credentials, not the egress pairing, to admins (#841)', async (t) => {
     // Nexus and the gateway disagree on FERRUM_ADMIN_JWT_SECRET. Like Edge
-    // v1.2.0, the gateway still answers `/health` (its minimal tier) and
+    // v1.4.0, the gateway still answers `/health` (its minimal tier) and
     // refuses every Admin API call with 401, the egress-policy read included.
     const gateway = createHttpServer((request, response) => {
       response.setHeader('content-type', 'application/json');

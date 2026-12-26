@@ -1,10 +1,18 @@
 # Ferrum Nexus — release notes
 
-`v1.2.0` is a minor release of Ferrum Nexus on the 1.x line. It pairs with Ferrum Edge `v1.2.0`
-(`contracts-edge-1.2.0`), recorded in
+`v1.4.0` is a minor release of Ferrum Nexus on the 1.x line. It pairs with Ferrum Edge `v1.4.0`
+(`contracts-edge-1.4.0`), recorded in
 [`release/compatibility.env`](../release/compatibility.env). The README quickstart,
 the Compose example, the getting-started walkthrough and the real-stack `acceptance`
-CI job all read that record, so every one of them runs the same gateway build.
+CI job all read that record, so every one of them runs the same gateway build. There is
+no `v1.3.0`: the number was skipped so that all Ferrum products share one version.
+
+What is new for users:
+
+- The portal makes fewer and smaller requests, and reads less from the database.
+- Revision history finds more changes, and says when it cannot compare something.
+- The unread notification count has its own endpoint, and four list endpoints can return
+  just their total (`limit=0`).
 
 Full change history is in [CHANGELOG.md](../CHANGELOG.md). Earlier pre-1.0 release
 notes remain at their respective git tags.
@@ -13,8 +21,8 @@ notes remain at their respective git tags.
 
 | Component      | Version                                | Pinned as                                                                                                         |
 | -------------- | -------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| Ferrum Nexus   | `v1.2.0`                               | Build `docker/Dockerfile` from the `v1.2.0` tag                                                                   |
-| Ferrum Edge    | `v1.2.0`                               | `ferrumedge/ferrum-edge:v1.2.0@sha256:c9bc8fad24a31737db1e265c99f166a2ea313beea39e2bccb1d15ce374af7add`           |
+| Ferrum Nexus   | `v1.4.0`                               | Build `docker/Dockerfile` from the `v1.4.0` tag                                                                   |
+| Ferrum Edge    | `v1.4.0`                               | `ferrumedge/ferrum-edge:v1.4.0@sha256:94967df3c530313b8b5407debb1c3aafd16c72c265611a59d3aaad7854301973`           |
 | Node.js        | `^22.22.2 \|\| ^24.15.0 \|\| >=26.0.0` | Source installs; the image uses a digest-pinned Node 22 base                                                      |
 | Nexus database | PostgreSQL 17 (Compose sample)         | Also supported: SQLite, MySQL, MongoDB replica set — see [schema and upgrades](operations.md#schema-and-upgrades) |
 
@@ -49,20 +57,25 @@ API and an authenticated request through the gateway.
 
 ## Schema and upgrades
 
-- **From `v1.1.0` or `v1.0.0`: an in-place upgrade.** `v1.2.0` adds no schema migrations,
-  and Edge `v1.2.0` uses an Edge `v1.1.0` or `v1.0.1` database as is. Back up Nexus and
-  Edge together, upgrade Edge (control plane, then every data plane, in one window), run
-  the `v1.2.0` migrate command, and start Nexus; see
-  [Upgrading to Edge v1.2.0](operations.md#upgrading-to-edge-v120), which also covers
-  `v1.0.0`. On the Compose stack, build the new Nexus image: `docker compose up -d`
-  does not ([Upgrading the Compose stack](operations.md#upgrading-the-compose-stack)).
-- **Check before upgrading from `v1.1.0`.** Edge `v1.2.0` refuses more configurations, so
-  validate the gateway's with the new binary first. Nexus `v1.2.0` refuses some email sender
-  spellings that `v1.1.0` accepted ([Email](operations.md#email)), sends the built-in email
-  in place of a stored template with HTML outside
-  [the supported set](guides/admin-guide.md#html-you-can-use), and refuses YAML
+- **From `v1.2.0`, `v1.1.0` or `v1.0.0`: an in-place upgrade.** `v1.4.0` adds no schema
+  migrations, and Edge `v1.4.0` uses the database of the Edge release you run now as is.
+  Back up Nexus and Edge together, upgrade Edge (control plane, then every data plane, in
+  one window), run the `v1.4.0` migrate command, and start Nexus; see
+  [Upgrading to Edge v1.4.0](operations.md#upgrading-to-edge-v140), which also covers
+  `v1.1.0` and `v1.0.0`. On the Compose stack, build the new Nexus image:
+  `docker compose up -d` does not
+  ([Upgrading the Compose stack](operations.md#upgrading-the-compose-stack)).
+- **Check before upgrading from `v1.2.0`.** Edge `v1.4.0` refuses some malformed messages,
+  incomplete backend responses and backups that `v1.2.0` accepted, and reports some failures
+  under another `error_class`. Validate the gateway's configuration with the new binary, and
+  update your alerts. Nexus `v1.4.0` counts the 2,000 characters of an upstream URL after
+  normalization too. The upgrade section lists each check.
+- **Check also when upgrading from `v1.1.0`.** Edge has refused more configurations since
+  `v1.2.0`. Nexus has refused some email sender spellings since `v1.2.0`
+  ([Email](operations.md#email)), sends the built-in email in place of a stored template with
+  HTML outside [the supported set](guides/admin-guide.md#html-you-can-use), and refuses YAML
   specifications with repeated keys and mass-email audiences with fields outside their
-  scope. The upgrade section lists each check.
+  scope. [Upgrading to Edge v1.2.0](operations.md#upgrading-to-edge-v120) lists each check.
 - **Frozen 1.0 baseline and forward-only migrations.** Each backend has one frozen base
   schema (`server/src/db/schema/base.sql`, `base.pg.sql`, `base.mysql.sql`, and
   `BASE_INDEXES` in the MongoDB adapter). Every schema change ships as a numbered
@@ -74,7 +87,7 @@ API and an authenticated request through the gateway.
   `v0.5.2` or earlier must move to `v0.6.0` on Edge `v0.9.20` first; `v0.6.0` SQL
   deployments back up Nexus and Edge together, start Nexus against a fresh, empty SQL
   database, and handle previous portal resources in the Edge namespace), then follow
-  [Upgrading to Edge v1.2.0](operations.md#upgrading-to-edge-v120). A `v0.6.0` MongoDB
+  [Upgrading to Edge v1.4.0](operations.md#upgrading-to-edge-v140). A `v0.6.0` MongoDB
   database remains readable.
 - **Migrate command vs. server startup.** Server startup creates the schema in an empty
   database, and refuses to start against an existing database while migrations are

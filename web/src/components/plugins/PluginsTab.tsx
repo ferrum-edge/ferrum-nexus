@@ -46,20 +46,21 @@ const WHITESPACE_PERCENT_OR_BACKSLASH = /[\s%\\]/;
 /** Methods the trigger editor offers. Matches Edge's `PluginTriggerMatch`. */
 /**
  * A save is acknowledged once the gateway's admin API stores it. A gateway with
- * separate control and data planes applies it on each data plane only at that
- * data plane's next configuration sync (Edge polls every 30 seconds by
- * default), so "saved" and "On" describe the configuration, not every data
- * plane serving it yet (#807).
+ * separate control and data planes applies it on each data plane later: usually
+ * within a few seconds (Edge v1.3.0 and later), otherwise at the next
+ * configuration sync (every 30 seconds by default). So "saved" and "On" describe
+ * the configuration, not every data plane serving it yet (#807).
  */
 const ROLLOUT_NOTE =
   'A saved change reaches a single-process gateway at once; a gateway with separate control ' +
-  'and data planes applies it on each data plane at its next configuration sync (every 30 ' +
-  'seconds by default), and until then calls are handled as before.';
+  'and data planes usually applies it on each data plane within a few seconds, otherwise at ' +
+  'the next configuration sync (every 30 seconds by default), and until then calls are ' +
+  'handled as before.';
 
 /** The save toast's description: the change is stored, not yet everywhere. */
 const SAVED_ROLLOUT =
-  'Stored on the gateway. Data planes of a control-plane deployment apply it at their next ' +
-  'configuration sync.';
+  'Stored on the gateway. Data planes of a control-plane deployment usually apply it within a ' +
+  'few seconds, otherwise at their next configuration sync.';
 
 const TRIGGER_METHODS: HttpMethod[] = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'];
 
