@@ -7,6 +7,16 @@ notes remain at their respective git tags.
 
 ## [Unreleased]
 
+### Changed
+
+- **Upgrade note:** this release adds the schema migrations `016_access_requests_latest` and `017_api_specs_rolled_back_from_index`. The server refuses to start on an existing database until the migrate command has run: stop every instance, back up Nexus and Edge together, run the migrate command, then start. `v1.4.0` cannot open a migrated database; going back needs the backup. See [Migrations after v1.4.0](docs/operations.md#migrations-after-v140-unreleased) (#911, #913).
+- The catalog reads each API's newest access request with one index lookup instead of ranking the account's request history (#911).
+- Publishing past the revision limit and deleting an API no longer scan every stored revision on SQLite and PostgreSQL (#913).
+
+### Fixed
+
+- On MySQL, the conversation list reads each conversation's newest message with one index lookup instead of sorting all of its messages.
+
 ## [1.4.0] - 2026-12-26
 
 `v1.4.0` is a minor release of Ferrum Nexus on the 1.x line. There is no `v1.3.0`:

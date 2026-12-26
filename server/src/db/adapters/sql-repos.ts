@@ -890,6 +890,62 @@ function placeholders(count: number): string {
   return new Array(count).fill('?').join(', ');
 }
 
+/**
+ * The statement behind `accessRequests.listLatestForUser`, for `apiCount` APIs:
+ * one newest-first seek of `ix_access_requests_user_api_latest` per API, ties on
+ * `created_at` broken by id, rather than ranking every request the user ever
+ * made for these APIs. Parameters: the user id, then the API ids.
+ *
+ * Two details are for MySQL and change no result. It walks the index backwards,
+ * instead of reading and sorting all of the user's requests for the API, only
+ * when the order names the whole key, so the two fixed columns lead it. And its
+ * statistics can favour `ix_access_requests_api_status`, which reads everybody's
+ * requests for the API, so the hint names the index; PostgreSQL reads the hint
+ * as a comment. Exported so the smoke suite can explain the exact statement.
+ */
+export function latestRequestsSql(apiCount: number): string {
+  return `SELECT r.*
+         FROM (
+           SELECT (
+             SELECT /*+ INDEX(q ix_access_requests_user_api_latest) */ q.id
+             FROM access_requests AS q
+             WHERE q.user_id = ? AND q.api_id = a.id
+             ORDER BY q.user_id DESC, q.api_id DESC, q.created_at DESC, q.id DESC
+             LIMIT 1
+           ) AS latest_id
+           FROM apis AS a
+           WHERE a.id IN (${placeholders(apiCount)})
+         ) AS l
+         JOIN access_requests AS r ON r.id = l.latest_id`;
+}
+
+/**
+ * The statement behind `messages.findLatestByThreads`, for `threadCount`
+ * threads: one `(thread_id, created_at, id)` index seek per thread for its newest
+ * message id, then a primary-key lookup, rather than reading and ranking every
+ * message of every thread on the page. An empty thread has no match and yields
+ * no row. Parameters: the thread ids.
+ *
+ * As in {@link latestRequestsSql}, the leading order column and the hint are for
+ * MySQL and change no result. `ix_messages_thread` is its name for the index,
+ * whose `id` is the primary key InnoDB appends. Exported for the smoke suite.
+ */
+export function latestMessagesSql(threadCount: number): string {
+  return `SELECT m.*
+         FROM (
+           SELECT (
+             SELECT /*+ INDEX(n ix_messages_thread) */ n.id
+             FROM messages AS n
+             WHERE n.thread_id = t.id
+             ORDER BY n.thread_id DESC, n.created_at DESC, n.id DESC
+             LIMIT 1
+           ) AS latest_id
+           FROM message_threads AS t
+           WHERE t.id IN (${placeholders(threadCount)})
+         ) AS l
+         JOIN messages AS m ON m.id = l.latest_id`;
+}
+
 /* ── Timestamps ─────────────────────────────────────────────────────────── */
 
 interface Timestamps {
@@ -2217,24 +2273,7 @@ export function createSqlRepos(exec: SqlExecutor, inTransaction: SqlTransactionR
 
     listLatestForUser: async (userId, apiIds) => {
       if (apiIds.length === 0) return [];
-      // One row per API — the newest request the user made for it, ties on
-      // `created_at` broken by id exactly as the SQLite adapter breaks them.
-      const rows = await queryAll(
-        exec,
-        `SELECT id, api_id, user_id, application_id, justification, status, decided_by,
-                decided_at, decision_note, requested_tools_json, approved_tools_json, grant_id,
-                created_at, updated_at
-         FROM (
-           SELECT r.*,
-                  ROW_NUMBER() OVER (
-                    PARTITION BY r.api_id ORDER BY r.created_at DESC, r.id DESC
-                  ) AS rn
-           FROM access_requests r
-           WHERE r.user_id = ? AND r.api_id IN (${placeholders(apiIds.length)})
-         ) ranked
-         WHERE rn = 1`,
-        [userId, ...apiIds],
-      );
+      const rows = await queryAll(exec, latestRequestsSql(apiIds.length), [userId, ...apiIds]);
       return rows.map(mapAccessRequest);
     },
 
@@ -2901,26 +2940,7 @@ export function createSqlRepos(exec: SqlExecutor, inTransaction: SqlTransactionR
 
     findLatestByThreads: async (threadIds) => {
       if (threadIds.length === 0) return [];
-      const placeholders = threadIds.map(() => '?').join(', ');
-      // One `(thread_id, created_at, id)` index seek per requested thread for its
-      // newest message id, then a primary-key lookup, rather than reading and
-      // ranking every message of every thread on the page. An empty thread has
-      // no match and yields no row.
-      const rows = await queryAll(
-        exec,
-        `SELECT m.* FROM (
-           SELECT (
-             SELECT n.id FROM messages AS n
-             WHERE n.thread_id = t.id
-             ORDER BY n.created_at DESC, n.id DESC
-             LIMIT 1
-           ) AS latest_id
-           FROM message_threads AS t
-           WHERE t.id IN (${placeholders})
-         ) AS l
-         JOIN messages AS m ON m.id = l.latest_id`,
-        threadIds,
-      );
+      const rows = await queryAll(exec, latestMessagesSql(threadIds.length), threadIds);
       return rows.map(mapMessage);
     },
 

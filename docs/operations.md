@@ -2024,6 +2024,71 @@ it. The gateway answers nothing for the few seconds its container is replaced.
 To roll back, restore the paired backup as described below, and check out and
 build the old release in the same way.
 
+#### Migrations after v1.4.0 (unreleased)
+
+The next release adds the first two migrations since the 1.0 baseline. Both only
+add an index; no row changes.
+
+| Migration                              | Adds                                                                                                   | Used by                                                 |
+| -------------------------------------- | ------------------------------------------------------------------------------------------------------ | ------------------------------------------------------- |
+| `016_access_requests_latest`           | `ix_access_requests_user_api_latest` on `access_requests`, on every backend                            | the access state on each catalog page                   |
+| `017_api_specs_rolled_back_from_index` | `ix_api_specs_rolled_back_from` on `api_specs`, on SQLite and PostgreSQL; nothing on MySQL and MongoDB | publishing past the revision limit, and deleting an API |
+
+**The new server refuses to start on an existing database until the migrate
+command has run.** Restarting with a new image is not enough, and a rolling
+upgrade is not possible:
+
+1. Stop every Nexus instance.
+2. Back up Nexus and Edge together ([§5](#5-backup-and-restore)).
+3. Run the migrate command once from the new release: step 5 of
+   [upgrading Nexus](#upgrading-nexus), with the image you built from the new
+   release's tag, or [the Compose stack](#upgrading-the-compose-stack). **The
+   Compose commands there check out `v1.4.0`: use the tag of the release you are
+   upgrading to instead**, there and wherever a linked procedure names a fixed tag.
+4. Check that the ledger lists both ids, with the
+   [query for your database](#schema-and-upgrades). On the Compose stack:
+
+   ```bash
+   docker compose exec postgres \
+     psql -U nexus -d nexus -c 'SELECT id, state FROM schema_migrations ORDER BY id'
+   ```
+
+   Both must be there with state `applied`, on every backend, including the ones
+   where `017` has nothing to do. `Schema ready` alone does not show this: the
+   `v1.4.0` command prints it too and applies nothing. If the ids are missing, the
+   old release ran; build the new one and run step 3 again.
+
+5. Start the new release on every instance.
+
+**Time and locks.** With one million access requests and 220,000 revisions,
+creating the indexes took a few seconds on PostgreSQL and MySQL test servers with
+data in memory. Expect longer on slow disks. PostgreSQL blocks writes to each
+table while its index is built, and SQLite blocks all writes. On MySQL, a session
+that keeps a transaction open on `access_requests` blocks the command. It waits at
+most 30 seconds for each such lock, or less if the server's `lock_wait_timeout` is
+shorter, and then fails. End that session and run the command again.
+
+**Disk space.** The finished `016` index takes about 175 MB per million access
+requests. The `017` index is much smaller. Building an index needs working space
+on top, so check these places first:
+
+- **SQLite:** the new index is written to the `-wal` file beside the database and
+  then copied into the database, so the database directory needs about twice the
+  size of the index. A large sort also uses SQLite's temporary directory.
+- **PostgreSQL:** sort files in the data directory (or `temp_tablespaces`) when
+  the sort does not fit in `maintenance_work_mem`, and WAL for the new index in
+  `pg_wal`, which stays longer while archiving or a replication slot lags.
+- **MySQL:** sort files in `innodb_tmpdir`, or `tmpdir` if that is not set. This
+  is often another, smaller file system than the data directory.
+- **MongoDB:** sort files under the data directory when the build does not fit in
+  memory.
+
+**Going back.** `v1.4.0` refuses a database with these migrations, and dropping
+the indexes or editing the ledger is not a supported way back. Stop every
+instance, restore the paired backup from step 2 and start `v1.4.0`
+([upgrade failures and rollback](#upgrade-failures-and-rollback)). Everything
+written after the backup is lost.
+
 #### Upgrade failures and rollback
 
 A failed migration exits non-zero and names itself

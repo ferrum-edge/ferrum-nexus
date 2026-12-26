@@ -64,7 +64,8 @@ import {
   type RequestContext,
 } from '../auth/service.js';
 import { loadConfig } from '../config/index.js';
-import { latestMessagesPipeline } from '../db/adapters/mongodb/index.js';
+import { latestMessagesPipeline, latestRequestsPipeline } from '../db/adapters/mongodb/index.js';
+import { latestMessagesSql, latestRequestsSql } from '../db/adapters/sql-repos.js';
 import { createStore } from '../db/index.js';
 import type {
   ApiProxyReference,
@@ -1903,6 +1904,45 @@ function runSmokeSuite(label: string, makeStore: () => Promise<SmokeTarget>): vo
       assert.equal(page.items[1]?.updated_at, third.updated_at, 'the replaced one is stamped');
     });
 
+    it('apiSpecs: pruning clears only the links to the revisions it drops', async () => {
+      const owner = await makeUser({ role: 'provider' });
+      const api = await makeApi(owner.id);
+      const other = await makeApi(owner.id);
+      const add = (apiId: string, version: string, restored: string | null = null) =>
+        store.apiSpecs.create({
+          api_id: apiId,
+          version,
+          raw_spec: 'openapi: 3.1.0',
+          is_current: true,
+          rolled_back_from_id: restored,
+        });
+      const otherFirst = await add(other.id, '1');
+      const otherBack = await add(other.id, '2', otherFirst.id);
+      const [v1, v2, v3] = [await add(api.id, '1'), await add(api.id, '2'), await add(api.id, '3')];
+      const toV1 = await add(api.id, '4', v1.id);
+      const toV2 = await add(api.id, '5', v2.id);
+      const toV3 = await add(api.id, '6', v3.id);
+      const link = async (id: string) => (await store.apiSpecs.findById(id))?.rolled_back_from_id;
+
+      // Rolled back with its transaction, links included.
+      await assert.rejects(
+        store.transaction(async (tx) => {
+          assert.equal(await tx.apiSpecs.pruneHistory(api.id, 3), 2);
+          assert.equal((await tx.apiSpecs.findById(toV1.id))?.rolled_back_from_id, null);
+          throw new Error('roll back');
+        }),
+        ROLL_BACK,
+      );
+      assert.equal(await link(toV1.id), v1.id);
+
+      assert.equal(await store.apiSpecs.pruneHistory(api.id, 3), 2, 'the two oldest go at once');
+      assert.equal(await link(toV1.id), null);
+      assert.equal(await link(toV2.id), null);
+      assert.equal(await link(toV3.id), v3.id, 'a link to a kept revision stays');
+      assert.equal(await link(otherBack.id), otherFirst.id, "another API's links stay");
+      assert.equal((await store.apiSpecs.findCurrentByApi(api.id))?.id, toV3.id);
+    });
+
     it('apiSpecs: records the author and the revision a rollback restored', async () => {
       const owner = await makeUser({ role: 'provider' });
       const api = await makeApi(owner.id);
@@ -2998,6 +3038,40 @@ function runSmokeSuite(label: string, makeStore: () => Promise<SmokeTarget>): vo
       const stored = await store.grants.findById(grant.id);
       assert.equal(stored?.status, 'revoked');
       assert.equal(stored?.revoked_by, null, 'the losing revocation wrote nothing');
+    });
+
+    it('accessRequests: listLatestForUser reads one row per requested API, for one user', async () => {
+      const owner = await makeUser({ role: 'provider' });
+      const client = await makeUser();
+      const stranger = await makeUser();
+      const busy = await makeApi(owner.id);
+      const unasked = await makeApi(owner.id);
+      const offPage = await makeApi(owner.id);
+      const request = (apiId: string, userId: string, ageSeconds: number) =>
+        store.accessRequests.create({
+          api_id: apiId,
+          user_id: userId,
+          justification: 'history',
+          status: 'denied',
+          created_at: isoInSeconds(-ageSeconds),
+        });
+      // Inserted out of order, so neither insertion nor storage order helps.
+      await request(busy.id, client.id, 40);
+      const newest = await request(busy.id, client.id, 10);
+      await request(busy.id, client.id, 30);
+      await request(offPage.id, client.id, 5);
+      const theirs = await request(busy.id, stranger.id, 1);
+
+      const latest = (userId: string, apiIds: string[]) =>
+        store.accessRequests.listLatestForUser(userId, apiIds);
+      assert.deepEqual(await latest(client.id, [busy.id, unasked.id, newId()]), [newest]);
+      assert.deepEqual(await latest(client.id, [busy.id, busy.id]), [newest], 'one row, not two');
+      assert.deepEqual(await latest(stranger.id, [busy.id, unasked.id]), [theirs]);
+      assert.deepEqual(await latest(client.id, [unasked.id]), []);
+      assert.deepEqual(
+        await store.transaction((tx) => tx.accessRequests.listLatestForUser(client.id, [busy.id])),
+        [newest],
+      );
     });
 
     it('accessRequests: listLatestForUser carries the application and breaks ties by id', async () => {
@@ -6376,6 +6450,29 @@ describe('mongodb standalone rule', () => {
 
 const mongoUrl = process.env.NEXUS_TEST_MONGO_URL;
 
+/**
+ * Assert that the `$lookup` of an explained pipeline seeks `index` and examines
+ * `documents` documents. MongoDB reports a `$lookup`'s execution statistics from
+ * 5.0 on, so on a 4.4 server this checks nothing.
+ */
+async function assertLookupSeeks(
+  mongo: MongoClient,
+  plan: Document,
+  index: string,
+  documents: number,
+): Promise<void> {
+  const { version } = await mongo.db('admin').command({ buildInfo: 1 });
+  if (Number.parseInt(String(version), 10) < 5) return;
+  const stages = (plan.stages ?? []) as Document[];
+  const lookupStage = stages.find((stage) => '$lookup' in stage);
+  assert.ok(lookupStage, JSON.stringify(plan));
+  assert.ok(
+    (lookupStage.indexesUsed as string[] | undefined)?.includes(index),
+    JSON.stringify(lookupStage),
+  );
+  assert.equal(lookupStage.totalDocsExamined, documents, JSON.stringify(lookupStage));
+}
+
 describe('mongodb newest-message index', () => {
   if (mongoUrl === undefined || mongoUrl.trim() === '') {
     it('skipped — set NEXUS_TEST_MONGO_URL to run', { skip: 'NEXUS_TEST_MONGO_URL is not set' });
@@ -6480,14 +6577,7 @@ describe('mongodb newest-message index', () => {
         .collection('message_threads')
         .aggregate(latestMessagesPipeline([busy.id, quiet.id]))
         .explain('executionStats');
-      const stages = (aggregatePlan.stages ?? []) as Document[];
-      const lookupStage = stages.find((stage) => '$lookup' in stage);
-      assert.ok(lookupStage, JSON.stringify(aggregatePlan));
-      assert.ok(
-        (lookupStage.indexesUsed as string[] | undefined)?.includes('ix_messages_thread_latest'),
-        JSON.stringify(lookupStage),
-      );
-      assert.equal(lookupStage.totalDocsExamined, 2, JSON.stringify(lookupStage));
+      await assertLookupSeeks(mongo, aggregatePlan, 'ix_messages_thread_latest', 2);
 
       // The same seek as a plain find: a single document examined.
       const plan = await messages
@@ -6497,6 +6587,204 @@ describe('mongodb newest-message index', () => {
         .explain('executionStats');
       assert.equal(plan.executionStats?.totalDocsExamined, 1);
       assert.match(JSON.stringify(plan.queryPlanner?.winningPlan), IX_MESSAGES_THREAD_LATEST);
+    } finally {
+      try {
+        await mongo.connect();
+        await mongo.db(database).dropDatabase();
+      } finally {
+        await mongo.close();
+        await store.close();
+      }
+    }
+  });
+});
+
+/** One account with 30 requests for each of two APIs, for the newest-request plan tests. */
+async function seedRequestHistory(
+  store: NexusStore,
+): Promise<{ userId: string; apiIds: string[]; newestIds: string[] }> {
+  const client = await store.users.create({
+    email: `${newId()}@example.test`,
+    password_hash: 'scrypt:16384:8:1:c2FsdA==:aGFzaA==',
+    display_name: 'Index User',
+    role: 'client',
+    status: 'active',
+    email_verified: false,
+  });
+  const apiIds: string[] = [];
+  const newestIds: string[] = [];
+  for (let index = 0; index < 2; index += 1) {
+    const api = await store.apis.create({
+      name: 'Index API',
+      slug: `index-${newId()}`,
+      owner_user_id: client.id,
+      namespace: 'nexus',
+      version: '1.0.0',
+      spec_format: 'openapi',
+      requestable: true,
+      auth_plugin: 'key_auth',
+      status: 'published',
+      visibility: 'public',
+    });
+    apiIds.push(api.id);
+    for (let age = 30; age > 0; age -= 1) {
+      const request = await store.accessRequests.create({
+        api_id: api.id,
+        user_id: client.id,
+        justification: `History ${age}`,
+        status: 'denied',
+        created_at: isoInSeconds(-age),
+      });
+      if (age === 1) newestIds.push(request.id);
+    }
+  }
+  return { userId: client.id, apiIds, newestIds };
+}
+
+describe('mysql newest-row indexes', () => {
+  const adminUrl = MYSQL_TEST_URL;
+  if (adminUrl === undefined || adminUrl.trim() === '') {
+    it('skipped — set NEXUS_TEST_MYSQL_URL to run', { skip: 'NEXUS_TEST_MYSQL_URL is not set' });
+    return;
+  }
+
+  /** Run `body` on a migrated throwaway database, with a plain connection to it. */
+  async function withMysql(
+    body: (store: NexusStore, connection: mysql.Connection) => Promise<void>,
+  ): Promise<void> {
+    const database = throwawayDbName();
+    const url = withDatabase(adminUrl!, database);
+    const connection = await mysql.createConnection(adminUrl!);
+    const store = createStore(testConfig('mysql', url));
+    try {
+      await connection.query(`CREATE DATABASE \`${database}\``);
+      await connection.query(`USE \`${database}\``);
+      await store.init();
+      await store.migrate();
+      await body(store, connection);
+    } finally {
+      try {
+        await store.close();
+        await connection.query(`DROP DATABASE IF EXISTS \`${database}\``);
+      } finally {
+        await connection.end();
+      }
+    }
+  }
+
+  /** Assert that the table aliased `alias` is read backwards from `index`, without a sort. */
+  async function assertBackwardSeek(
+    connection: mysql.Connection,
+    statement: string,
+    params: string[],
+    alias: string,
+    index: string,
+  ): Promise<void> {
+    // The format is named because a server can default to JSON or TREE.
+    const [rows] = await connection.query<mysql.RowDataPacket[]>(
+      `EXPLAIN FORMAT=TRADITIONAL ${statement}`,
+      params,
+    );
+    const seek = rows.find((row) => row.table === alias);
+    assert.equal(seek?.key, index, JSON.stringify(rows));
+    assert.equal(seek?.Extra, 'Backward index scan; Using index', JSON.stringify(rows));
+  }
+
+  it("reads an account's newest request per API backwards from the index, without a sort", async () => {
+    await withMysql(async (store, connection) => {
+      const { userId, apiIds } = await seedRequestHistory(store);
+      await assertBackwardSeek(
+        connection,
+        latestRequestsSql(apiIds.length),
+        [userId, ...apiIds],
+        'q',
+        'ix_access_requests_user_api_latest',
+      );
+    });
+  });
+
+  it("reads each thread's newest message backwards from the index, without a sort", async () => {
+    await withMysql(async (store, connection) => {
+      const makeParticipant = (role: 'client' | 'provider'): Promise<UserRecord> =>
+        store.users.create({
+          email: `${newId()}@example.test`,
+          password_hash: 'scrypt:16384:8:1:c2FsdA==:aGFzaA==',
+          display_name: 'Index User',
+          role,
+          status: 'active',
+          email_verified: false,
+        });
+      const sender = await makeParticipant('client');
+      const recipient = await makeParticipant('provider');
+      const threadIds: string[] = [];
+      const newestIds: string[] = [];
+      for (const subject of ['First', 'Second']) {
+        const thread = await store.threads.create({
+          subject,
+          created_by: sender.id,
+          participant_a: sender.id,
+          participant_b: recipient.id,
+        });
+        threadIds.push(thread.id);
+        for (let age = 30; age > 0; age -= 1) {
+          const message = await store.messages.create({
+            thread_id: thread.id,
+            sender_user_id: sender.id,
+            body: `History ${age}`,
+            created_at: isoInSeconds(-age),
+          });
+          if (age === 1) newestIds.push(message.id);
+        }
+      }
+      const latest = await store.messages.findLatestByThreads(threadIds);
+      assert.deepEqual(latest.map((message) => message.id).sort(), [...newestIds].sort());
+      await assertBackwardSeek(
+        connection,
+        latestMessagesSql(threadIds.length),
+        threadIds,
+        'n',
+        'ix_messages_thread',
+      );
+    });
+  });
+});
+
+describe('mongodb newest-request index', () => {
+  if (mongoUrl === undefined || mongoUrl.trim() === '') {
+    it('skipped — set NEXUS_TEST_MONGO_URL to run', { skip: 'NEXUS_TEST_MONGO_URL is not set' });
+    return;
+  }
+
+  it("reads an account's newest request per API through ix_access_requests_user_api_latest", async () => {
+    const database = throwawayDbName();
+    const url = withDatabase(mongoUrl, database);
+    const store = createStore(testConfig('mongodb', url));
+    const mongo = new MongoClient(url);
+    try {
+      await store.init();
+      await store.migrate();
+      await mongo.connect();
+      const { userId, apiIds, newestIds } = await seedRequestHistory(store);
+      const db = mongo.db(database);
+
+      const latestIndex = (await db.collection('access_requests').indexes()).find(
+        (index) => index.name === 'ix_access_requests_user_api_latest',
+      );
+      assert.ok(latestIndex, 'the newest-request index exists');
+      assert.deepEqual(Object.entries(latestIndex.key), [
+        ['user_id', 1],
+        ['api_id', 1],
+        ['created_at', -1],
+        ['_id', -1],
+      ]);
+      const latest = await store.accessRequests.listLatestForUser(userId, apiIds);
+      assert.deepEqual(latest.map((request) => request.id).sort(), [...newestIds].sort());
+
+      const plan = await db
+        .collection('apis')
+        .aggregate(latestRequestsPipeline(userId, apiIds))
+        .explain('executionStats');
+      await assertLookupSeeks(mongo, plan, 'ix_access_requests_user_api_latest', 2);
     } finally {
       try {
         await mongo.connect();

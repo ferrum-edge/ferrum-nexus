@@ -7,7 +7,7 @@
  * representative rows, then starts the current code against it:
  *
  * - the shipped build's migrate command applies exactly the shipped
- *   migrations (none in the 1.0 baseline, when it changes nothing at all: no
+ *   migrations (when there are none, it changes nothing at all: no
  *   ledger row, ledger column, table, collection or index) and the store
  *   serves and updates the rows;
  * - a probe migration numbered after the last shipped one, registered through
@@ -98,7 +98,7 @@ const PENDING = /needs schema migrations this release ships.*run the migrate com
 const THEN = '2026-11-01T00:00:00.000Z';
 const PROBE_NOTE = 'migrated; ok';
 
-/** The ids after the last shipped migration (016 while none ships). */
+/** The ids after the last shipped migration (016 if none shipped). */
 const NEXT_NUMBER = Number.parseInt(MIGRATION_MANIFEST.at(-1)?.id ?? '015', 10) + 1;
 const PROBE_ID = `${String(NEXT_NUMBER).padStart(3, '0')}_upgrade_probe`;
 
@@ -1059,6 +1059,17 @@ function registerUpgrade(
             assert.deepEqual(await target.ledgerColumns(), columns);
             assert.deepEqual(await target.schemaObjects(), objects);
           }
+          const upgraded = await target.schemaObjects();
+          const indexed = (name: string): number =>
+            upgraded.filter((object) => object.endsWith(name)).length;
+          assert.equal(indexed('ix_access_requests_user_api_latest'), 1, upgraded.join('\n'));
+          // MySQL's base schema already has it, 017 builds it on SQLite and
+          // PostgreSQL, and MongoDB prunes by the API instead.
+          assert.equal(
+            indexed('ix_api_specs_rolled_back_from'),
+            label === 'mongodb' ? 0 : 1,
+            upgraded.join('\n'),
+          );
 
           const admin = await store.users.findById('u-admin');
           assert.equal(admin?.role, 'super_admin');
