@@ -708,8 +708,11 @@ authorization (the holding account, not a reviewer) and the notice differ.
 
 ### 5.6 Publishing: a multi-write sequence with no transaction
 
-Edge has no cross-resource transaction. `publish` creates the proxy, then each
-plugin config, then associates them all in **one** step: a single
+Edge can create a graph of new consumers, upstreams, proxies and plugin configs
+in one transaction (`POST /batch`), but that is create-only. It takes no API-spec
+import, no update (so not the move to the public listen path) and no delete, and
+it cannot include the Nexus rows. Nexus does not use it. `publish` creates the
+proxy, then each plugin config, then associates them all in **one** step: a single
 `PUT /proxies/{id}` when the gateway has not already listed them, none when it
 has (Edge v1.4.0; see [below](#the-listen-path-is-written-last)). If any
 step fails it **rolls back what it created**, best effort, and rethrows: the
