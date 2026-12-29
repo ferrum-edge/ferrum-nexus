@@ -7,15 +7,52 @@ notes remain at their respective git tags.
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-29
+
+`v1.5.0` is a minor release of Ferrum Nexus on the 1.x line. It is paired
+with published Ferrum Edge `v1.5.0`
+([release](https://github.com/ferrum-edge/ferrum-edge/releases/tag/v1.5.0),
+source `bb0ac8d7ef7b4730503da236ac2ec4ede0a83366`, image
+`ferrumedge/ferrum-edge:v1.5.0@sha256:12751507a8188894a3362439aa1eb3333bc90abddc6d4d5337608fe0fe34aa12`)
+and signed contract release `contracts-edge-1.5.0`
+(`80d0953bc4bc35a27a6a1c84fd8b2db7ae4cdce1`).
+
+**It has the first schema migrations since `v1.0.0`, in Nexus and in Edge, so back up
+both databases before you upgrade.** From `v1.4.0` on Edge `v1.4.0`: stop every Nexus
+instance, back up Nexus and Edge together, upgrade Edge in place (control plane
+first, then every data plane in the same window), run the `v1.5.0` migrate command
+and start Nexus. The server refuses to start on an existing database until the
+migrate command has run. **To go back, restore that backup:** `v1.4.0` of either
+product refuses to start on a migrated database. See
+[Upgrading to Edge v1.5.0](docs/operations.md#upgrading-to-edge-v150), which also
+covers the earlier 1.x releases.
+
 ### Changed
 
-- **Upgrade note:** this release adds the schema migrations `016_access_requests_latest` and `017_api_specs_rolled_back_from_index`. The server refuses to start on an existing database until the migrate command has run: stop every instance, back up Nexus and Edge together, run the migrate command, then start. `v1.4.0` cannot open a migrated database; going back needs the backup. See [Migrations after v1.4.0](docs/operations.md#migrations-after-v140-unreleased) (#911, #913).
-- The catalog reads each API's newest access request with one index lookup instead of ranking the account's request history (#911).
-- Publishing past the revision limit and deleting an API no longer scan every stored revision on SQLite and PostgreSQL (#913).
+- **Upgrade note:** the schema migration `016_access_requests_latest` adds an index
+  on every backend, and `017_api_specs_rolled_back_from_index` adds one on SQLite
+  and PostgreSQL. MySQL and MongoDB only record `017`. Neither changes a row.
+  `v1.4.0` and the earlier 1.x releases refuse a database that has them, at startup
+  and in their migrate command. See
+  [Migrations in v1.5.0](docs/operations.md#migrations-in-v150) for the time, locks
+  and disk space they need, and for how to check that they were applied (#911, #913).
+- **Requires Ferrum Edge `v1.5.0`.** `release/compatibility.env` pins it, and
+  `contracts/ferrum-contracts/` is vendored again from `contracts-edge-1.5.0`
+  (157 pinned files). No contract schema has a new major, and the shapes Nexus
+  reads and the plugin configs it writes are unchanged. **Upgrade note:** the first
+  Edge `v1.5.0` gateway that starts on a database adds an index to it. Edge refuses
+  no configuration or backup that `v1.4.0` accepted. The changes that concern a
+  portal are listed under
+  [Upgrading to Edge v1.5.0](docs/operations.md#upgrading-to-edge-v150).
+- The catalog reads each API's newest access request with one index lookup instead
+  of ranking the account's request history (#911).
+- Publishing past the revision limit and deleting an API no longer scan every stored
+  revision on SQLite and PostgreSQL (#913).
 
 ### Fixed
 
-- On MySQL, the conversation list reads each conversation's newest message with one index lookup instead of sorting all of its messages.
+- On MySQL, the conversation list reads each conversation's newest message with one
+  index lookup instead of sorting all of its messages.
 
 ## [1.4.0] - 2026-12-26
 

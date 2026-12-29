@@ -1,6 +1,6 @@
 # Operations
 
-Deployment reference for Ferrum Nexus (current release: `v1.4.0`): configuration, databases and upgrades, containers,
+Deployment reference for Ferrum Nexus (current release: `v1.5.0`): configuration, databases and upgrades, containers,
 TLS, backup and restore, key rotation, the email outbox, scaling limits, health
 checks, metrics and gateway recovery.
 
@@ -306,8 +306,8 @@ The fleet-global reads are affected like this:
 
 Neither setting was needed against Ferrum Edge v0.9.15, where the admin JWT
 still read both metrics endpoints; each is used as soon as it is set. On Edge
-v0.9.17 and later — including Edge `v1.4.0`,
-which `v1.4.0` pins in [`release/compatibility.env`](../release/compatibility.env) —
+v0.9.17 and later — including Edge `v1.5.0`,
+which `v1.5.0` pins in [`release/compatibility.env`](../release/compatibility.env) —
 set `FERRUM_METRICS_BEARER_TOKEN` or the Usage card reports its counts
 unavailable.
 
@@ -664,7 +664,7 @@ With Edge v0.9.14 a fully attested pairing publishes under the default public
 profile instead.
 
 **Compatibility.** Nexus reads egress policy schema 2 only, which the pinned
-Edge `v1.4.0` release publishes. Any other schema version is refused under the protocol reason
+Edge `v1.5.0` release publishes. Any other schema version is refused under the protocol reason
 `unsupported_egress_policy_schema` rather than reinterpreted, health reads
 `degraded`, and an admin's `edge.error` names the unsupported schema.
 Every backend write is then refused in every profile. Nexus also requires the
@@ -820,13 +820,98 @@ remove individual chunk rows of a journal that is kept.
   holds authority that is not a complete `admin-deployment-snapshot` v2 body.
   Resolve it by observation as above.
 
+### Upgrading to Edge v1.5.0
+
+`v1.5.0` pins Edge `v1.5.0` and `contracts-edge-1.5.0` in
+[`release/compatibility.env`](../release/compatibility.env) and
+[`contracts/ferrum-contracts/PIN`](../contracts/ferrum-contracts/PIN), and `v1.5.0`
+is the only Edge release its acceptance suite tests. It is the only Edge release
+this release supports. From Nexus `v1.4.0` on Edge `v1.4.0` both halves upgrade in
+place, and **both change their database**. These are the first schema migrations of
+the 1.x line in either product, and they only add indexes:
+
+- **Edge** adds an index to its `config_changes` table (SQL migration `V002`,
+  MongoDB index plan version 2). The first Edge `v1.5.0` gateway that starts in
+  `database` or `cp` mode applies it.
+- **Nexus** adds the migrations `016_access_requests_latest` and
+  `017_api_specs_rolled_back_from_index`. Only the migrate command applies them, and
+  the new server refuses to start until it has run
+  ([Migrations in v1.5.0](#migrations-in-v150)).
+
+**The backup is the only way back.** Nexus `v1.4.0` and Edge `v1.4.0` both refuse to
+start on a database that `v1.5.0` has migrated.
+
+For the gateway-wide changes, read
+[Upgrading to 1.5.0](https://github.com/ferrum-edge/ferrum-edge/blob/v1.5.0/docs/upgrade_guide.md#upgrading-to-150)
+in the Edge upgrade guide. Edge `v1.5.0` has no new settings and no changed
+defaults, and it refuses no configuration or backup that `v1.4.0` accepted. The
+ConfigSync revision stays `12`, but the build identity is now
+`1.5.0+configsync.r12`. Control and data planes must match it exactly, so upgrade the
+control plane and then every data plane in one maintenance window. The wire shapes
+Nexus reads are unchanged: egress policy schema 2 and its data-plane attestation,
+deployment snapshot v2 and its `deployment_snapshot.v2` tokens, the acknowledgement
+shape and the backup's `namespace_registry` section. The plugin configs Nexus writes
+are unchanged too.
+
+What changes on the gateway for a portal that moves from `v1.4.0`:
+
+- **The index build.** On PostgreSQL and SQLite, configuration writes wait while Edge
+  builds its index. In Edge's own test that took less than a second. Proxy traffic
+  does not wait. On PostgreSQL with very many namespaces or a slow disk, run Edge
+  once with `FERRUM_MODE=migrate` and `FERRUM_MIGRATE_ACTION=up` before you start the
+  new gateways: a gateway stops its own index build after
+  `FERRUM_DB_POOL_STATEMENT_TIMEOUT_SECONDS` (30 by default) and does not start.
+- **Idempotency keys.** Without Redis, a gateway that held close to its maximum number
+  of stored responses could drop one that it should have kept. It now keeps it, so a
+  retry gets the stored response more reliably. There is nothing to do.
+- **Scripts that call `POST /restore`.** When Edge stops an unconditional restore
+  because it cannot decode a stored resource, its `500` answer now names the resource
+  in the new field `restore_error_details`. On SQL databases a stored gateway trust
+  bundle that cannot be decoded also gets this `500`
+  (`failure_class: "data_integrity"`); before, it got `503`. Do not retry it: repair
+  the resource. Nexus itself never calls `POST /restore`.
+
+Procedure, following [upgrading Nexus](#upgrading-nexus):
+
+1. With Nexus `v1.4.0` still running on Edge `v1.4.0`, do the preflight. Run the new
+   Edge binary's `ferrum-edge validate` with the gateway's production settings, and
+   fix what it refuses. Check that the Nexus database has the
+   [disk space](#migrations-in-v150) that the new indexes need.
+2. **Stop every Nexus instance and take the paired Nexus and Edge backup**
+   following steps 1–3 of [Ordering and consistency](#ordering-and-consistency).
+   Back up **Edge's database itself** this time, not only its `GET /backup` export:
+   to go back, Edge `v1.4.0` needs a database without the new index. On the Compose
+   stack that is the SQLite database in the `ferrumdata` volume; stop `ferrum-edge`
+   before you copy it. Keep the `GET /backup` export of every namespace as well.
+3. **Upgrade Edge to `v1.5.0`** in place on the same database, the control
+   plane first and then every data plane immediately afterwards.
+4. **Move Nexus to `v1.5.0`** (on the Compose stack, build its image first;
+   steps 3 and 4 are then the block in
+   [Upgrading the Compose stack](#upgrading-the-compose-stack)): run the migrate
+   command of the **new** release (`node server/dist/db/migrate-cli.js`), check that
+   the ledger lists both migrations ([Migrations in v1.5.0](#migrations-in-v150)),
+   start Nexus on every instance, and check `GET /api/health/edge` as an admin.
+
+From Nexus `v1.2.0` on Edge `v1.2.0`, do the preflight of
+[Upgrading to Edge v1.4.0](#upgrading-to-edge-v140) as well in step 1, with the Edge
+`v1.5.0` binary, and read its list of changes. From Nexus `v1.1.0` on Edge `v1.1.0`,
+also do the preflight of [Upgrading to Edge v1.2.0](#upgrading-to-edge-v120), and from
+Nexus `v1.0.0` on Edge `v1.0.1` also that of
+[Upgrading to Edge v1.1.0](#upgrading-to-edge-v110). Then move straight to this pair
+with steps 2 to 4: the Nexus migrate command applies both migrations to a database of
+any 1.x release. **Rolling back** means restoring the paired backup into the releases
+that wrote it, for example Nexus `v1.4.0` and Edge `v1.4.0`. Nexus `v1.5.0` does not
+support Edge `v1.4.0`.
+
 ### Upgrading to Edge v1.4.0
 
-`v1.4.0` pins Edge `v1.4.0` and `contracts-edge-1.4.0` in
-[`release/compatibility.env`](../release/compatibility.env) and
-[`contracts/ferrum-contracts/PIN`](../contracts/ferrum-contracts/PIN), and `v1.4.0`
+This is the move from Nexus `v1.2.0` on Edge `v1.2.0` to Nexus `v1.4.0` on
+Edge `v1.4.0`. `v1.4.0` pins Edge `v1.4.0` and `contracts-edge-1.4.0`, and `v1.4.0`
 is the only Edge release its acceptance suite tests. It is the only Edge release
-this release supports. There is no Nexus `v1.3.0`: the number was skipped so that
+Nexus `v1.4.0` supports. To move on from there, or to go straight from an older 1.x
+release to the current release, follow
+[Upgrading to Edge v1.5.0](#upgrading-to-edge-v150). There is no Nexus `v1.3.0`: the
+number was skipped so that
 all Ferrum products share one version. From Nexus `v1.2.0` on Edge `v1.2.0` both
 halves upgrade in place. Edge `v1.4.0` uses a `v1.2.0` database as is (its frozen
 `V001` schema is unchanged and it adds no migrations), and Nexus `v1.4.0` adds no
@@ -838,7 +923,7 @@ This move covers three Edge releases. For the gateway-wide changes, read
 and
 [Upgrading to 1.4.0](https://github.com/ferrum-edge/ferrum-edge/blob/v1.4.0/docs/upgrade_guide.md#upgrading-to-140)
 in the Edge upgrade guide. The ConfigSync revision stays `12`, but the build
-identity is now `1.4.0+configsync.r12`. Control and data planes must match it
+identity is `1.4.0+configsync.r12`. Control and data planes must match it
 exactly, so upgrade the control plane and then every data plane in one
 maintenance window. The wire shapes Nexus reads are unchanged: egress policy
 schema 2 and its data-plane attestation, deployment snapshot v2 and its
@@ -926,7 +1011,7 @@ Edge `v1.2.0`. `v1.2.0` pins Edge `v1.2.0` and `contracts-edge-1.2.0`, and `v1.2
 is the only Edge release its acceptance suite tests. It is the only Edge release
 Nexus `v1.2.0` supports. To move on from there, or to go straight from `v1.1.0`
 or `v1.0.0` to the current release, follow
-[Upgrading to Edge v1.4.0](#upgrading-to-edge-v140). From Nexus `v1.1.0` on Edge `v1.1.0` both halves upgrade in
+[Upgrading to Edge v1.5.0](#upgrading-to-edge-v150). From Nexus `v1.1.0` on Edge `v1.1.0` both halves upgrade in
 place: Edge `v1.2.0` uses a `v1.1.0` database as is (its frozen `V001` schema is
 unchanged and it adds no migrations), and Nexus `v1.2.0` adds no schema
 migrations. Read
@@ -1054,7 +1139,7 @@ Edge `v1.1.0`. `v1.1.0` pins Edge `v1.1.0` and `contracts-edge-1.1.0`, and `v1.1
 is the only Edge release its acceptance suite tests. It is the only Edge release
 Nexus `v1.1.0` supports. To move on from there, or to go straight from `v1.0.0`
 to the current release, follow
-[Upgrading to Edge v1.4.0](#upgrading-to-edge-v140). From Nexus `v1.0.0` on Edge `v1.0.1` both halves upgrade in
+[Upgrading to Edge v1.5.0](#upgrading-to-edge-v150). From Nexus `v1.0.0` on Edge `v1.0.1` both halves upgrade in
 place: Edge `v1.1.0` uses a `v1.0.1` database as is (its frozen `V001` schema is
 unchanged and it adds no migrations), and Nexus `v1.1.0` adds no schema
 migrations. Read
@@ -1117,7 +1202,7 @@ Nexus `v1.1.0`: restore the paired backup into Nexus `v1.0.0` and Edge
 
 This is the move from Nexus `v0.6.0` on Edge `v0.9.20` to Nexus `v1.0.0` on
 Edge `v1.0.1`. Once there, continue with
-[Upgrading to Edge v1.4.0](#upgrading-to-edge-v140).
+[Upgrading to Edge v1.5.0](#upgrading-to-edge-v150).
 
 `v1.0.0` pins Edge `v1.0.1` and `contracts-edge-1.0.1`, and `v1.0.1`
 is the only Edge release its acceptance suite tests. It is the only Edge release
@@ -1937,12 +2022,12 @@ indexes with the same names is not supported.
 > A `v0.6.0` (or earlier) SQLite, PostgreSQL or MySQL database is refused
 > unchanged by the migrate command below. For a `v0.6.0` portal on Edge
 > `v0.9.20`, follow [Upgrading to Edge v1.0.1](#upgrading-to-edge-v101)
-> before changing Edge, then [Upgrading to Edge v1.4.0](#upgrading-to-edge-v140).
+> before changing Edge, then [Upgrading to Edge v1.5.0](#upgrading-to-edge-v150).
 > For `v0.5.2` or earlier (on any database driver), first move the running portal to `v0.6.0` on Edge `v0.9.20` using the
 > [`v0.6.0` runbook](https://github.com/ferrum-edge/ferrum-nexus/blob/v0.6.0/docs/operations.md#moving-to-a-new-release)
 > (including its Edge preflight checks), and only then follow
 > [Upgrading to Edge v1.0.1](#upgrading-to-edge-v101) and
-> [Upgrading to Edge v1.4.0](#upgrading-to-edge-v140).
+> [Upgrading to Edge v1.5.0](#upgrading-to-edge-v150).
 
 1. Read the release notes: the migrations the release adds, and the Ferrum
    Edge release it is validated against. While the old portal still runs, do
@@ -2008,7 +2093,7 @@ Then:
 
 ```bash
 git fetch --tags origin
-git checkout --detach v1.4.0
+git checkout --detach v1.5.0
 cp docker/docker-compose.example.yml docker-compose.yml
 set -a
 . ./release/compatibility.env
@@ -2024,10 +2109,10 @@ it. The gateway answers nothing for the few seconds its container is replaced.
 To roll back, restore the paired backup as described below, and check out and
 build the old release in the same way.
 
-#### Migrations after v1.4.0 (unreleased)
+#### Migrations in v1.5.0
 
-The next release adds the first two migrations since the 1.0 baseline. Both only
-add an index; no row changes.
+`v1.5.0` adds the first two migrations since the 1.0 baseline. Both only add an
+index; no row changes.
 
 | Migration                              | Adds                                                                                                   | Used by                                                 |
 | -------------------------------------- | ------------------------------------------------------------------------------------------------------ | ------------------------------------------------------- |
@@ -2036,29 +2121,22 @@ add an index; no row changes.
 
 **The new server refuses to start on an existing database until the migrate
 command has run.** Restarting with a new image is not enough, and a rolling
-upgrade is not possible:
+upgrade is not possible. [Upgrading to Edge v1.5.0](#upgrading-to-edge-v150) has the
+steps in order: stop every instance, back up, upgrade Edge, run the migrate command
+from the new release, start.
 
-1. Stop every Nexus instance.
-2. Back up Nexus and Edge together ([§5](#5-backup-and-restore)).
-3. Run the migrate command once from the new release: step 5 of
-   [upgrading Nexus](#upgrading-nexus), with the image you built from the new
-   release's tag, or [the Compose stack](#upgrading-the-compose-stack). **The
-   Compose commands there check out `v1.4.0`: use the tag of the release you are
-   upgrading to instead**, there and wherever a linked procedure names a fixed tag.
-4. Check that the ledger lists both ids, with the
-   [query for your database](#schema-and-upgrades). On the Compose stack:
+After the migrate command, check that the ledger lists both ids, with the
+[query for your database](#schema-and-upgrades). On the Compose stack:
 
-   ```bash
-   docker compose exec postgres \
-     psql -U nexus -d nexus -c 'SELECT id, state FROM schema_migrations ORDER BY id'
-   ```
+```bash
+docker compose exec postgres \
+  psql -U nexus -d nexus -c 'SELECT id, state FROM schema_migrations ORDER BY id'
+```
 
-   Both must be there with state `applied`, on every backend, including the ones
-   where `017` has nothing to do. `Schema ready` alone does not show this: the
-   `v1.4.0` command prints it too and applies nothing. If the ids are missing, the
-   old release ran; build the new one and run step 3 again.
-
-5. Start the new release on every instance.
+Both must be there with state `applied`, on every backend, including the ones
+where `017` has nothing to do. `Schema ready` alone does not show this: the
+migrate command of an older release prints it too and applies nothing. If the ids
+are missing, the old release ran; build the new one and run its migrate command.
 
 **Time and locks.** With one million access requests and 220,000 revisions,
 creating the indexes took a few seconds on PostgreSQL and MySQL test servers with
@@ -2083,9 +2161,11 @@ on top, so check these places first:
 - **MongoDB:** sort files under the data directory when the build does not fit in
   memory.
 
-**Going back.** `v1.4.0` refuses a database with these migrations, and dropping
-the indexes or editing the ledger is not a supported way back. Stop every
-instance, restore the paired backup from step 2 and start `v1.4.0`
+**Going back.** `v1.4.0` and the earlier 1.x releases refuse a database with these
+migrations, both at startup and in their migrate command, and change nothing.
+Dropping the indexes or editing the ledger is not a supported way back. Stop every
+instance, restore the paired backup from before the upgrade, and start the Nexus and
+Edge releases that wrote it
 ([upgrade failures and rollback](#upgrade-failures-and-rollback)). Everything
 written after the backup is lost.
 
@@ -2675,15 +2755,15 @@ nothing about accounts, approvals or audit history.
    export's resources carry that namespace, or for an empty export that the
    request (or its Edge audit record) named it (restore with
    `POST /restore?confirm=true` and the same header; see Edge's
-   [backup and restore reference](https://github.com/ferrum-edge/ferrum-edge/blob/v1.4.0/docs/admin_backup_restore.md)).
+   [backup and restore reference](https://github.com/ferrum-edge/ferrum-edge/blob/v1.5.0/docs/admin_backup_restore.md)).
    Restored into the same namespace on a fresh Edge database (on a SQL backend
-   or MongoDB replica set), a full, unfiltered Edge `v1.4.0` database backup of
+   or MongoDB replica set), a full, unfiltered Edge `v1.5.0` database backup of
    a registered namespace brings back every resource with its id as well as the
    `namespace_registry` row (`ferrum-edge#7539`), so every id Nexus recorded
    resolves, the registered namespace description is preserved, and published
    APIs keep serving; the acceptance suite checks this on SQLite. Restoring into
    a different target namespace skips `namespace_registry`. A standalone
-   MongoDB cannot restore in one transaction: Edge `v1.4.0` refuses the restore
+   MongoDB cannot restore in one transaction: Edge `v1.5.0` refuses the restore
    with `409` and deletes nothing unless the request also carries
    `confirm_non_atomic=true`. Pass it only while no gateway or control plane
    reads that database, because routes can load before their plugins. It also
@@ -2779,13 +2859,13 @@ rotated in that window ([§12](#12-the-credential-mirror)).
   preflight and upgrade run before `v1.0.0` opens the portal (a `v0.6.0`
   MongoDB database remains readable in place once Edge is on `v1.0.1`, while a
   `v0.6.0` SQL backup requires the fresh-database cutover in step 6), and then
-  [Upgrading to Edge v1.4.0](#upgrading-to-edge-v140). A backup
+  [Upgrading to Edge v1.5.0](#upgrading-to-edge-v150). A backup
   from `v0.5.2` or earlier must be restored into its original paired release
   first, moved to `v0.6.0` on Edge `v0.9.20` using the
   [`v0.6.0` runbook](https://github.com/ferrum-edge/ferrum-nexus/blob/v0.6.0/docs/operations.md#moving-to-a-new-release)
   (including its Edge preflight checks), and only then cut over with
   [Upgrading to Edge v1.0.1](#upgrading-to-edge-v101) and move on with
-  [Upgrading to Edge v1.4.0](#upgrading-to-edge-v140). Never restore into an
+  [Upgrading to Edge v1.5.0](#upgrading-to-edge-v150). Never restore into an
   older release: it refuses a database with migrations it does not know, and
   is not supported on any other database a newer release used.
 - **Ferrum Edge:** restore into the Edge release that wrote it, or one Edge
@@ -2799,6 +2879,7 @@ contracts (`contracts/ferrum-contracts/PIN`):
 
 | Nexus release | Ferrum Edge | Vendored contracts     |
 | ------------- | ----------- | ---------------------- |
+| `v1.5.0`      | `v1.5.0`    | `contracts-edge-1.5.0` |
 | `v1.4.0`      | `v1.4.0`    | `contracts-edge-1.4.0` |
 | `v1.2.0`      | `v1.2.0`    | `contracts-edge-1.2.0` |
 | `v1.1.0`      | `v1.1.0`    | `contracts-edge-1.1.0` |
@@ -2841,14 +2922,14 @@ It is the only way to keep issued credentials working.
      and then move forward via
      [Upgrading to Edge v1.0.1](#upgrading-to-edge-v101) (keeping MongoDB in
      place or cutting SQL over to a fresh database in step 6), then
-     [Upgrading to Edge v1.4.0](#upgrading-to-edge-v140).
+     [Upgrading to Edge v1.5.0](#upgrading-to-edge-v150).
    - **`v0.5.2` or earlier backup:** start the backup's original Nexus release
      on the restored Edge pairing, verify the restored original pairing, move
      to `v0.6.0` on Edge `v0.9.20` following the
      [`v0.6.0` runbook](https://github.com/ferrum-edge/ferrum-nexus/blob/v0.6.0/docs/operations.md#moving-to-a-new-release)
      (including its Edge preflight checks), and then follow
      [Upgrading to Edge v1.0.1](#upgrading-to-edge-v101) and
-     [Upgrading to Edge v1.4.0](#upgrading-to-edge-v140).
+     [Upgrading to Edge v1.5.0](#upgrading-to-edge-v150).
 5. [Verify](#verifying-a-restore) before reopening the portal. Whenever a
    pre-1.0 cutover replaces the Nexus database with a fresh, empty one (a
    `v0.6.0` SQL cutover in
@@ -4025,7 +4106,7 @@ gone: a revoke completes without a delete (`credential.revoke` with
 `evidence: "entry_absent"`), and a rotation answers `409` ("no longer on the
 gateway") and marks the row revoked.
 
-Edge `v0.9.21` and later (ferrum-edge#7393; `v1.4.0` pins Edge `v1.4.0` in
+Edge `v0.9.21` and later (ferrum-edge#7393; `v1.5.0` pins Edge `v1.5.0` in
 [`release/compatibility.env`](../release/compatibility.env)) refuses a consumer that
 changed after the read with `412`, which reaches the caller as `409 CONFLICT`
 with nothing deleted and is never resent.
