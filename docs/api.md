@@ -3305,7 +3305,8 @@ Registered under `/api/grants`; _session_.
 ### `GET /api/grants`
 
 _session_ — `Paginated<Grant>`, each row with `api` and `user` summaries. Query:
-`mine` (boolean), `api_id`, `user_id` (admins only), `status` (`active` \|
+`mine` (boolean), `api_id`, `user_id` (admins, and providers within their own
+APIs; ignored for clients and with `mine=true`), `status` (`active` \|
 `revoked`), `limit`, `offset`. Scoped like access requests: own, owned APIs,
 or everything. `api` is omitted on the same terms as for access requests.
 
