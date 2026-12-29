@@ -160,8 +160,7 @@ export function edgeUnavailable(
 
 /**
  * 502 — the Ferrum Edge Admin API answered with an error status. `classify()`
- * in `ferrum-admin/client.ts` decides what of the answer is logged and what goes
- * into `details`.
+ * in `ferrum-admin/client.ts` decides what of the answer goes into `details`.
  */
 export function edgeError(
   message = 'The Ferrum Edge Admin API rejected the request',

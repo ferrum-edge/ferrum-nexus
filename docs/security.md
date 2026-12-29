@@ -2050,8 +2050,7 @@ Handling the secret:
 - Rotation is a coordinated restart of both processes; see
   [`operations.md`](operations.md#rotating-ferrum_admin_jwt_secret).
 
-What is logged and returned of an Edge error is decided in one place,
-`classify()` in `server/src/ferrum-admin/client.ts`. The rules are in
+The rules for what is logged and returned of an Edge error are in
 [Error content in the log and the answer](edge-response-contracts.md#error-content-in-the-log-and-the-answer).
 The reasons behind them:
 

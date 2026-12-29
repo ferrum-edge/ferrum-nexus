@@ -114,8 +114,8 @@ server log only (bounded by the 16 MiB response limit).
 
 ## Error content in the log and the answer
 
-`classify()` in `server/src/ferrum-admin/client.ts` decides what a refused call
-logs and what the caller gets.
+`classify()` in `server/src/ferrum-admin/client.ts` decides what the caller of a
+refused call gets and, unless the calling code logs it, what is logged.
 
 An ordinary refused call logs its method, path and status, and Edge's `error` and
 `reason`; an API-spec write also logs the parsed body. The caller gets a fixed
@@ -124,7 +124,7 @@ message and the status. Text from Edge, when it sends any, is added in these cas
 - `400`, `409` or `422`: the `error`, in `details.gateway_message`, trimmed to 500
   characters. It judges the body built from the caller's own request.
 - A refused API spec: the fields [above](#api-spec-errors).
-- A write answered `503` with `applied: false`: the `reason`, in
+- An ordinary write answered `503` with `applied: false`: the `reason`, in
   `details.reason`. The write is stored but not live yet.
 
 A `403` from `GET /version` and a failed metrics read are logged by the code that

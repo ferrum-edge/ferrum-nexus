@@ -21,9 +21,9 @@
  *   "listen_path already exists in this namespace"). A provider cannot fix
  *   those without reading them, so the text rides along in
  *   `details.gateway_message` (trimmed to {@link MAX_GATEWAY_MESSAGE} chars).
- * - `401`, `403` and `5xx` text is not echoed: it describes the gateway's own
- *   configuration or the Nexus↔Edge trust relationship, not the caller's
- *   request, and can name internal hosts and settings.
+ * - The `error` text of a `401`, `403` or `5xx` is not echoed: it describes the
+ *   gateway's own configuration or the Nexus↔Edge trust relationship, not the
+ *   caller's request, and can name internal hosts and settings.
  *
  * Credential writes to `/consumers` carry show-once material; their Edge error
  * bodies are untrusted and are never logged or returned, and the two rules
