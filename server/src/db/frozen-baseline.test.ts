@@ -48,9 +48,29 @@ const FROZEN_BASELINE_SHA256 = {
  * the release step that ships a migration copies its manifest entry here.
  * Databases that release upgraded recorded exactly these checksums, so an
  * entry is never edited or removed, and the manifest must keep them as its
- * leading entries. Empty until the first migration ships.
+ * leading entries.
  */
-const RELEASED_MIGRATIONS: readonly MigrationManifestEntry[] = [];
+const RELEASED_MIGRATIONS: readonly MigrationManifestEntry[] = [
+  // v1.5.0
+  {
+    id: '016_access_requests_latest',
+    sha256: {
+      sqlite: '3ab75f58ee2f3433a47e2dbca3e7e4573cddece265b24d37aef9c8478b96d4fe',
+      pg: '3ab75f58ee2f3433a47e2dbca3e7e4573cddece265b24d37aef9c8478b96d4fe',
+      mysql: '3ab75f58ee2f3433a47e2dbca3e7e4573cddece265b24d37aef9c8478b96d4fe',
+      mongodb: '8bf2e81577fe038fa6dd2c7c1015bad5117fe51a9862ae32a145dd19ddfb0e68',
+    },
+  },
+  {
+    id: '017_api_specs_rolled_back_from_index',
+    sha256: {
+      sqlite: 'ef17563b7e59783d9108ea93a1f63bb97b7caff35bc0545e70cff140a766d3f8',
+      pg: 'd685bf714b7c8b8e42f6a0268ede543ae08888e540124098506d5287578ce532',
+      mysql: '3b04032e03264fa68971e742a3f753b008c48c4d3aeb3f8904c4f7d7aa0606a1',
+      mongodb: '202e3e4f52695e41161c216fcb0371d3dc917b6cd72266891161f3d547a1cc42',
+    },
+  },
+];
 
 const DIALECTS: readonly SchemaDialect[] = ['sqlite', 'pg', 'mysql'];
 

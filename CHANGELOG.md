@@ -7,8 +7,18 @@ notes remain at their respective git tags.
 
 ## [Unreleased]
 
+### Changed
+
+- **Upgrade note:** the schema migration `018_consumers_namespace_created` adds an
+  index on every backend. It changes no row. The server refuses to start on an
+  existing database until the migrate command has run, and `v1.5.0` refuses a
+  database that has the migration. See
+  [Migrations after v1.5.0](docs/operations.md#migrations-after-v150-unreleased).
+
 ### Fixed
 
+- The gateway reconciliation and repair read each page of consumer references from
+  an index. Each page used to read and sort all consumers of the namespace.
 - The gateway repair checks every stored reference. It used to stop at
   `NEXUS_GATEWAY_RECONCILE_SAMPLE`, so on a larger portal the older orphaned
   references were never repaired, and one named in the request was reported as not

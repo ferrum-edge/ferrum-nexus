@@ -140,6 +140,9 @@ See [known limitations](known-limitations.md) for the current standing limits.
    `package-lock.json` via `npm install --package-lock-only`, `release/compatibility.env`,
    `CHANGELOG.md`, and this file) and require every check, `acceptance` included, to pass
    on the merge commit on `main`.
+   If the release ships a new schema migration, the PR also copies its entry from
+   `server/src/db/migration-manifest.ts` to `RELEASED_MIGRATIONS` in
+   `server/src/db/frozen-baseline.test.ts`.
 2. Push an annotated version tag at that verified merge commit SHA
    (`git tag -a v<version> -m "Ferrum Nexus v<version>" <merge-commit-sha>` and
    `git push origin v<version>`). The tag

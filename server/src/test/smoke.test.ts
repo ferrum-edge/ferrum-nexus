@@ -64,12 +64,22 @@ import {
   type RequestContext,
 } from '../auth/service.js';
 import { loadConfig } from '../config/index.js';
-import { latestMessagesPipeline, latestRequestsPipeline } from '../db/adapters/mongodb/index.js';
-import { latestMessagesSql, latestRequestsSql } from '../db/adapters/sql-repos.js';
+import {
+  consumerReferencesFilter,
+  latestMessagesPipeline,
+  latestRequestsPipeline,
+} from '../db/adapters/mongodb/index.js';
+import {
+  consumerReferencesSql,
+  latestMessagesSql,
+  latestRequestsSql,
+} from '../db/adapters/sql-repos.js';
+import { formatSql } from '../db/adapters/sql-common.js';
 import { createStore } from '../db/index.js';
 import type {
   ApiProxyReference,
   ApiSpecRecord,
+  ConsumerRecord,
   EnqueueEmailInput,
   LeaseRepo,
   NexusStore,
@@ -127,6 +137,12 @@ const BIGINT = /BigInt/;
 const STANDALONE = /standalone/i;
 const ALLOW_STANDALONE_MENTION = /NEXUS_DB_ALLOW_STANDALONE/;
 const IX_MESSAGES_THREAD_LATEST = /ix_messages_thread_latest/;
+const IX_CONSUMERS_NAMESPACE_CREATED = /ix_consumers_namespace_created/;
+/** `SORT_MERGE` of two index scans keeps their order and is no blocking sort. */
+const BLOCKING_SORT = /"stage":"SORT"/;
+const PG_REFERENCES_SCAN = /Index Scan Backward using ix_consumers_namespace_created/;
+const PG_REFERENCES_SEEK = /Index Cond: .*created_at <= /;
+const PG_SORT = /Sort/;
 
 const SECRET = 'cross-adapter-smoke-secret-0123456789ab';
 
@@ -3178,15 +3194,20 @@ function runSmokeSuite(label: string, makeStore: () => Promise<SmokeTarget>): vo
         });
       };
 
-      const [lowId, highId] = [newId(), newId()].sort() as [string, string];
+      const [lowId, middleId, highId] = [newId(), newId(), newId()].sort() as [
+        string,
+        string,
+        string,
+      ];
       const oldest = await seed(isoInSeconds(-90));
       const at = isoInSeconds(-60);
+      const middle = await seed(at, { id: middleId });
       const low = await seed(at, { id: lowId });
       const high = await seed(at, { id: highId });
       const newest = await seed(isoInSeconds(-10));
       await seed(isoInSeconds(-5), { namespace: `${namespace}-other` });
 
-      const expected = [newest, high, low, oldest];
+      const expected = [newest, high, middle, low, oldest];
       assert.deepEqual(await store.consumers.listReferences({ namespace, limit: 50 }), expected);
 
       // Two at a time, so a page ends inside the tie. A row of the first page is
@@ -3199,11 +3220,32 @@ function runSmokeSuite(label: string, makeStore: () => Promise<SmokeTarget>): vo
         limit: 2,
         before: first.at(-1),
       });
-      assert.deepEqual(second, [low, oldest]);
+      assert.deepEqual(second, [middle, low]);
+      const third = await store.consumers.listReferences({
+        namespace,
+        limit: 2,
+        before: second.at(-1),
+      });
+      assert.deepEqual(third, [oldest]);
       assert.deepEqual(
-        await store.consumers.listReferences({ namespace, limit: 2, before: second.at(-1) }),
+        await store.consumers.listReferences({ namespace, limit: 2, before: third.at(-1) }),
         [],
       );
+
+      // One at a time, so a page also starts and ends inside the tie, and the
+      // row the cursor names is gone when the next page is read.
+      const walked: ConsumerRecord[] = [];
+      for (;;) {
+        const [next] = await store.consumers.listReferences({
+          namespace,
+          limit: 1,
+          before: walked.at(-1),
+        });
+        if (!next) break;
+        walked.push(next);
+        assert.equal(await store.consumers.delete(next.id), true);
+      }
+      assert.deepEqual(walked, [high, middle, low, oldest]);
     });
 
     it('credentials: unique fingerprints, consumer ordering and rotation links', async () => {
@@ -6686,6 +6728,72 @@ async function seedRequestHistory(
   return { userId: client.id, apiIds, newestIds };
 }
 
+/** 60 consumers of one namespace, two per `created_at`, newest first. */
+async function seedConsumerReferences(store: NexusStore): Promise<ConsumerRecord[]> {
+  for (let index = 0; index < 60; index += 1) {
+    const user = await store.users.create({
+      email: `${newId()}@example.test`,
+      password_hash: 'scrypt:16384:8:1:c2FsdA==:aGFzaA==',
+      display_name: 'Index User',
+      role: 'client',
+      status: 'active',
+      email_verified: false,
+    });
+    await store.consumers.create({
+      user_id: user.id,
+      namespace: 'nexus',
+      ferrum_consumer_id: user.id,
+      ferrum_username: `nexus-user-${user.id}`,
+      created_at: `2026-01-01T00:00:${String(Math.floor(index / 2)).padStart(2, '0')}.000Z`,
+    });
+  }
+  return store.consumers.listReferences({ namespace: 'nexus', limit: 60 });
+}
+
+describe('postgres consumer reference index', () => {
+  const adminUrl = process.env.NEXUS_TEST_POSTGRES_URL;
+  if (adminUrl === undefined || adminUrl.trim() === '') {
+    it('skipped — set NEXUS_TEST_POSTGRES_URL to run', {
+      skip: 'NEXUS_TEST_POSTGRES_URL is not set',
+    });
+    return;
+  }
+
+  it('starts a page at its cursor and reads it in index order', async () => {
+    const database = throwawayDbName();
+    const url = withDatabase(adminUrl, database);
+    const admin = new pg.Client({ connectionString: adminUrl });
+    const client = new pg.Client({ connectionString: url });
+    const store = createStore(testConfig('postgres', url));
+    await admin.connect();
+    try {
+      await admin.query(`CREATE DATABASE "${database}"`);
+      await store.init();
+      await store.migrate();
+      const cursor = (await seedConsumerReferences(store))[30]!;
+      await client.connect();
+      // So few rows are cheaper to scan and sort. Without those plans, the
+      // index condition shows how far the index can narrow the page.
+      for (const method of ['seqscan', 'bitmapscan', 'sort']) {
+        await client.query(`SET enable_${method} = off`);
+      }
+      const { rows } = await client.query<{ 'QUERY PLAN': string }>(
+        `EXPLAIN ${formatSql(consumerReferencesSql(true), 'pg')}`,
+        ['nexus', cursor.created_at, cursor.created_at, cursor.created_at, cursor.id, 10],
+      );
+      const plan = rows.map((row) => row['QUERY PLAN']).join('\n');
+      assert.match(plan, PG_REFERENCES_SCAN);
+      assert.match(plan, PG_REFERENCES_SEEK);
+      assert.doesNotMatch(plan, PG_SORT);
+    } finally {
+      await client.end().catch(() => undefined);
+      await store.close();
+      await admin.query(`DROP DATABASE IF EXISTS "${database}" WITH (FORCE)`);
+      await admin.end();
+    }
+  });
+});
+
 describe('mysql newest-row indexes', () => {
   const adminUrl = MYSQL_TEST_URL;
   if (adminUrl === undefined || adminUrl.trim() === '') {
@@ -6791,6 +6899,62 @@ describe('mysql newest-row indexes', () => {
         'ix_messages_thread',
       );
     });
+  });
+
+  it('starts a page of consumer references at its cursor, without a sort', async () => {
+    await withMysql(async (store, connection) => {
+      const cursor = (await seedConsumerReferences(store))[30]!;
+      const at = cursor.created_at;
+      const [rows] = await connection.query<mysql.RowDataPacket[]>(
+        `EXPLAIN FORMAT=TRADITIONAL ${consumerReferencesSql(true)}`,
+        ['nexus', at, at, at, cursor.id, 10],
+      );
+      const plan = JSON.stringify(rows);
+      assert.equal(rows[0]?.key, 'ix_consumers_namespace_created', plan);
+      // `ref` would read the namespace from its newest row every time.
+      assert.equal(rows[0]?.type, 'range', plan);
+      assert.equal(rows[0]?.Extra, 'Using index condition; Backward index scan', plan);
+    });
+  });
+});
+
+describe('mongodb consumer reference index', () => {
+  if (mongoUrl === undefined || mongoUrl.trim() === '') {
+    it('skipped — set NEXUS_TEST_MONGO_URL to run', { skip: 'NEXUS_TEST_MONGO_URL is not set' });
+    return;
+  }
+
+  it('starts a page at its cursor and reads it in index order', async () => {
+    const database = throwawayDbName();
+    const url = withDatabase(mongoUrl, database);
+    const store = createStore(testConfig('mongodb', url));
+    const mongo = new MongoClient(url);
+    try {
+      await store.init();
+      await store.migrate();
+      await mongo.connect();
+      const cursor = (await seedConsumerReferences(store))[30]!;
+      const plan = await mongo
+        .db(database)
+        .collection('consumers')
+        .find(consumerReferencesFilter({ namespace: 'nexus', limit: 10, before: cursor }))
+        .sort({ created_at: -1, _id: -1 })
+        .limit(10)
+        .explain('executionStats');
+      const winning = JSON.stringify(plan.queryPlanner?.winningPlan);
+      assert.match(winning, IX_CONSUMERS_NAMESPACE_CREATED);
+      assert.doesNotMatch(winning, BLOCKING_SORT);
+      // The page, and at most the two rows that share the cursor's time.
+      assert.ok(plan.executionStats?.totalDocsExamined <= 12, JSON.stringify(plan));
+    } finally {
+      try {
+        await mongo.connect();
+        await mongo.db(database).dropDatabase();
+      } finally {
+        await mongo.close();
+        await store.close();
+      }
+    }
   });
 });
 

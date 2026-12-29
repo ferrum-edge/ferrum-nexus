@@ -1063,6 +1063,7 @@ function registerUpgrade(
           const indexed = (name: string): number =>
             upgraded.filter((object) => object.endsWith(name)).length;
           assert.equal(indexed('ix_access_requests_user_api_latest'), 1, upgraded.join('\n'));
+          assert.equal(indexed('ix_consumers_namespace_created'), 1, upgraded.join('\n'));
           // MySQL's base schema already has it, 017 builds it on SQLite and
           // PostgreSQL, and MongoDB prunes by the API instead.
           assert.equal(

@@ -152,6 +152,7 @@ import type {
   AuditLogRecord,
   AuditLogRepo,
   ConsumerRecord,
+  ConsumerReferenceOptions,
   ConsumerRepo,
   CreateInput,
   CredentialFilter,
@@ -1550,6 +1551,16 @@ export const MONGO_MIGRATIONS: readonly MongoMigrationStep[] = [
   // `ux_api_specs_seq` indexes. The id is recorded because every backend ships
   // the same ones.
   { id: '017_api_specs_rolled_back_from_index', indexes: [] },
+  {
+    id: '018_consumers_namespace_created',
+    indexes: [
+      {
+        collection: COLLECTIONS.consumers,
+        name: 'ix_consumers_namespace_created',
+        key: { namespace: 1, created_at: -1, _id: -1 },
+      },
+    ],
+  },
 ];
 
 /**
@@ -1722,6 +1733,27 @@ export function latestRequestsPipeline(userId: string, apiIds: readonly string[]
     { $unwind: '$latest' },
     { $replaceRoot: { newRoot: '$latest' } },
   ];
+}
+
+/**
+ * The filter behind `consumers.listReferences`: one namespace, and with a
+ * cursor only the rows older than it. The `$lte` repeats what the `$or` already
+ * says, so that `ix_consumers_namespace_created` is entered at the cursor's
+ * `created_at` even when the planner checks the `$or` on each document instead
+ * of merging two index scans. Exported so the smoke suite can explain the exact
+ * filter.
+ */
+export function consumerReferencesFilter(options: ConsumerReferenceOptions): Document {
+  const cursor = options.before;
+  if (!cursor) return { namespace: options.namespace };
+  return {
+    namespace: options.namespace,
+    created_at: { $lte: cursor.created_at },
+    $or: [
+      { created_at: { $lt: cursor.created_at } },
+      { created_at: cursor.created_at, _id: { $lt: cursor.id } },
+    ],
+  };
 }
 
 /** MongoDB's duplicate-key error: another writer inserted the same `_id` first. */
@@ -3677,16 +3709,8 @@ class MongoStore implements NexusStore {
     },
 
     listReferences: async (options) => {
-      const query: Record<string, unknown> = { namespace: options.namespace };
-      const cursor = options.before;
-      if (cursor) {
-        query.$or = [
-          { created_at: { $lt: cursor.created_at } },
-          { created_at: cursor.created_at, _id: { $lt: cursor.id } },
-        ];
-      }
       const docs = await this.col(COLLECTIONS.consumers)
-        .find(query as Filter<NexusDoc>, this.opts)
+        .find(consumerReferencesFilter(options) as Filter<NexusDoc>, this.opts)
         .sort(NEWEST_FIRST)
         .limit(page(options).limit)
         .toArray();

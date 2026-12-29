@@ -920,6 +920,29 @@ export function latestRequestsSql(apiCount: number): string {
 }
 
 /**
+ * The statement behind `consumers.listReferences`: one page of a namespace,
+ * newest first, read backwards from `ix_consumers_namespace_created`.
+ *
+ * With `after`, only rows older than the cursor, in a form from which both
+ * engines start the index range at its `created_at`. PostgreSQL takes no ordered
+ * range from an `OR`, so `created_at <= ?` repeats what the `OR` already says;
+ * without it, every page would read all newer rows again. It still skips newer
+ * rows of the same millisecond one by one. MySQL would read all newer rows again
+ * with a row comparison.
+ *
+ * Parameters: the namespace, then with `after` the cursor's `created_at` three
+ * times and its id, then the limit. Exported for the smoke suite.
+ */
+export function consumerReferencesSql(after: boolean): string {
+  const older = after
+    ? 'AND created_at <= ? AND (created_at < ? OR (created_at = ? AND id < ?))'
+    : '';
+  return `SELECT * FROM consumers
+         WHERE namespace = ? ${older}
+         ORDER BY created_at DESC, id DESC LIMIT ?`;
+}
+
+/**
  * The statement behind `messages.findLatestByThreads`, for `threadCount`
  * threads: one `(thread_id, created_at, id)` index seek per thread for its newest
  * message id, then a primary-key lookup, rather than reading and ranking every
@@ -2691,22 +2714,12 @@ export function createSqlRepos(exec: SqlExecutor, inTransaction: SqlTransactionR
     },
 
     listReferences: async (options) => {
-      const builder = new SqlWhereBuilder().always('namespace = ?', options.namespace);
       const cursor = options.before;
-      if (cursor) {
-        builder.always(
-          '(created_at < ? OR (created_at = ? AND id < ?))',
-          cursor.created_at,
-          cursor.created_at,
-          cursor.id,
-        );
-      }
-      const where = builder.build();
-      const rows = await queryAll(
-        exec,
-        `SELECT * FROM consumers${where.sql} ORDER BY created_at DESC, id DESC LIMIT ?`,
-        [...where.params, page(options).limit],
-      );
+      const rows = await queryAll(exec, consumerReferencesSql(cursor !== undefined), [
+        options.namespace,
+        ...(cursor ? [cursor.created_at, cursor.created_at, cursor.created_at, cursor.id] : []),
+        page(options).limit,
+      ]);
       return rows.map(mapConsumer);
     },
 
