@@ -3591,8 +3591,8 @@ The overall status is `degraded` when any of these holds:
 - **`edge.status: "degraded"`** with `edge.reason: "backend_egress_unverified"`
   (`"unspecified"` for callers below `admin`): Nexus could not verify the
   gateway's backend egress policy, or the gateway rejected the Nexus admin
-  credentials. Publishing is refused. For an admin, `edge.error` names the cause.
-  See
+  credentials. For an admin, `edge.error` names the cause when it is known.
+  Publishing makes its own check and is refused while that fails. See
   [backend egress admission](#backend-egress-admission-and-the-public-only-guarantee).
 - **`edge.reconciliation.status: "orphaned"`**: the gateway is reachable but no
   longer holds the consumer or proxy ids Nexus stored (it was retargeted or
