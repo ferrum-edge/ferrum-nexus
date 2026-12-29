@@ -101,8 +101,9 @@ export type ApiVisibility = 'public' | 'internal' | 'private';
  * something says otherwise. `repair_required` is written when the portal has
  * *established* a missing or incomplete deployment: a confirmed missing
  * reference, a failed restore, or conversion compensation that could not finish.
- * An owned partial proxy keeps its reference for safe recovery. The flag stays
- * until a validated restore succeeds.
+ * An owned partial proxy keeps its reference for safe recovery. A conversion also
+ * holds the flag while it runs and clears it when it finishes or is undone;
+ * otherwise the flag stays until a validated restore succeeds.
  *
  * It is deliberately a separate field from {@link Api.ferrum_proxy_id} rather
  * than being derived from it. Clearing a dead proxy reference is what makes the
@@ -265,7 +266,8 @@ export interface Api {
    *
    * `repair_required` is an actionable condition, not a cosmetic badge: the
    * deployment is missing or incomplete (including an owned staging proxy),
-   * and only `POST /api/apis/:id/restore-gateway` clears it.
+   * and unless a conversion is still running, only
+   * `POST /api/apis/:id/restore-gateway` clears it.
    */
   gateway_state: ApiGatewayState;
   created_at: IsoTimestamp;
