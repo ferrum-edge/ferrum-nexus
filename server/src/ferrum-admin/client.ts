@@ -30,7 +30,8 @@
  * above do not apply to them. The same holds for the consumer verification,
  * deployment-snapshot and egress-policy reads and for the conditional
  * deployment writes, so a spec refused there is no `EDGE_REJECTED_SPEC`. A call
- * marked {@link CallOptions.quiet} is logged by its caller.
+ * marked {@link CallOptions.quiet} is logged by its caller. The Prometheus
+ * scrape logs its own failures without Edge's text and never throws them.
  *
  * A `503` carrying `applied: false` is a special case worth knowing about: the
  * write **is durable**, it just is not live yet. It surfaces as `EDGE_ERROR`

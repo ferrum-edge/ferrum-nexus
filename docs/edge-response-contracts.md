@@ -114,8 +114,10 @@ server log only (bounded by the 16 MiB response limit).
 
 ## Error content in the log and the answer
 
-`classify()` in `server/src/ferrum-admin/client.ts` decides what the caller of a
-refused call gets and, unless the calling code logs it, what is logged.
+`classify()` in `server/src/ferrum-admin/client.ts` decides which error a refused
+JSON call throws and, unless the calling code logs it, what is logged. The
+Prometheus scrape (`GET /metrics`) is not a JSON call: when it is refused, its
+telemetry is unavailable, and no text from Edge is logged or returned.
 
 An ordinary refused call logs its method, path and status, and Edge's `error` and
 `reason`; an API-spec write also logs the parsed body. The caller gets a fixed
@@ -127,7 +129,7 @@ message and the status. Text from Edge, when it sends any, is added in these cas
 - An ordinary write answered `503` with `applied: false`: the `reason`, in
   `details.reason`. The write is stored but not live yet.
 
-A `403` from `GET /version` and a failed metrics read are logged by the code that
+A `403` from `GET /version` and a refused metrics read are logged by the code that
 made the call, once per change.
 
 These calls log only the method, path and status, and return no text from Edge:
