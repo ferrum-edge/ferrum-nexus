@@ -8,7 +8,7 @@
     {
       "repo": "ferrum-edge/ferrum-edge",
       "ref": "v1.5.0",
-      "commit": "@@EDGE_COMMIT@@",
+      "commit": "bb0ac8d7ef7b4730503da236ac2ec4ede0a83366",
       "path": "openapi.yaml",
       "symbols": [
         "components.schemas.BackendEgressPolicyResponse",
@@ -19,7 +19,7 @@
     {
       "repo": "ferrum-edge/ferrum-edge",
       "ref": "v1.5.0",
-      "commit": "@@EDGE_COMMIT@@",
+      "commit": "bb0ac8d7ef7b4730503da236ac2ec4ede0a83366",
       "path": "src/admin/backend_egress_policy.rs",
       "symbols": [
         "BackendEgressPolicyResponse",
@@ -31,7 +31,7 @@
     {
       "repo": "ferrum-edge/ferrum-edge",
       "ref": "v1.5.0",
-      "commit": "@@EDGE_COMMIT@@",
+      "commit": "bb0ac8d7ef7b4730503da236ac2ec4ede0a83366",
       "path": "src/grpc/backend_egress_attestation.rs",
       "symbols": [
         "ATTESTATION_REPORTED",
@@ -43,7 +43,7 @@
     {
       "repo": "ferrum-edge/ferrum-edge",
       "ref": "v1.5.0",
-      "commit": "@@EDGE_COMMIT@@",
+      "commit": "bb0ac8d7ef7b4730503da236ac2ec4ede0a83366",
       "path": "src/config/env_config.rs",
       "symbols": [
         "BackendEgressPolicy",
@@ -56,7 +56,7 @@
     {
       "repo": "ferrum-edge/ferrum-edge",
       "ref": "v1.5.0",
-      "commit": "@@EDGE_COMMIT@@",
+      "commit": "bb0ac8d7ef7b4730503da236ac2ec4ede0a83366",
       "path": "docs/admin_api.md",
       "note": "Transcribed GET /backend-egress-policy labels, scope limits, v1 classifier, schema_version 2 and its local-enforcement guarantee rule, and the \"Data-plane attestation on a control plane\" rules; no raw CIDRs or credentials."
     }

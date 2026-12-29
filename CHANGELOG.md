@@ -7,15 +7,15 @@ notes remain at their respective git tags.
 
 ## [Unreleased]
 
-## [1.5.0] - @@NEXUS_RELEASE_DATE@@
+## [1.5.0] - 2026-12-29
 
 `v1.5.0` is a minor release of Ferrum Nexus on the 1.x line. It is paired
 with published Ferrum Edge `v1.5.0`
 ([release](https://github.com/ferrum-edge/ferrum-edge/releases/tag/v1.5.0),
-source `@@EDGE_COMMIT@@`, image
-`ferrumedge/ferrum-edge:v1.5.0@sha256:@@EDGE_IMAGE_DIGEST@@`)
+source `bb0ac8d7ef7b4730503da236ac2ec4ede0a83366`, image
+`ferrumedge/ferrum-edge:v1.5.0@sha256:12751507a8188894a3362439aa1eb3333bc90abddc6d4d5337608fe0fe34aa12`)
 and signed contract release `contracts-edge-1.5.0`
-(`@@CONTRACTS_COMMIT@@`).
+(`80d0953bc4bc35a27a6a1c84fd8b2db7ae4cdce1`).
 
 **It has the first schema migrations since `v1.0.0`, in Nexus and in Edge, so back up
 both databases before you upgrade.** From `v1.4.0` on Edge `v1.4.0`: stop every Nexus
