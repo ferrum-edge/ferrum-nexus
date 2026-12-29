@@ -1410,6 +1410,9 @@ export interface EdgeReconciliationHealth {
   orphaned_proxies: number | null;
   /** Admin-only: APIs flagged `repair_required` and not restored yet. */
   awaiting_restore: number | null;
-  /** Admin-only: whether the pass covered every stored reference. */
+  /**
+   * Admin-only: whether the pass covered every stored reference. Like the
+   * counts, `null` while `status` is `unknown`.
+   */
   complete: boolean | null;
 }

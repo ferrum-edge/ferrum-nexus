@@ -44,8 +44,9 @@
  * refused, a `500`, an expired admin JWT — none of them say the reference is
  * gone, and treating them as orphans would let one flaky minute talk an
  * administrator into recreating the entire portal's gateway identities. The
- * first throw therefore abandons the pass: the result is `status: 'unknown'`
- * carrying the error, orphan lists are dropped, and health reports nothing new.
+ * first throw therefore abandons the pass: its findings are dropped and the
+ * report carries the error. Its status is `'unknown'`, or stays `'orphaned'`
+ * while APIs await a restore, which the portal knows without the gateway.
  *
  * ## What a repair can and cannot restore
  *
@@ -449,8 +450,8 @@ export function createGatewayReconciliationService(
   /**
    * One background pass, with nowhere for its failure to go but the log.
    *
-   * A pass the gateway refused is already handled — it becomes a `'unknown'`
-   * report. This catch is for the other half: a store read that failed, which
+   * A pass the gateway refused is already handled — it becomes a report that
+   * carries the error. This catch is for the other half: a store read that failed, which
    * would otherwise be an unhandled rejection from a timer.
    */
   function poll(): void {

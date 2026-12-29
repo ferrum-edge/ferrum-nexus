@@ -2985,8 +2985,8 @@ copy first.
    `edge.reconciliation.status: "ok"`. As a `super_admin`, run
    `POST /api/admin/gateway/reconcile`: zero `orphaned_consumers`,
    `orphaned_proxies` and `awaiting_restore`, with `error: null` and both
-   `complete` fields `true`. If only those are `false`, raise
-   `NEXUS_GATEWAY_RECONCILE_SAMPLE` and restart, then run it again.
+   `complete` fields `true`. If only those are `false`, the pass stopped at its
+   limit: see [Covering every reference](#covering-every-reference).
 2. As an administrator, check that `smtp.password_set` and `captcha.secret_set`
    are `true` where they were before, and send a test email. This proves
    `NEXUS_SECRET_KEY` is correct.
@@ -3699,10 +3699,11 @@ The `edge.reconciliation` block reports the last reconciliation pass:
   `status` at `orphaned` until they are restored, even if the gateway is
   unreachable.
 - `complete` is `false` when the pass stopped at
-  `NEXUS_GATEWAY_RECONCILE_SAMPLE` references of a kind, or could not read the
-  gateway. It checks the newest first, so `ok` with `complete: false` says
-  nothing about the older ones.
-- The count fields and `complete` are `null` for callers below `admin`. Error
+  `NEXUS_GATEWAY_RECONCILE_SAMPLE` references of a kind
+  ([Covering every reference](#covering-every-reference)), or when it could not
+  read the gateway and `status` is `orphaned`.
+- The count fields and `complete` are `null` while `status` is `unknown`, and for
+  callers below `admin`. Error
   details and the gateway's `mode` are also admin-only.
 - Health requests never run a pass. A positive
   `NEXUS_GATEWAY_RECONCILE_INTERVAL_MS` runs one at startup and on that
@@ -4377,12 +4378,7 @@ gateway repair …` at `warn`.
 Only a `404` counts as an orphan. Any other error (connection refused, `500`,
 rejected JWT) ends the pass with the reason in `error`, so a flaky gateway is
 never mistaken for a rebuilt one. `status` is then `unknown`, or `orphaned` while
-an API awaits a restore. Each pass checks at most
-`NEXUS_GATEWAY_RECONCILE_SAMPLE` references of each kind (200 default), newest
-first, and reports `complete: false` if any are left. `status: "ok"` then covers
-only the references it checked: raise the setting to at least the number of
-stored references (100 000 at most) and restart to check them all. The pass a
-[repair](#the-repair) runs has no such limit.
+an API awaits a restore.
 
 To run a pass now and see the details:
 
@@ -4397,6 +4393,19 @@ and writes a `gateway.reconcile` audit row. `orphaned_consumers` has one entry
 per identity, so an account with applications can appear several times:
 `application_id` is `null` for the account's own consumer and names the
 application otherwise.
+
+### Covering every reference
+
+A pass checks at most `NEXUS_GATEWAY_RECONCILE_SAMPLE` references of each kind (200
+default), newest first, and reports `complete: false` for a kind if any are left.
+`status: "ok"` then covers only the references it checked. To check them all, raise
+the setting to at least the number of stored references of each kind and restart.
+
+The setting ends at 100 000. With more references of one kind, such a read-only
+pass stays partial, and only [the repair](#the-repair) covers them all: it checks
+every reference before it changes anything, and returns what it found in `report`.
+It then repairs the orphans you asked for, which can change the gateway, so first
+make sure that Nexus points at the right gateway and `FERRUM_NAMESPACE`.
 
 ### The repair
 
@@ -4520,19 +4529,19 @@ The repair response lists every target with a per-target `error`:
    `edge.reconciliation.status: "orphaned"`.
 4. `POST /api/admin/gateway/reconcile`. If `error` is not `null`, Nexus could not
    read the gateway: fix that first. If `consumers.complete` or
-   `proxies.complete` is still `false`, the counts stop at
-   `NEXUS_GATEWAY_RECONCILE_SAMPLE`; raise it and restart to see them all.
+   `proxies.complete` is `false`, the counts cover only the newest references
+   ([Covering every reference](#covering-every-reference)).
    Check the orphan counts match what you expect: at most one consumer per
    account and one per application (only identities that already had a gateway
-   consumer are counted), and one proxy per published API. If not, you may have
-   the wrong gateway or `FERRUM_NAMESPACE`.
+   consumer are counted), and one proxy per API with a gateway deployment, retired
+   ones included. If not, you may have the wrong gateway or `FERRUM_NAMESPACE`.
 5. `POST /api/admin/gateway/repair` with `{ "all": true, "reason": "…" }`.
 6. Tell account holders listed in `consumers[]` to issue new credentials (for
    each entry, the account itself or the application it names), and
    restore each API in `apis[]` with `restore-gateway`. Both are also notified
    in the portal.
-7. Re-run step 4 after the restores: `status` should be `ok` with both
-   `complete` fields `true`, and health `ok`.
+7. Re-run step 4 after the restores: `status` should be `ok` for
+   [every reference](#covering-every-reference), and health `ok`.
 
 If the old Edge database still exists, restoring it is usually better: it keeps
 credentials working, which no repair can. Reconciliation passes never change
@@ -4682,9 +4691,9 @@ If an exclusive apply already deleted Nexus rows, recovery is not clean:
   that lost its configs; keep that API blocked until an operator has rebuilt
   it.
 - **Before lifting the block**, run `POST /api/admin/gateway/reconcile` and
-  check that `error` is `null` and that both `consumers.complete` and
-  `proxies.complete` are `true` (if only those are `false`, raise
-  `NEXUS_GATEWAY_RECONCILE_SAMPLE` and restart) with nothing orphaned.
+  check that `error` is `null` and that nothing is orphaned, with both
+  `consumers.complete` and `proxies.complete` `true` (if only those are `false`,
+  see [Covering every reference](#covering-every-reference)).
   Reconciliation does not check plugins, so then confirm
   that every blocked route has its intended policy back, including any
   namespace-global controls (such as an IP allowlist) it relied on, and test

@@ -421,7 +421,9 @@ gateway, or the gateway is rebuilt, when every probe stays green. `status` is:
   not read the gateway. Degrades nothing on its own.
 
 `complete` is `false` when the pass stopped at
-`NEXUS_GATEWAY_RECONCILE_SAMPLE` references or could not read the gateway.
+`NEXUS_GATEWAY_RECONCILE_SAMPLE` references of a kind, or when it could not read
+the gateway and `status` is `orphaned`. While `status` is `unknown`, `complete`
+and the counts are `null`.
 **These endpoints never run a pass**: they show the cached result of the
 background one (at startup, then every `NEXUS_GATEWAY_RECONCILE_INTERVAL_MS`,
 default 15 minutes). Run one with
@@ -1160,9 +1162,10 @@ consumer), `502 EDGE_ERROR` / `EDGE_UNAVAILABLE` (nothing is revoked).
 
 ### `POST /api/admin/gateway/reconcile`
 
-_super_admin_ — check whether the gateway still holds every consumer and proxy
-id the portal stored, and cache the result for the health endpoints. Reads only;
-a `POST` because it costs one Admin API read per stored reference. No body.
+_super_admin_ — check whether the gateway still holds the consumer and proxy
+ids the portal stored, and cache the result for the health endpoints. It checks up
+to `NEXUS_GATEWAY_RECONCILE_SAMPLE` references of each kind, newest first. Reads
+only; a `POST` because it costs one Admin API read per checked reference. No body.
 Audited as `gateway.reconcile`.
 
 ```json
@@ -1192,9 +1195,9 @@ with the message in `error` and empty orphan lists. `awaiting_restore` counts
 APIs still flagged `repair_required` (from the portal's own rows, so it is
 filled even when the gateway is unreachable). While it is above `0`, `status` is
 `orphaned`, even for an abandoned pass; `error` is what tells the two apart.
-`complete` is `false` when the pass was abandoned or stopped at
-`NEXUS_GATEWAY_RECONCILE_SAMPLE`; references are checked newest first, so `ok`
-with `complete: false` says nothing about the older ones.
+`complete` is `false` when the pass was abandoned or stopped at the sample, so
+`ok` with `complete: false` says nothing about the older references. See
+[Covering every reference](operations.md#covering-every-reference).
 
 ### `POST /api/admin/gateway/repair`
 
