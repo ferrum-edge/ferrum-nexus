@@ -107,7 +107,7 @@ See the README for a two-stack example.
 | `NEXUS_WEB_DIST`                             | _(unset)_                             | Directory of the built SPA. Nexus uses the first of this, `../../web/dist` relative to the server, and `./web/dist` under the working directory that contains an `index.html`; with none, only the API is served.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | `NEXUS_BOOTSTRAP_TOKEN`                      | _(unset)_                             | Token the founding registration must present. At least 16 characters. When unset, each process generates one. Set it for any multi-instance deployment. See [First run](#first-run-and-the-bootstrap-token).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | `NEXUS_GATEWAY_RECONCILE_INTERVAL_MS`        | `900000` (15 min)                     | How often Nexus checks that the gateway still holds the consumer and proxy ids it stored, 0 – 86 400 000. A positive interval also runs a pass at startup. `0` disables both the startup pass and the timer: `edge.reconciliation.status` then stays `unknown` until an on-demand pass (`POST /api/admin/gateway/reconcile`, or `POST /api/admin/gateway/repair`, which scans first). See [§13](#13-retargeting-or-rebuilding-ferrum-edge).                                                                                                                                                                                                                                                                                                                                                       |
-| `NEXUS_GATEWAY_RECONCILE_SAMPLE`             | `200`                                 | Most stored references of each kind one pass checks, newest first, 1–100 000. A pass that hits the bound reports `complete: false`. The gateway repair ignores it and checks every reference ([§13](#13-retargeting-or-rebuilding-ferrum-edge)).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `NEXUS_GATEWAY_RECONCILE_SAMPLE`             | `200`                                 | Most stored references of each kind one pass checks, newest first, 1–100 000. A pass that leaves references unchecked reports `complete: false`. The gateway repair ignores the bound and checks every reference ([§13](#13-retargeting-or-rebuilding-ferrum-edge)).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 
 ### Database
 
@@ -2903,7 +2903,9 @@ copy first.
 1. `GET /api/health` returns `200` with `status: "ok"`, `edge.status: "ok"` and
    `edge.reconciliation.status: "ok"`. As a `super_admin`, run
    `POST /api/admin/gateway/reconcile`: zero `orphaned_consumers`,
-   `orphaned_proxies` and `awaiting_restore`.
+   `orphaned_proxies` and `awaiting_restore`, with `error: null` and both
+   `complete` fields `true`. If only those are `false`, raise
+   `NEXUS_GATEWAY_RECONCILE_SAMPLE` and restart, then run it again.
 2. As an administrator, check that `smtp.password_set` and `captcha.secret_set`
    are `true` where they were before, and send a test email. This proves
    `NEXUS_SECRET_KEY` is correct.
@@ -3615,8 +3617,9 @@ The `edge.reconciliation` block reports the last reconciliation pass:
   `status` at `orphaned` until they are restored, even if the gateway is
   unreachable.
 - `complete` is `false` when the pass stopped at
-  `NEXUS_GATEWAY_RECONCILE_SAMPLE` references of a kind. It checks the newest
-  first, so `ok` then says nothing about the older ones.
+  `NEXUS_GATEWAY_RECONCILE_SAMPLE` references of a kind, or could not read the
+  gateway. It checks the newest first, so `ok` with `complete: false` says
+  nothing about the older ones.
 - The count fields and `complete` are `null` for callers below `admin`. Error
   details and the gateway's `mode` are also admin-only.
 - Health requests never run a pass. A positive
@@ -4297,12 +4300,13 @@ server logs `The gateway no longer holds references the portal stored; run the
 gateway repair …` at `warn`.
 
 Only a `404` counts as an orphan. Any other error (connection refused, `500`,
-rejected JWT) ends the pass with `status: "unknown"`, so a flaky gateway is
-never mistaken for a rebuilt one. Each pass checks at most
+rejected JWT) ends the pass with the reason in `error`, so a flaky gateway is
+never mistaken for a rebuilt one. `status` is then `unknown`, or `orphaned` while
+an API awaits a restore. Each pass checks at most
 `NEXUS_GATEWAY_RECONCILE_SAMPLE` references of each kind (200 default), newest
-first, and reports `complete: false` if it stopped there. `status: "ok"` then
-covers only the references it checked: raise the setting above the number of
-stored references and restart to check them all. The pass a
+first, and reports `complete: false` if any are left. `status: "ok"` then covers
+only the references it checked: raise the setting to at least the number of
+stored references (100 000 at most) and restart to check them all. The pass a
 [repair](#the-repair) runs has no such limit.
 
 To run a pass now and see the details:
@@ -4439,8 +4443,9 @@ The repair response lists every target with a per-target `error`:
    `FERRUM_ADMIN_JWT_SECRET` and `FERRUM_ADMIN_JWT_ISSUER`.
 3. Start Nexus. `GET /api/health` reports `degraded` with
    `edge.reconciliation.status: "orphaned"`.
-4. `POST /api/admin/gateway/reconcile`. If `consumers.complete` or
-   `proxies.complete` is `false`, the counts stop at
+4. `POST /api/admin/gateway/reconcile`. If `error` is not `null`, Nexus could not
+   read the gateway: fix that first. If `consumers.complete` or
+   `proxies.complete` is still `false`, the counts stop at
    `NEXUS_GATEWAY_RECONCILE_SAMPLE`; raise it and restart to see them all.
    Check the orphan counts match what you expect: at most one consumer per
    account and one per application (only identities that already had a gateway
@@ -4602,9 +4607,10 @@ If an exclusive apply already deleted Nexus rows, recovery is not clean:
   that lost its configs; keep that API blocked until an operator has rebuilt
   it.
 - **Before lifting the block**, run `POST /api/admin/gateway/reconcile` and
-  check that both `consumers.complete` and `proxies.complete` are `true` (if
-  not, raise `NEXUS_GATEWAY_RECONCILE_SAMPLE` and restart) with nothing
-  orphaned. Reconciliation does not check plugins, so then confirm
+  check that `error` is `null` and that both `consumers.complete` and
+  `proxies.complete` are `true` (if only those are `false`, raise
+  `NEXUS_GATEWAY_RECONCILE_SAMPLE` and restart) with nothing orphaned.
+  Reconciliation does not check plugins, so then confirm
   that every blocked route has its intended policy back, including any
   namespace-global controls (such as an IP allowlist) it relied on, and test
   each API through Edge: a request without credentials is refused, for a

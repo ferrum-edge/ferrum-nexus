@@ -421,9 +421,10 @@ gateway, or the gateway is rebuilt, when every probe stays green. `status` is:
   not read the gateway. Degrades nothing on its own.
 
 `complete` is `false` when the pass stopped at
-`NEXUS_GATEWAY_RECONCILE_SAMPLE` references. **These endpoints never run a
-pass**: they show the cached result of the background one (at startup, then
-every `NEXUS_GATEWAY_RECONCILE_INTERVAL_MS`, default 15 minutes). Run one with
+`NEXUS_GATEWAY_RECONCILE_SAMPLE` references or could not read the gateway.
+**These endpoints never run a pass**: they show the cached result of the
+background one (at startup, then every `NEXUS_GATEWAY_RECONCILE_INTERVAL_MS`,
+default 15 minutes). Run one with
 [`POST /api/admin/gateway/reconcile`](#post-apiadmingatewayreconcile); repair
 with [`POST /api/admin/gateway/repair`](#post-apiadmingatewayrepair).
 
@@ -1191,9 +1192,9 @@ with the message in `error` and empty orphan lists. `awaiting_restore` counts
 APIs still flagged `repair_required` (from the portal's own rows, so it is
 filled even when the gateway is unreachable). While it is above `0`, `status` is
 `orphaned`, even for an abandoned pass; `error` is what tells the two apart.
-`complete` is `false` when the pass stopped at `NEXUS_GATEWAY_RECONCILE_SAMPLE`;
-references are checked newest first, so `ok` then says nothing about the older
-ones.
+`complete` is `false` when the pass was abandoned or stopped at
+`NEXUS_GATEWAY_RECONCILE_SAMPLE`; references are checked newest first, so `ok`
+with `complete: false` says nothing about the older ones.
 
 ### `POST /api/admin/gateway/repair`
 
