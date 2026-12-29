@@ -184,7 +184,8 @@ environment variable. A saved value wins over the environment.
 
 This tab also shows **Gateway references need repair** when the gateway no
 longer holds objects the portal created, for example after the gateway was
-rebuilt. See [`../operations.md`](../operations.md#13-retargeting-or-rebuilding-ferrum-edge).
+rebuilt, or **Gateway references only partly checked** when the last check left
+some out. See [`../operations.md`](../operations.md#13-retargeting-or-rebuilding-ferrum-edge).
 
 ### CAPTCHA (super admin)
 

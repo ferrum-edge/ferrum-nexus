@@ -104,12 +104,45 @@ describe('GatewayReconciliationCard', () => {
   it('says that the counts are partial when the check stopped at its limit', () => {
     state.reconciliation = health({ orphaned_consumers: 200, complete: false });
     const { unmount } = render(<GatewayReconciliationCard />);
-    expect(screen.getByText(/there may be more/)).toBeInTheDocument();
+    expect(screen.getByText(/there may be orphans it missed/)).toBeInTheDocument();
     unmount();
 
     state.reconciliation = health({ orphaned_consumers: 200 });
     render(<GatewayReconciliationCard />);
-    expect(screen.queryByText(/there may be more/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/there may be orphans it missed/)).not.toBeInTheDocument();
+  });
+
+  it('shows a partial check that found no orphan, with the repair that checks the rest', () => {
+    state.reconciliation = health({ status: 'ok', complete: false });
+    state.repairResponse = {
+      report: report({ status: 'ok' }),
+      consumers: [],
+      apis: [],
+    } satisfies RepairGatewayReferencesResponse;
+    const { unmount } = render(<GatewayReconciliationCard />);
+    expect(screen.getByText('Gateway references only partly checked')).toBeInTheDocument();
+    expect(screen.getByText(/there may be orphans it missed/)).toBeInTheDocument();
+    expect(screen.queryByText('Orphaned')).not.toBeInTheDocument();
+    expect(screen.queryByText('Find the APIs to restore')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Repair all' }));
+    expect(state.push).toHaveBeenCalledWith(
+      'Every stored gateway reference is live',
+      expect.objectContaining({ variant: 'success' }),
+    );
+    unmount();
+
+    // A complete check that found nothing has nothing to say.
+    state.reconciliation = health({ status: 'ok' });
+    const { container } = render(<GatewayReconciliationCard />);
+    expect(container).toBeEmptyDOMElement();
+  });
+
+  it('offers the repair next to the restores when the check was partial', () => {
+    state.reconciliation = health({ awaiting_restore: 1, complete: false });
+    render(<GatewayReconciliationCard />);
+    expect(screen.getByRole('button', { name: 'Repair all' })).toBeInTheDocument();
+    expect(screen.getByText('Find the APIs to restore')).toBeInTheDocument();
   });
 
   it('reports a repair with a failed row as an error', () => {
