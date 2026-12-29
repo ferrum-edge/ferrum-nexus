@@ -238,6 +238,12 @@ describe('repairToast', () => {
     expect(toast.variant).toBe('error');
     expect(toast.description).toContain('locked');
   });
+
+  it('names the APIs still awaiting a restore when no reference was orphaned', () => {
+    const toast = repairToast({ report: report({ awaiting_restore: 2 }), consumers: [], apis: [] });
+    expect(toast.variant).toBe('info');
+    expect(toast.title).toBe('2 API(s) await a gateway restore');
+  });
 });
 
 describe('recheckToast', () => {

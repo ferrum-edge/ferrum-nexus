@@ -145,7 +145,7 @@ const REPAIR_EXPLANATION =
  * "repaired".
  */
 export function repairToast(response: RepairGatewayReferencesResponse): {
-  variant: 'success' | 'error';
+  variant: 'success' | 'error' | 'info';
   title: string;
   description: string;
 } {
@@ -158,6 +158,14 @@ export function repairToast(response: RepairGatewayReferencesResponse): {
     'restore.';
   const failed = failedConsumers.length + failedApis.length;
   if (response.consumers.length === 0 && response.apis.length === 0) {
+    const awaiting = response.report.awaiting_restore;
+    if (awaiting > 0) {
+      return {
+        variant: 'info',
+        title: `${awaiting} API(s) await a gateway restore`,
+        description: 'No orphaned reference needed a repair.',
+      };
+    }
     return {
       variant: 'success',
       title: 'Every stored gateway reference is live',
