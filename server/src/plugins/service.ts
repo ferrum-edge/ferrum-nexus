@@ -38,7 +38,7 @@
  * ## Ordering, and what a failure leaves behind
  *
  * No Edge transaction spans these writes and the store, so `set` and `remove`
- * build an undo stack exactly as `publish` and `update` do, and the
+ * build an undo stack exactly as `update` does, and the
  * `api_plugins` row is written **last, inside** that compensated block. A store
  * failure therefore undoes the gateway writes too, rather than leaving a plugin
  * running that the portal has no row for — which for `request_termination` would
