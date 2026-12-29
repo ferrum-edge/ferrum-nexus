@@ -286,8 +286,9 @@ are notified and can read the API.
   API; they still request access and you approve it. Removing a viewer does not
   touch any grant they hold.
 - The account must already exist; an unregistered address is refused.
-- The list is kept whatever the visibility and is enforced only while the API
-  is Private.
+- The list is kept whatever the visibility. Only Private uses it to keep other
+  accounts out, but the accounts on it can always find and open the API, also
+  when it is Internal or Retired.
 
 ### Rate limit
 
@@ -930,7 +931,7 @@ and platform broadcasts are for.
 
 - The gateway is **untouched**. Existing grants and integrations keep working.
 - The API disappears from the catalog for everyone except you, its current
-  grantees and admins.
+  grantees, the accounts you authorized under **Viewers** and admins.
 - New access requests, and approval of still-pending ones, are refused.
 
 Set the status back to **Published** to undo it. **This is almost always what

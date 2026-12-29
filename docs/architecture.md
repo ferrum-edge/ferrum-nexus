@@ -932,9 +932,9 @@ _absolute_ `servers[].url`; relative server URLs yield none.
 
 **Retire ≠ delete.** `status: 'retired'` is a catalog state only: the proxy and
 plugins are untouched, grants keep working, and the API is hidden from the
-catalog except for its owner, grantees and admins. `DELETE /api/apis/:id` is the
-destructive path: it revokes grants, strips ACL groups, tears down the Edge
-objects and removes the rows.
+catalog except for its owner, grantees, authorized viewers and admins.
+`DELETE /api/apis/:id` is the destructive path: it revokes grants, strips ACL
+groups, tears down the Edge objects and removes the rows.
 
 ### Agent-ready listings
 

@@ -177,11 +177,11 @@
  *
  * `status: 'retired'` is a *catalog* state, not a gateway state: the proxy and
  * its plugins stay exactly as they are, existing grants keep working, and the
- * API simply stops appearing in the catalog for anyone but its owner and
- * admins. That is deliberate — retiring an API must never silently break the
- * integrations already calling it. `DELETE /api/apis/:id` is the destructive
- * operation: it revokes every grant, tears the Edge objects down and removes
- * the rows.
+ * API simply stops appearing in the catalog for anyone but its owner,
+ * grantees, authorized viewers and admins. That is deliberate — retiring an
+ * API must never silently break the integrations already calling it.
+ * `DELETE /api/apis/:id` is the destructive operation: it revokes every grant,
+ * tears the Edge objects down and removes the rows.
  *
  * @see Edge `docs/admin_api.md`, "Proxies" and "Plugin Configs"; `access_control`
  *   and the other per-plugin `config` keys in Edge `docs/plugins.md`

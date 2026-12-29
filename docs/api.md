@@ -2749,8 +2749,9 @@ Errors: the document limits and `SPEC_INVALID` cases of `POST /api/apis`
 
 _provider_, owner or admin — `Paginated<ApiViewer>`, newest first. Each item has
 `user_id`, `user` (`UserSummary` \| null), `granted_by`, `note` and timestamps.
-The list is kept whatever the visibility and only enforced while the API is
-`private`.
+The list is kept whatever the visibility. Only `private` uses it to keep other
+accounts out, but the accounts on it can always list and open the API
+([Catalog](#catalog)).
 
 ### `POST /api/apis/:id/viewers`
 
