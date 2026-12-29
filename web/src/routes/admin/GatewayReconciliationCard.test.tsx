@@ -230,6 +230,13 @@ describe('recheckToast', () => {
     expect(toast.description).toBe('gateway unreachable');
   });
 
+  it('reports a failed check as an error while APIs await a restore', () => {
+    const toast = recheckToast(report({ awaiting_restore: 2, error: 'gateway unreachable' }));
+    expect(toast.variant).toBe('error');
+    expect(toast.title).toBe('The gateway references could not be checked');
+    expect(toast.description).toBe('2 API(s) still await a gateway restore. gateway unreachable');
+  });
+
   it('says so when every reference is live', () => {
     expect(recheckToast(report({ status: 'ok' })).variant).toBe('success');
   });

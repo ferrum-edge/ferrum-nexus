@@ -180,6 +180,19 @@ export function recheckToast(report: ReconcileGatewayResponse): {
   title: string;
   description?: string;
 } {
+  // Before the status: a check that failed while APIs await a restore still
+  // reads `orphaned`, and its counts say nothing about the references.
+  if (report.error !== null) {
+    const awaiting =
+      report.awaiting_restore > 0
+        ? `${report.awaiting_restore} API(s) still await a gateway restore. `
+        : '';
+    return {
+      variant: 'error',
+      title: 'The gateway references could not be checked',
+      description: `${awaiting}${report.error}`,
+    };
+  }
   if (report.status === 'ok') {
     if (!report.consumers.complete || !report.proxies.complete) {
       const checked = report.consumers.checked + report.proxies.checked;
@@ -192,13 +205,6 @@ export function recheckToast(report: ReconcileGatewayResponse): {
       };
     }
     return { variant: 'success', title: 'Every stored gateway reference is live' };
-  }
-  if (report.status === 'unknown') {
-    return {
-      variant: 'error',
-      title: 'The gateway references could not be checked',
-      ...(report.error ? { description: report.error } : {}),
-    };
   }
   const orphaned = report.consumers.orphaned + report.proxies.orphaned;
   const outstanding: string[] = [];
