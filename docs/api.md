@@ -1681,11 +1681,13 @@ _admin_ — `Paginated<AuditLog>`, newest first.
 | `action`          | exact action string, e.g. `access.approve` |
 | `target_type`     | e.g. `api`, `grant`, `user`, `credential`  |
 | `target_id`       | string                                     |
-| `from`            | ISO-8601 datetime, inclusive lower bound   |
-| `to`              | ISO-8601 datetime, exclusive upper bound   |
+| `from`            | UTC datetime, inclusive lower bound        |
+| `to`              | UTC datetime, exclusive upper bound        |
 | `limit`, `offset` | pagination                                 |
 
-`from`/`to` are normalized to UTC milliseconds (`…:15Z` means `…:15.000Z`).
+`from`/`to` are ISO-8601 datetimes in UTC, ending in `Z`, and are normalized to
+milliseconds (`…:15Z` means `…:15.000Z`). A UTC offset such as `+02:00`, or a
+date without a time, is `400 VALIDATION_FAILED`.
 Each row carries `actor` — the current `id`, `email`, `display_name` and `role`
 of the actor, or `null` when it cannot be resolved — alongside the stored
 `actor_user_id` and the historical `actor_role`. A `null` `actor_user_id` is
