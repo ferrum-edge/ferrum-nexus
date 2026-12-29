@@ -282,10 +282,11 @@ If `edge` is not `ok`, the overall `status` is `degraded`:
 - **`edge: "degraded"`** with any other `reason` (`unspecified` to an anonymous
   request, `backend_egress_unverified` to an admin): Nexus could not verify the
   gateway's backend egress policy. First check that the JWT secret matches on both
-  sides, and that `FERRUM_ADMIN_JWT_ISSUER` matches the gateway's issuer: the
-  gateway answers its health check without a valid token, so a rejected one shows
-  up here and not as `down`. For an admin, `error` in `GET /api/health/edge` says
-  whether the credentials were rejected. If they match, see
+  sides, and that `FERRUM_ADMIN_JWT_ISSUER` and `FERRUM_ADMIN_JWT_AUDIENCE` match
+  the gateway's values: the gateway answers its health check without a valid token,
+  so a rejected one shows up here and not as `down`. For an admin, `error` in
+  `GET /api/health/edge` says whether the credentials were rejected. If they
+  match, see
   [backend egress admission](operations.md#backend-egress-admission-and-the-public-only-guarantee).
 
 While the namespaces disagree, publishing is refused with

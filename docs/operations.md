@@ -4531,7 +4531,7 @@ The repair response lists every target with a per-target `error`:
 
 1. Stop Nexus, or accept that operations on existing rows fail until step 5.
 2. Point `FERRUM_ADMIN_URL` at the new Edge, with matching
-   `FERRUM_ADMIN_JWT_SECRET` and `FERRUM_ADMIN_JWT_ISSUER`.
+   `FERRUM_ADMIN_JWT_SECRET`, `FERRUM_ADMIN_JWT_ISSUER` and `FERRUM_ADMIN_JWT_AUDIENCE`.
 3. Start Nexus. `GET /api/health` reports `degraded` with
    `edge.reconciliation.status: "orphaned"`.
 4. `POST /api/admin/gateway/reconcile`. If `error` is not `null`, Nexus could not
