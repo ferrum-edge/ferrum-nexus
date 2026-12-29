@@ -3656,9 +3656,11 @@ failed the probe too, and the server logs `Database health check failed`; a
 probe arriving while that query is still unanswered waits on it rather than
 sending another, until the query has gone a minute without an answer. `200` covers
 `ok` and `degraded`. **Keep a `degraded` portal in rotation**: the catalog,
-messaging and audit log still work, while publishing, approvals and credential
-operations fail with `502 EDGE_UNAVAILABLE` until the gateway returns. Monitors
-and dashboards should read the body.
+messaging and audit log still work. While the gateway is unreachable, publishing,
+approvals and credential operations fail with `502 EDGE_UNAVAILABLE`; a gateway
+that answers but refuses the operation, for example over its egress policy or the
+admin credentials, gives `502 EDGE_ERROR`. Monitors and dashboards should read the
+body.
 
 The overall status is `degraded` when any of these holds:
 
