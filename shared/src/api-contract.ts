@@ -1692,8 +1692,9 @@ export type ReconcileGatewayResponse = GatewayReconciliationReport;
  * never anything that mints credential material.
  *
  * Name the accounts and APIs to repair, or pass `all` for every orphan the
- * pass finds. At least one of the three is required — an empty body would
- * otherwise read as either "everything" or "nothing".
+ * pass finds. That pass checks every stored reference, not the sample a
+ * reconcile stops at. At least one of the three is required — an empty body
+ * would otherwise read as either "everything" or "nothing".
  */
 export interface RepairGatewayReferencesRequest {
   /** Accounts whose gateway consumer should be recreated. */
@@ -1745,7 +1746,7 @@ export interface FlaggedGatewayApi {
 
 /** `POST /api/admin/gateway/repair` */
 export interface RepairGatewayReferencesResponse {
-  /** The pass the repair acted on, taken fresh rather than from the cache. */
+  /** The pass the repair acted on: fresh, and over every stored reference. */
   report: GatewayReconciliationReport;
   consumers: RepairedGatewayConsumer[];
   apis: FlaggedGatewayApi[];

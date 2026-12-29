@@ -174,6 +174,16 @@ export function recheckToast(report: ReconcileGatewayResponse): {
   description?: string;
 } {
   if (report.status === 'ok') {
+    if (!report.consumers.complete || !report.proxies.complete) {
+      const checked = report.consumers.checked + report.proxies.checked;
+      return {
+        variant: 'info',
+        title: `The ${checked} gateway references checked are live`,
+        description:
+          'The check stopped at its limit, so older references were not checked. Raise ' +
+          'NEXUS_GATEWAY_RECONCILE_SAMPLE to cover them.',
+      };
+    }
     return { variant: 'success', title: 'Every stored gateway reference is live' };
   }
   if (report.status === 'unknown') {
@@ -236,6 +246,11 @@ export function GatewayReconciliationCard(): ReactElement | null {
         `${apis} published API(s) point at a proxy that no longer exists. Approvals and ` +
         'credential operations on those identities fail, and those APIs serve nothing.',
     );
+    if (state.complete === false) {
+      findings.push(
+        'The check stopped at its limit, so there may be more; the repair checks every reference.',
+      );
+    }
   }
   if (awaiting > 0) {
     findings.push(

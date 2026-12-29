@@ -356,6 +356,33 @@ describe('gateway reference reconciliation', () => {
     assert.equal(health.json<AppHealth>().status, 'degraded');
   });
 
+  it('refuses a repair on an unreadable gateway while an API awaits its restore', async () => {
+    // The flagged API keeps the verdict `orphaned`, so the refusal has to come
+    // from the pass having failed, not from its status.
+    harness.edge.queueFailure(500, { error: 'boom' }, '/consumers', 'GET');
+    const report = await harness.services.reconciliation.scan();
+    assert.equal(report.status, 'orphaned');
+    assert.equal(report.awaiting_restore, 1);
+    assert.ok(report.error);
+
+    const targets = [{ all: true }, { user_ids: [client.user.id] }, { api_ids: [apiId] }];
+    for (const payload of targets) {
+      harness.edge.queueFailure(500, { error: 'boom' }, '/consumers', 'GET');
+      const refused = await harness.authed(superAdmin, {
+        method: 'POST',
+        url: '/api/admin/gateway/repair',
+        payload,
+      });
+      assert.equal(refused.statusCode, 502, refused.body);
+      assert.equal(
+        refused.json<{ error: { code: string } }>().error.code,
+        'EDGE_UNAVAILABLE',
+        refused.body,
+      );
+    }
+    harness.edge.clearInjections();
+  });
+
   it('refuses a repair that names neither a target nor `all`', async () => {
     const response = await harness.authed(superAdmin, {
       method: 'POST',
@@ -477,5 +504,66 @@ describe('gateway reference scan bounds', () => {
     assert.equal(report.status, 'unknown');
     assert.deepEqual(report.proxies, { checked: 0, orphaned: 0, complete: false });
     assert.deepEqual(report.orphaned_proxies, []);
+  });
+
+  /** An account whose stored consumer the gateway does not hold. */
+  async function seedAccount(name: string, second: number): Promise<string> {
+    const { user } = await harness.registerUser({ email: `recon-bounds-${name}@example.test` });
+    await harness.store.consumers.create({
+      user_id: user.id,
+      namespace: harness.config.edge.namespace,
+      ferrum_consumer_id: `bounds-consumer-${name}`,
+      ferrum_username: consumerUsernameForUser(user.id),
+      created_at: new Date(Date.UTC(2026, 0, 1, 0, 0, second)).toISOString(),
+    });
+    return user.id;
+  }
+
+  it('repairs references past the sample, named or not', async () => {
+    const oldest = await seedAccount('oldest', 1);
+    const middle = await seedAccount('middle', 2);
+    const newest = await seedAccount('newest', 3);
+
+    // Named: the account is older than everything a sampled pass looks at.
+    const named = await harness.authed(owner, {
+      method: 'POST',
+      url: '/api/admin/gateway/repair',
+      payload: { user_ids: [oldest] },
+    });
+    assert.equal(named.statusCode, 200, named.body);
+    const namedBody = named.json<RepairGatewayReferencesResponse>();
+    assert.deepEqual(namedBody.report.consumers, { checked: 3, orphaned: 3, complete: true });
+    assert.deepEqual(
+      namedBody.consumers.map((entry) => [entry.user_id, entry.error]),
+      [[oldest, null]],
+    );
+    assert.ok(harness.edge.consumerByUsername(consumerUsernameForUser(oldest)));
+
+    // `all`, asked for while a sampled pass is running: the repair does not
+    // settle for that pass, which never sees the oldest references.
+    const actor = await harness.store.users.findById(owner.user.id);
+    assert.ok(actor);
+    const [sampled, repaired] = await Promise.all([
+      harness.services.reconciliation.scan(),
+      harness.services.reconciliation.repair(actor, { all: true }),
+    ]);
+    assert.equal(sampled.consumers.complete, false);
+    assert.equal(sampled.proxies.complete, false);
+    assert.deepEqual(repaired.report.consumers, { checked: 3, orphaned: 2, complete: true });
+    assert.equal(repaired.report.proxies.complete, true);
+    assert.deepEqual(
+      repaired.consumers.map((entry) => [entry.user_id, entry.error]),
+      [
+        [newest, null],
+        [middle, null],
+      ],
+    );
+    assert.ok(repaired.apis.length > SAMPLE);
+    assert.ok(repaired.apis.every((entry) => entry.flagged && entry.error === null));
+    const left = await harness.store.apis.listProxyReferences({
+      namespace: harness.config.edge.namespace,
+      limit: 1,
+    });
+    assert.deepEqual(left, [], 'no dead proxy id is left behind');
   });
 });

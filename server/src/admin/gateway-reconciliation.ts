@@ -33,7 +33,9 @@
  *    `/api/health`, which never scans itself. Orphans degrade the portal.
  * 3. **Repair.** {@link GatewayReconciliationService.repair} is `super_admin`
  *    only, audited per account and per API, and explicit about what it cannot
- *    give back.
+ *    give back. It checks *every* stored reference first, not the sample: the
+ *    walk always starts at the newest row, so a bounded one would never reach
+ *    the older half of a large portal however often the repair was repeated.
  *
  * ## A gateway that is down is not a gateway full of orphans
  *
@@ -140,7 +142,7 @@ export interface RepairGatewayReferencesInput {
   userIds?: Uuid[];
   /** APIs to flag; ignored when `all` is set. */
   apiIds?: Uuid[];
-  /** Repair every orphan the pass finds. */
+  /** Repair every orphan in the portal, whatever the sample bound. */
   all?: boolean;
   /** Recorded on every audit row this repair writes. */
   reason?: string | null;
@@ -149,8 +151,8 @@ export interface RepairGatewayReferencesInput {
 /** Detection, caching and repair of the portal's Ferrum Edge references. */
 export interface GatewayReconciliationService {
   /**
-   * Run one pass now and cache it. Used by the admin endpoint and by the
-   * periodic poller; never by the health route.
+   * Run one pass over the sample now and cache it. Used by the admin endpoint
+   * and by the periodic poller; never by the health route.
    */
   scan(): Promise<GatewayReconciliationReport>;
   /**
@@ -241,7 +243,7 @@ export function createGatewayReconciliationService(
 
   let cached: GatewayReconciliationReport | null = null;
   let timer: NodeJS.Timeout | null = null;
-  let inFlight: Promise<GatewayReconciliationReport> | null = null;
+  let inFlight: { full: boolean; pass: Promise<GatewayReconciliationReport> } | null = null;
 
   /** Thrown by a pass that could not reach the gateway; never leaves this module. */
   class GatewayUnreachable extends Error {}
@@ -263,14 +265,22 @@ export function createGatewayReconciliationService(
     }
   }
 
-  /** Walk the stored consumer rows of this namespace, oldest page first. */
-  async function scanConsumers(orphans: OrphanedConsumerRef[]): Promise<GatewayReferenceScan> {
+  /** Walk the stored consumer rows of this namespace, newest first, up to `bound` of them. */
+  async function scanConsumers(
+    orphans: OrphanedConsumerRef[],
+    bound: number,
+  ): Promise<GatewayReferenceScan> {
     const result = emptyScan();
+    // A consumer provisioned during the walk shifts the offset pages by one, so
+    // the next page can repeat a row; counted twice, it would be repaired twice.
+    const seen = new Set<Uuid>();
     let offset = 0;
     for (;;) {
       const page = await store.consumers.list({ namespace }, { limit: MAX_PAGE_SIZE, offset });
       for (const row of page.items) {
-        if (result.checked >= sample) {
+        if (seen.has(row.id)) continue;
+        seen.add(row.id);
+        if (result.checked >= bound) {
           // Stopped at the bound rather than at the end of the table, which is
           // exactly what `complete: false` has to say.
           result.complete = false;
@@ -297,18 +307,21 @@ export function createGatewayReconciliationService(
    *
    * The store returns only APIs that name a proxy — one that does not has no
    * reference to be orphaned — and the walk reads at most one reference past
-   * the sample. That extra row is never probed; it is how the pass knows it
+   * `bound`. That extra row is never probed; it is how the pass knows it
    * stopped at the bound rather than at the end.
    */
-  async function scanProxies(orphans: OrphanedProxyRef[]): Promise<GatewayReferenceScan> {
+  async function scanProxies(
+    orphans: OrphanedProxyRef[],
+    bound: number,
+  ): Promise<GatewayReferenceScan> {
     const result = emptyScan();
     let before: ApiProxyReference | undefined;
     for (;;) {
-      const limit = Math.min(MAX_PAGE_SIZE, sample + 1 - result.checked);
+      const limit = Math.min(MAX_PAGE_SIZE, bound + 1 - result.checked);
       const page = await store.apis.listProxyReferences({ namespace, limit, before });
       for (const api of page) {
         const proxyId = api.ferrum_proxy_id;
-        if (result.checked >= sample) {
+        if (result.checked >= bound) {
           result.complete = false;
           return result;
         }
@@ -343,14 +356,14 @@ export function createGatewayReconciliationService(
     }
   }
 
-  async function runScan(): Promise<GatewayReconciliationReport> {
+  async function runScan(bound: number): Promise<GatewayReconciliationReport> {
     const checkedAt = new Date().toISOString();
     const orphanedConsumers: OrphanedConsumerRef[] = [];
     const orphanedProxies: OrphanedProxyRef[] = [];
     const awaitingRestore = await countAwaitingRestore();
     try {
-      const consumers = await scanConsumers(orphanedConsumers);
-      const proxies = await scanProxies(orphanedProxies);
+      const consumers = await scanConsumers(orphanedConsumers, bound);
+      const proxies = await scanProxies(orphanedProxies, bound);
       const orphaned = consumers.orphaned + proxies.orphaned;
       const report: GatewayReconciliationReport = {
         // An API waiting to be restored is an unresolved gateway condition
@@ -419,15 +432,22 @@ export function createGatewayReconciliationService(
    * Never overlap passes: the poller and an admin request can arrive together,
    * and a second walk would only double the Admin API traffic for an answer
    * the first is already computing.
+   *
+   * A `full` pass checks every stored reference instead of the sample. It
+   * answers a sampled request too, but not the other way round: a full pass
+   * waits for a sampled one in flight and then runs its own.
    */
-  async function scanOnce(): Promise<GatewayReconciliationReport> {
-    if (inFlight) return inFlight;
-    inFlight = runScan();
-    try {
-      return await inFlight;
-    } finally {
-      inFlight = null;
+  async function scanOnce(full = false): Promise<GatewayReconciliationReport> {
+    while (inFlight !== null) {
+      if (inFlight.full || !full) return inFlight.pass;
+      // Its failure belongs to whoever asked for it.
+      await inFlight.pass.catch(() => undefined);
     }
+    const pass = runScan(full ? Number.POSITIVE_INFINITY : sample).finally(() => {
+      inFlight = null;
+    });
+    inFlight = { full, pass };
+    return pass;
   }
 
   /**
@@ -1006,7 +1026,7 @@ export function createGatewayReconciliationService(
 
     isRunning: () => timer !== null,
 
-    scan: scanOnce,
+    scan: () => scanOnce(),
 
     async repair(actor, input, ip = null): Promise<RepairGatewayReferencesResponse> {
       if (!roleAtLeast(actor.role, 'super_admin')) {
@@ -1024,13 +1044,14 @@ export function createGatewayReconciliationService(
 
       // A repair always acts on a *fresh* pass. The cache exists so health can
       // be cheap; recreating a consumer on the strength of a fifteen-minute-old
-      // reading is not what it is for.
-      const report = await scanOnce();
-      if (report.status === 'unknown') {
-        // Never repair on a pass that could not read the gateway: every
-        // reference would look orphaned, and the repair would recreate the
-        // whole portal's gateway identities against a gateway that was only
-        // briefly unreachable.
+      // reading is not what it is for. A full one, or every orphan past the
+      // sample would be skipped, and a named one reported as not orphaned.
+      const report = await scanOnce(true);
+      if (report.error !== null) {
+        // Never repair on a pass that could not read the gateway: it found no
+        // orphans because it read nothing, and answering with that would pass
+        // for a finished repair. `error` rather than `status`, which stays
+        // `orphaned` while an API awaits its restore.
         throw edgeUnavailable(
           'The portal’s gateway references could not be checked, so there is nothing to ' +
             'repair yet; retry once the gateway answers',
@@ -1107,7 +1128,7 @@ export function createGatewayReconciliationService(
       }
       if (inFlight) {
         try {
-          await inFlight;
+          await inFlight.pass;
         } catch {
           // `scanOnce()` already logs; stopping must not throw.
         }

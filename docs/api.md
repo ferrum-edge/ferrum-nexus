@@ -410,7 +410,8 @@ separate operator recovery contract described in operations, never to Nexus gate
 ids Nexus stored — the failure after `FERRUM_ADMIN_URL` is retargeted at a fresh
 gateway, or the gateway is rebuilt, when every probe stays green. `status` is:
 
-- `ok` — every checked reference exists.
+- `ok` — every checked reference exists. With `complete: false`, older ones
+  were not checked.
 - `orphaned` — at least one reference is gone, or at least one API is still
   flagged `repair_required` (`awaiting_restore`). Degrades the portal.
 - `unknown` — no pass has finished (`checked_at: null`), or the last one could
@@ -1185,13 +1186,17 @@ Audited as `gateway.reconcile`.
 Edge answers `404` for it; any other failure abandons the pass as `unknown`,
 with the message in `error` and empty orphan lists. `awaiting_restore` counts
 APIs still flagged `repair_required` (from the portal's own rows, so it is
-filled even when the gateway is unreachable). `complete` is `false` when the
-pass stopped at `NEXUS_GATEWAY_RECONCILE_SAMPLE`.
+filled even when the gateway is unreachable). While it is above `0`, `status` is
+`orphaned`, even for an abandoned pass; `error` is what tells the two apart.
+`complete` is `false` when the pass stopped at `NEXUS_GATEWAY_RECONCILE_SAMPLE`;
+references are checked newest first, so `ok` then says nothing about the older
+ones.
 
 ### `POST /api/admin/gateway/repair`
 
 _super_admin_ — recreate missing gateway consumers and clear dead proxy ids.
-Always takes a fresh pass first. See
+Always takes a fresh pass first, over every stored reference:
+`NEXUS_GATEWAY_RECONCILE_SAMPLE` does not limit it. See
 [`operations.md`](operations.md#13-retargeting-or-rebuilding-ferrum-edge).
 
 Body: `user_ids` (≤ 1000), `api_ids` (≤ 1000), `all` (repair every orphan

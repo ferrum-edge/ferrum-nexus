@@ -101,6 +101,17 @@ describe('GatewayReconciliationCard', () => {
     expect(screen.queryByText('Find the APIs to restore')).not.toBeInTheDocument();
   });
 
+  it('says that the counts are partial when the check stopped at its limit', () => {
+    state.reconciliation = health({ orphaned_consumers: 200, complete: false });
+    const { unmount } = render(<GatewayReconciliationCard />);
+    expect(screen.getByText(/there may be more/)).toBeInTheDocument();
+    unmount();
+
+    state.reconciliation = health({ orphaned_consumers: 200 });
+    render(<GatewayReconciliationCard />);
+    expect(screen.queryByText(/there may be more/)).not.toBeInTheDocument();
+  });
+
   it('reports a repair with a failed row as an error', () => {
     state.reconciliation = health({ orphaned_consumers: 2 });
     state.repairResponse = {
@@ -188,5 +199,14 @@ describe('recheckToast', () => {
 
   it('says so when every reference is live', () => {
     expect(recheckToast(report({ status: 'ok' })).variant).toBe('success');
+  });
+
+  it('does not call every reference live when the check stopped at its limit', () => {
+    const toast = recheckToast(
+      report({ status: 'ok', consumers: { checked: 200, orphaned: 0, complete: false } }),
+    );
+    expect(toast.variant).toBe('info');
+    expect(toast.title).toBe('The 202 gateway references checked are live');
+    expect(toast.description).toContain('NEXUS_GATEWAY_RECONCILE_SAMPLE');
   });
 });
