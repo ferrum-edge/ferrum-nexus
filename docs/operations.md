@@ -3677,9 +3677,9 @@ The overall status is `degraded` when any of these holds:
   credentials. For an admin, `edge.error` names the cause when it is known.
   Publishing makes its own check and is refused while that fails. See
   [backend egress admission](#backend-egress-admission-and-the-public-only-guarantee).
-- **`edge.reconciliation.status: "orphaned"`**: the gateway is reachable but no
-  longer holds the consumer or proxy ids Nexus stored (it was retargeted or
-  rebuilt).
+- **`edge.reconciliation.status: "orphaned"`**: a pass found consumer or proxy ids
+  that the gateway no longer holds (it was retargeted or rebuilt), or an API still
+  awaits a gateway restore.
 
 The `edge.reconciliation` block reports the last reconciliation pass:
 
@@ -4402,6 +4402,7 @@ A pass checks at most `NEXUS_GATEWAY_RECONCILE_SAMPLE` references of each kind (
 default), newest first, and reports `complete: false` for a kind if any are left.
 `status: "ok"` then covers only the references it checked. To check them all, raise
 the setting to at least the number of stored references of each kind and restart.
+A pass requested while a repair is checking returns the repair's full check.
 
 The setting ends at 100 000. With more references of one kind, such a read-only
 pass stays partial, and only [the repair](#the-repair) covers them all: it checks

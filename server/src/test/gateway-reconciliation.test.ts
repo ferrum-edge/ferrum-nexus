@@ -614,6 +614,14 @@ describe('gateway repair scan', () => {
     );
     assert.equal(repaired.apis.length, 3);
     assert.ok(repaired.apis.every((entry) => entry.flagged && entry.error === null));
+
+    // The other way round, the sampled request gets the repair's full pass.
+    const [rerun, joined] = await Promise.all([
+      harness.services.reconciliation.repair(actor, { all: true }),
+      harness.services.reconciliation.scan(),
+    ]);
+    assert.equal(joined, rerun.report);
+    assert.deepEqual(joined.consumers, { checked: 3, orphaned: 0, complete: true });
   });
 
   it('reaches the oldest consumer when a checked one is deleted during the walk', async () => {

@@ -1164,8 +1164,9 @@ consumer), `502 EDGE_ERROR` / `EDGE_UNAVAILABLE` (nothing is revoked).
 
 _super_admin_ — check whether the gateway still holds the consumer and proxy
 ids the portal stored, and cache the result for the health endpoints. It checks up
-to `NEXUS_GATEWAY_RECONCILE_SAMPLE` references of each kind, newest first. Reads
-only; a `POST` because it costs one Admin API read per checked reference. No body.
+to `NEXUS_GATEWAY_RECONCILE_SAMPLE` references of each kind, newest first; while a
+repair is checking, it returns the repair's full check instead. Reads only; a
+`POST` because it costs one Admin API read per checked reference. No body.
 Audited as `gateway.reconcile`.
 
 ```json
