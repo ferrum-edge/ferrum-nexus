@@ -56,10 +56,14 @@ describe('a CAPTCHA secret that no longer decrypts', () => {
     });
   }
 
-  async function secretSet(): Promise<boolean> {
+  async function readCaptcha(): Promise<AdminSettingsResponse['captcha']> {
     const response = await harness.authed(founder, { method: 'GET', url: '/api/admin/settings' });
     assert.equal(response.statusCode, 200, response.body);
-    return response.json<AdminSettingsResponse>().captcha.secret_set;
+    return response.json<AdminSettingsResponse>().captcha;
+  }
+
+  async function secretSet(): Promise<boolean> {
+    return (await readCaptcha()).secret_set;
   }
 
   it('reads secret_set: true only while the stored secret decrypts', async () => {
@@ -76,6 +80,22 @@ describe('a CAPTCHA secret that no longer decrypts', () => {
     // Sealed for another row: its key-bound envelope does not open here.
     await storeCaptcha(() => current.encryptJson(SMTP_PASSWORD_SETTINGS_KEY, CAPTCHA_SECRET));
     assert.equal(await secretSet(), false, 'another row’s envelope is not set');
+  });
+
+  it('tells a stored secret it cannot open from no secret at all', async () => {
+    const current = createCrypto(harness.config.secretKey);
+    await storeCaptcha(() => current.encryptJson(CAPTCHA_SECRET_SETTINGS_KEY, CAPTCHA_SECRET));
+    assert.equal((await readCaptcha()).secret_unreadable, false);
+
+    await storeCaptcha(() =>
+      createCrypto(PREVIOUS_SECRET_KEY).encryptJson(CAPTCHA_SECRET_SETTINGS_KEY, CAPTCHA_SECRET),
+    );
+    assert.equal((await readCaptcha()).secret_unreadable, true);
+
+    await harness.store.settings.delete(CAPTCHA_SECRET_SETTINGS_KEY);
+    const absent = await readCaptcha();
+    assert.equal(absent.secret_set, false);
+    assert.equal(absent.secret_unreadable, false);
   });
 
   it('fails sign-in checks closed and says why in the log, at most once a minute', async () => {

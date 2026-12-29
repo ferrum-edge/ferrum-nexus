@@ -26,6 +26,7 @@ import {
 } from '../../hooks/useAdminSettings';
 import { useEdgeHealth } from '../../hooks/useHealth';
 import {
+  useIsGatewayRepairRunning,
   useReconcileGateway,
   useRepairGatewayReferences,
 } from '../../hooks/useGatewayReconciliation';
@@ -144,7 +145,7 @@ const REPAIR_EXPLANATION =
  * "repaired".
  */
 export function repairToast(response: RepairGatewayReferencesResponse): {
-  variant: 'success' | 'error';
+  variant: 'success' | 'error' | 'info';
   title: string;
   description: string;
 } {
@@ -156,6 +157,21 @@ export function repairToast(response: RepairGatewayReferencesResponse): {
     `${recreated} gateway consumer(s) recreated, ${flagged} API(s) marked for a gateway ` +
     'restore.';
   const failed = failedConsumers.length + failedApis.length;
+  if (response.consumers.length === 0 && response.apis.length === 0) {
+    const awaiting = response.report.awaiting_restore;
+    if (awaiting > 0) {
+      return {
+        variant: 'info',
+        title: `${awaiting} API(s) await a gateway restore`,
+        description: 'No orphaned reference needed a repair.',
+      };
+    }
+    return {
+      variant: 'success',
+      title: 'Every stored gateway reference is live',
+      description: 'Nothing needed a repair.',
+    };
+  }
   if (failed === 0) {
     return { variant: 'success', title: 'Gateway references repaired', description: done };
   }
@@ -173,15 +189,31 @@ export function recheckToast(report: ReconcileGatewayResponse): {
   title: string;
   description?: string;
 } {
-  if (report.status === 'ok') {
-    return { variant: 'success', title: 'Every stored gateway reference is live' };
-  }
-  if (report.status === 'unknown') {
+  // Before the status: a check that failed while APIs await a restore still
+  // reads `orphaned`, and its counts say nothing about the references.
+  if (report.error !== null) {
+    const awaiting =
+      report.awaiting_restore > 0
+        ? `${report.awaiting_restore} API(s) still await a gateway restore. `
+        : '';
     return {
       variant: 'error',
       title: 'The gateway references could not be checked',
-      ...(report.error ? { description: report.error } : {}),
+      description: `${awaiting}${report.error}`,
     };
+  }
+  if (report.status === 'ok') {
+    if (!report.consumers.complete || !report.proxies.complete) {
+      const checked = report.consumers.checked + report.proxies.checked;
+      return {
+        variant: 'info',
+        title: `The ${checked} gateway references checked are live`,
+        description:
+          'The check stopped at its limit, so older references were not checked. ' +
+          '“Check and repair all” covers them.',
+      };
+    }
+    return { variant: 'success', title: 'Every stored gateway reference is live' };
   }
   const orphaned = report.consumers.orphaned + report.proxies.orphaned;
   const outstanding: string[] = [];
@@ -193,6 +225,66 @@ export function recheckToast(report: ReconcileGatewayResponse): {
     variant: 'info',
     title: outstanding.length > 0 ? outstanding.join('; ') : 'Gateway references still need repair',
   };
+}
+
+/**
+ * The repair of every reference that needs it, with its outcome as a toast.
+ *
+ * The note and the card below share the pending state: the server publishes the
+ * orphans a repair found before it has repaired them, so a health refresh can
+ * swap one for the other while the repair still runs.
+ */
+function useRepairAll(): { isPending: boolean; run: () => void } {
+  const repair = useRepairGatewayReferences();
+  const isPending = useIsGatewayRepairRunning();
+  const toast = useToast();
+  return {
+    isPending,
+    run: () =>
+      repair.mutate(
+        { all: true },
+        {
+          onSuccess: (response) => {
+            const { variant, title, description } = repairToast(response);
+            toast.push(title, { variant, description });
+          },
+        },
+      ),
+  };
+}
+
+/**
+ * The line for a check that found no orphan but stopped at its limit.
+ *
+ * A portal with more references than the sample is in this state after every
+ * background pass, so it is a neutral line and not the warning card: a warning
+ * that never goes away is one nobody reads. The full check is offered here
+ * because only the repair makes one, and it changes the gateway when it finds
+ * an orphan.
+ */
+export function SampledReferencesNote(): ReactElement | null {
+  const state = useEdgeHealth().data?.reconciliation;
+  const { canSuperAdmin } = useAuth();
+  const repair = useRepairAll();
+  if (state?.status !== 'ok' || state.complete !== false) return null;
+
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-3">
+      <p className="text-sm leading-relaxed text-fg-muted">
+        No orphans found in the sample. The last check of the gateway references did not cover the
+        older ones.
+        {canSuperAdmin
+          ? ' “Check and repair all” checks every reference and repairs the orphans it finds, ' +
+            'which can change the gateway.'
+          : null}
+      </p>
+      {canSuperAdmin ? (
+        <Button variant="secondary" loading={repair.isPending} onClick={repair.run}>
+          Check and repair all
+        </Button>
+      ) : null}
+    </div>
+  );
 }
 
 /**
@@ -212,7 +304,7 @@ export function GatewayReconciliationCard(): ReactElement | null {
   const health = useEdgeHealth();
   const { canSuperAdmin } = useAuth();
   const reconcile = useReconcileGateway();
-  const repair = useRepairGatewayReferences();
+  const repair = useRepairAll();
   const toast = useToast();
   const state = health.data?.reconciliation;
 
@@ -221,20 +313,30 @@ export function GatewayReconciliationCard(): ReactElement | null {
   // good” on every page load is one nobody reads when it stops saying that.
   if (!state || state.status !== 'orphaned') return null;
 
+  // The references the last check left out may be orphaned too, and only the
+  // repair looks at them all.
+  const partial = state.complete === false;
   const consumers = state.orphaned_consumers ?? 0;
   const apis = state.orphaned_proxies ?? 0;
   // The server keeps the verdict `orphaned` while any API is still flagged
   // `repair_required`, so after a repair this is often the only non-zero
   // count: the dead references are cleared, the deployments are not back.
   const awaiting = state.awaiting_restore ?? 0;
-  const repairable = consumers > 0 || apis > 0;
+  const orphaned = consumers > 0 || apis > 0;
+  const repairable = orphaned || partial;
   const checked = state.checked_at ? new Date(state.checked_at).toLocaleString() : 'unknown';
   const findings: string[] = [];
-  if (repairable) {
+  if (orphaned) {
     findings.push(
       `${consumers} identity(ies) (accounts or applications) have no gateway consumer and ` +
-        `${apis} published API(s) point at a proxy that no longer exists. Approvals and ` +
+        `${apis} API(s) point at a proxy that no longer exists. Approvals and ` +
         'credential operations on those identities fail, and those APIs serve nothing.',
+    );
+  }
+  if (partial) {
+    findings.push(
+      'The last check did not cover every stored reference, so there may be orphans it missed. ' +
+        'The repair checks them all.',
     );
   }
   if (awaiting > 0) {
@@ -267,9 +369,9 @@ export function GatewayReconciliationCard(): ReactElement | null {
         <p className="text-sm leading-relaxed text-fg-muted">{REPAIR_EXPLANATION}</p>
       </CardBody>
       <CardFooter>
-        {repairable ? null : (
-          // Nothing is left for the repair to do: what remains is a restore,
-          // which the API's owner or any admin runs from the API's own page.
+        {orphaned ? null : (
+          // No orphan is known: what remains is a restore, which the API's
+          // owner or any admin runs from the API's own page.
           <Link to="/admin/apis" className={buttonClassName({ variant: 'primary' })}>
             Find the APIs to restore
           </Link>
@@ -278,19 +380,9 @@ export function GatewayReconciliationCard(): ReactElement | null {
           <>
             {repairable ? (
               <Button
-                variant="primary"
+                variant={orphaned ? 'primary' : 'secondary'}
                 loading={repair.isPending}
-                onClick={() =>
-                  repair.mutate(
-                    { all: true },
-                    {
-                      onSuccess: (response) => {
-                        const { variant, title, description } = repairToast(response);
-                        toast.push(title, { variant, description });
-                      },
-                    },
-                  )
-                }
+                onClick={repair.run}
               >
                 Repair all
               </Button>
@@ -405,6 +497,7 @@ function GatewayTab({ settings }: { settings: AdminSettingsResponse }): ReactEle
         <CardBody className="flex flex-col gap-5">
           {update.error ? <FormNotice>{update.error.message}</FormNotice> : null}
           {routing?.unserved ? <NamespaceUnservedNotice routing={routing} /> : null}
+          <SampledReferencesNote />
           <div className="grid gap-5 md:grid-cols-2">
             <LabeledInput
               label="Public gateway URL"
@@ -597,9 +690,9 @@ export function RegistrationCard({ settings }: { settings: AdminSettingsResponse
  * been solved, and a failed save drops the spent token rather than offering it
  * again.
  *
- * Changing the provider also requires typing a secret key: the stored one
- * belongs to the previous vendor, and the server refuses to replay it against
- * another.
+ * Moving to another vendor while a secret is stored also requires typing one,
+ * even with CAPTCHA off: the stored one belongs to the previous vendor, and the
+ * server refuses to replay it against another.
  *
  * Exported for its test.
  */
@@ -624,10 +717,14 @@ export function CaptchaCard({ settings }: { settings: AdminSettingsResponse }): 
   // write) must not make this card ask for a challenge the server would not.
   const storedSiteKey = settings.captcha.site_key?.trim() ?? '';
   // The stored secret was issued by the stored provider, so the server refuses
-  // a provider move that does not bring its own secret rather than replaying
-  // the old one against the new vendor.
+  // a move to another vendor that does not bring its own secret rather than
+  // replaying the old one there — with CAPTCHA off too, because the next
+  // activation would replay it.
+  const secretStored = settings.captcha.secret_set || settings.captcha.secret_unreadable;
   const providerChangeNeedsSecret =
-    enabled && provider !== settings.captcha.provider && trimmedSecretKey === '';
+    (enabled || (secretStored && provider !== 'none')) &&
+    provider !== settings.captcha.provider &&
+    trimmedSecretKey === '';
   const captchaIncomplete =
     enabled &&
     (provider === 'none' || !trimmedSiteKey || (!secretKey.trim() && !settings.captcha.secret_set));
@@ -725,7 +822,7 @@ export function CaptchaCard({ settings }: { settings: AdminSettingsResponse }): 
           value={secretKey}
           disabled={!canSuperAdmin}
           onChange={(event) => setSecretKey(event.target.value)}
-          hint="Leave blank to keep the stored value."
+          hint="Leave blank to keep the stored value. A new provider needs its own."
         />
         {captchaIncomplete ? (
           <div className="md:col-span-2">
@@ -737,8 +834,8 @@ export function CaptchaCard({ settings }: { settings: AdminSettingsResponse }): 
         {!captchaIncomplete && providerChangeNeedsSecret ? (
           <div className="md:col-span-2">
             <FormNotice tone="danger">
-              Enter the secret key for the new provider. The stored one was issued by the previous
-              provider and is never sent to another vendor.
+              Enter the secret key for the new provider. The stored one is not reused after a
+              provider change, so it is never sent to another vendor.
             </FormNotice>
           </div>
         ) : null}

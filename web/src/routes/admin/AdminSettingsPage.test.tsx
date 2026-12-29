@@ -123,6 +123,7 @@ function settingsWith(
       provider: 'none',
       site_key: null,
       secret_set: false,
+      secret_unreadable: false,
       enforcement: 'enforced',
       ...captcha,
     },
@@ -291,6 +292,32 @@ describe('CAPTCHA activation card', () => {
       },
       expect.any(Object),
     );
+  });
+
+  it('asks for that secret while CAPTCHA is off too, unless the provider is cleared', () => {
+    render(<CaptchaCard settings={settingsWith(['client'], READY_TO_ENABLE)} />);
+    fireEvent.change(screen.getByLabelText('Provider'), { target: { value: 'hcaptcha' } });
+    expect(screen.getByRole('alert')).toHaveTextContent(SECRET_KEY_NEW_PROVIDER);
+    expect(save()).toBeDisabled();
+
+    fireEvent.change(screen.getByLabelText('Provider'), { target: { value: 'none' } });
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(save()).toBeEnabled();
+  });
+
+  it('asks for that secret when the stored one is unreadable, as the server does', () => {
+    const stored = { ...READY_TO_ENABLE, secret_set: false, secret_unreadable: true };
+    render(<CaptchaCard settings={settingsWith(['client'], stored)} />);
+    fireEvent.change(screen.getByLabelText('Provider'), { target: { value: 'hcaptcha' } });
+    expect(screen.getByRole('alert')).toHaveTextContent(SECRET_KEY_NEW_PROVIDER);
+    expect(save()).toBeDisabled();
+  });
+
+  it('lets the provider change without a secret when none is stored', () => {
+    render(<CaptchaCard settings={settingsWith(['client'])} />);
+    fireEvent.change(screen.getByLabelText('Provider'), { target: { value: 'hcaptcha' } });
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(save()).toBeEnabled();
   });
 
   it('trims the stored site key before comparing, as the server does', () => {

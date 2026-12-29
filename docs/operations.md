@@ -107,7 +107,7 @@ See the README for a two-stack example.
 | `NEXUS_WEB_DIST`                             | _(unset)_                             | Directory of the built SPA. Nexus uses the first of this, `../../web/dist` relative to the server, and `./web/dist` under the working directory that contains an `index.html`; with none, only the API is served.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | `NEXUS_BOOTSTRAP_TOKEN`                      | _(unset)_                             | Token the founding registration must present. At least 16 characters. When unset, each process generates one. Set it for any multi-instance deployment. See [First run](#first-run-and-the-bootstrap-token).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | `NEXUS_GATEWAY_RECONCILE_INTERVAL_MS`        | `900000` (15 min)                     | How often Nexus checks that the gateway still holds the consumer and proxy ids it stored, 0 – 86 400 000. A positive interval also runs a pass at startup. `0` disables both the startup pass and the timer: `edge.reconciliation.status` then stays `unknown` until an on-demand pass (`POST /api/admin/gateway/reconcile`, or `POST /api/admin/gateway/repair`, which scans first). See [§13](#13-retargeting-or-rebuilding-ferrum-edge).                                                                                                                                                                                                                                                                                                                                                       |
-| `NEXUS_GATEWAY_RECONCILE_SAMPLE`             | `200`                                 | Most stored references of each kind one pass checks, 1–100 000. A pass that hits the bound reports `complete: false`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `NEXUS_GATEWAY_RECONCILE_SAMPLE`             | `200`                                 | Most stored references of each kind one pass checks, newest first, 1–100 000. A pass that leaves references unchecked reports `complete: false`. The gateway repair ignores the bound and checks every reference ([§13](#13-retargeting-or-rebuilding-ferrum-edge)).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 
 ### Database
 
@@ -2984,7 +2984,9 @@ copy first.
 1. `GET /api/health` returns `200` with `status: "ok"`, `edge.status: "ok"` and
    `edge.reconciliation.status: "ok"`. As a `super_admin`, run
    `POST /api/admin/gateway/reconcile`: zero `orphaned_consumers`,
-   `orphaned_proxies` and `awaiting_restore`.
+   `orphaned_proxies` and `awaiting_restore`, with `error: null` and both
+   `complete` fields `true`. If only those are `false`, the pass stopped at its
+   limit: see [Covering every reference](#covering-every-reference).
 2. As an administrator, check that `smtp.password_set` and `captcha.secret_set`
    are `true` where they were before, and send a test email. This proves
    `NEXUS_SECRET_KEY` is correct.
@@ -3019,11 +3021,15 @@ configuration probe uses `EmailService.sendTest` inline.
 ### Priority at each claim
 
 Due pending rows are claimed by highest priority first: verification and
-password-reset/recovery messages are high (`2`), routine notifications normal
-(`1`), and new campaigns low (`0`). Within a lane the order is earliest
-`next_attempt_at` (null first), oldest `created_at`, then ascending id. A retry
-keeps its lane and becomes eligible only when its backoff is due; sent and
-failed rows are never claimed.
+password-reset/recovery messages are high (`2`), routine notifications and the
+email copies of a platform broadcast normal (`1`), and new campaigns low (`0`).
+Within a lane the order is earliest `next_attempt_at` (null first), oldest
+`created_at`, then ascending id. A retry keeps its lane and becomes eligible
+only when its backoff is due; sent and failed rows are never claimed.
+
+Each poll sends at most 20 messages, so one instance sends at most 240 a minute.
+Normal mail queued after a large broadcast waits behind it: 5,000 copies take 20
+minutes or more.
 
 The worker claims one message at a time. Security mail queued during a campaign
 send passes the remaining queued campaign rows at the next claim, after the
@@ -3078,8 +3084,9 @@ bodies. The key is derived from `NEXUS_SECRET_KEY` (HKDF info
 The worker opens it immediately before handing the message to SMTP. Other mail
 (access decisions, messaging notifications, mass email) is stored as rendered.
 
-Every release since `v0.6.0` seals these rows, and no release opens a database
-an earlier one created, so every bearer row Nexus can see is sealed. Downgrades
+Every release since `v0.6.0` seals these rows, and a database from before
+`v0.6.0` cannot be opened ([Schema and upgrades](#schema-and-upgrades)), so every
+bearer row Nexus can see is sealed. Downgrades
 are not supported: going back means restoring the pre-upgrade backup into the
 previous release ([upgrade failures and rollback](#upgrade-failures-and-rollback)).
 
@@ -3470,11 +3477,21 @@ grantee's ACL group afterwards, under that grantee's own consumer key.
 
 ### When a gateway change cannot be taken back
 
-Edge has no multi-resource transaction. Operations that touch several gateway
-objects (publish, API `PATCH`, spec revision) register an undo step **before**
-each write and replay them in reverse if a later step fails. A write that timed
-out may still have applied, so undo steps are idempotent and scoped to the fields
-their step wrote.
+No Edge transaction covers a whole Nexus operation. `POST /batch` creates new
+consumers, upstreams, proxies and plugin configs together, but it takes no
+API-spec import, update or delete (moving a new proxy to its listen path is an
+update), and it cannot include the Nexus database. Operations that touch several
+gateway objects therefore undo their writes if a later step fails. A failed
+publish tries to delete the proxy it created, then any plugin config left. An API `PATCH`
+or a spec revision registers an undo step **before** each change to the API's
+proxy, plugins or specification and replays them in reverse. The MCP group that
+turning agents on adds to existing grantees' consumers stays; an
+`access.mcp_enroll` audit row precedes each addition. A write that timed out may
+still have applied, so undo steps are
+idempotent and scoped to the fields their step wrote. All of this runs in the
+process doing the operation: if it stops partway, nothing undoes its writes, and
+the gateway may need a repair by hand. Only enforcement conversions and gateway
+restores keep a durable [recovery journal](#gateway-recovery-journals).
 
 An undo step that fails does not raise (it would hide the original error). It
 logs at `error` and writes an audit row on a best-effort basis: when the
@@ -3642,9 +3659,11 @@ failed the probe too, and the server logs `Database health check failed`; a
 probe arriving while that query is still unanswered waits on it rather than
 sending another, until the query has gone a minute without an answer. `200` covers
 `ok` and `degraded`. **Keep a `degraded` portal in rotation**: the catalog,
-messaging and audit log still work, while publishing, approvals and credential
-operations fail with `502 EDGE_UNAVAILABLE` until the gateway returns. Monitors
-and dashboards should read the body.
+messaging and audit log still work. While the gateway is unreachable, publishing,
+approvals and credential operations fail with `502 EDGE_UNAVAILABLE`; a gateway
+that answers but refuses the operation, for example over its egress policy or the
+admin credentials, gives `502 EDGE_ERROR`. Monitors and dashboards should read the
+body.
 
 The overall status is `degraded` when any of these holds:
 
@@ -3655,9 +3674,15 @@ The overall status is `degraded` when any of these holds:
   gateway does not route this portal's namespace. Published APIs answer `404`.
   See [Namespace routability](#namespace-routability); it will not recover by
   itself.
-- **`edge.reconciliation.status: "orphaned"`**: the gateway is reachable but no
-  longer holds the consumer or proxy ids Nexus stored (it was retargeted or
-  rebuilt).
+- **`edge.status: "degraded"`** with `edge.reason: "backend_egress_unverified"`
+  (`"unspecified"` for callers below `admin`): Nexus could not verify the
+  gateway's backend egress policy, or the gateway rejected the Nexus admin
+  credentials. For an admin, `edge.error` names the cause when it is known.
+  Publishing makes its own check and is refused while that fails. See
+  [backend egress admission](#backend-egress-admission-and-the-public-only-guarantee).
+- **`edge.reconciliation.status: "orphaned"`**: a pass found consumer or proxy ids
+  that the gateway no longer holds (it was retargeted or rebuilt), or an API still
+  awaits a gateway restore.
 
 The `edge.reconciliation` block reports the last reconciliation pass:
 
@@ -3678,8 +3703,13 @@ The `edge.reconciliation` block reports the last reconciliation pass:
 - `awaiting_restore` counts APIs flagged for a gateway restore. It keeps
   `status` at `orphaned` until they are restored, even if the gateway is
   unreachable.
-- The count fields are `null` for callers below `admin`. Error details and the
-  gateway's `mode` are also admin-only.
+- `complete` is `false` when the pass stopped at
+  `NEXUS_GATEWAY_RECONCILE_SAMPLE` references of a kind
+  ([Covering every reference](#covering-every-reference)), or when it could not
+  read the gateway and `status` is `orphaned`.
+- The count fields and `complete` are `null` while `status` is `unknown`, and for
+  callers below `admin`. Error
+  details and the gateway's `mode` are also admin-only.
 - Health requests never run a pass. A positive
   `NEXUS_GATEWAY_RECONCILE_INTERVAL_MS` runs one at startup and on that
   interval; `0` disables both, so `status` stays `unknown` until an on-demand
@@ -3702,19 +3732,15 @@ Structured JSON (pino) at `NEXUS_LOG_LEVEL`. Unhandled 5xx errors log at
 `error` with the URL and error; other error responses log at `debug` with
 `{ code, status, url }`.
 
-Gateway errors log at `error` as `Ferrum Edge Admin API returned an error`. For
-a gateway `400`, `409` or `422`, the message is also returned to the caller in
-`EDGE_ERROR.details.gateway_message`, except on non-GET `/consumers` writes,
-whose request can contain show-once credentials. Those writes log only the
-method, path and status and return fixed classifications with safe status
-details. For other endpoints, `401`, `403` and `5xx` response text is only in
-the log.
-
-Spec parse or validation rejections from Edge are `400 EDGE_REJECTED_SPEC` with
-`details.gateway_message` and `details.gateway_code`; the full gateway response
-is logged as `gateway_response`. A request-serialization bug logs `Ferrum Edge
-Admin API request serialization failed` and returns `500 INTERNAL`; it does not
-mean the gateway is down.
+An ordinary refused gateway call logs at `error` as
+`Ferrum Edge Admin API returned an error`, with Edge's text in `upstream` and
+`reason`, and for an API-spec write the full response in `gateway_response`. Calls
+that can carry credentials, and a few others, log `…; response content was omitted`
+with only the method, path and status.
+[Error content in the log and the answer](edge-response-contracts.md#error-content-in-the-log-and-the-answer)
+lists the exceptions and says what the caller gets. A request-serialization bug logs
+`Ferrum Edge Admin API request serialization failed` and returns `500 INTERNAL`; it
+does not mean the gateway is down.
 
 ### Shutdown
 
@@ -4356,10 +4382,9 @@ server logs `The gateway no longer holds references the portal stored; run the
 gateway repair …` at `warn`.
 
 Only a `404` counts as an orphan. Any other error (connection refused, `500`,
-rejected JWT) ends the pass with `status: "unknown"`, so a flaky gateway is
-never mistaken for a rebuilt one. Each pass checks at most
-`NEXUS_GATEWAY_RECONCILE_SAMPLE` references of each kind (200 default) and
-reports `complete: false` if it stopped there.
+rejected JWT) ends the pass with the reason in `error`, so a flaky gateway is
+never mistaken for a rebuilt one. `status` is then `unknown`, or `orphaned` while
+an API awaits a restore.
 
 To run a pass now and see the details:
 
@@ -4375,6 +4400,20 @@ per identity, so an account with applications can appear several times:
 `application_id` is `null` for the account's own consumer and names the
 application otherwise.
 
+### Covering every reference
+
+A pass checks at most `NEXUS_GATEWAY_RECONCILE_SAMPLE` references of each kind (200
+default), newest first, and reports `complete: false` for a kind if any are left.
+`status: "ok"` then covers only the references it checked. To check them all, raise
+the setting to at least the number of stored references of each kind and restart.
+A pass requested while a repair is checking returns the repair's full check.
+
+The setting ends at 100 000. With more references of one kind, such a read-only
+pass stays partial, and only [the repair](#the-repair) covers them all: it checks
+every reference before it changes anything, and returns what it found in `report`.
+It then repairs the orphans you asked for, which can change the gateway, so first
+make sure that Nexus points at the right gateway and `FERRUM_NAMESPACE`.
+
 ### The repair
 
 **Nothing is repaired automatically.** A deliberate cutover and a staging portal
@@ -4388,8 +4427,11 @@ POST /api/admin/gateway/repair
 
 `super_admin` only. Instead of `all`, name targets with `user_ids` and/or
 `api_ids`; a user id covers every orphaned identity of that account, its
-applications included. It always runs a fresh pass first and refuses with
-`502 EDGE_UNAVAILABLE` if that pass cannot read the gateway.
+applications included. It always runs a fresh pass first, over every stored
+reference whatever `NEXUS_GATEWAY_RECONCILE_SAMPLE` says, and refuses with
+`502 EDGE_UNAVAILABLE` if that pass cannot read the gateway. On a large portal
+this takes a while. If a reverse proxy gives up on the request first, the
+repair still runs to the end; the audit rows below name each repaired target.
 
 **For each orphaned identity** (an account's own consumer, or one of its
 applications') it:
@@ -4489,20 +4531,24 @@ The repair response lists every target with a per-target `error`:
 
 1. Stop Nexus, or accept that operations on existing rows fail until step 5.
 2. Point `FERRUM_ADMIN_URL` at the new Edge, with matching
-   `FERRUM_ADMIN_JWT_SECRET` and `FERRUM_ADMIN_JWT_ISSUER`.
+   `FERRUM_ADMIN_JWT_SECRET`, `FERRUM_ADMIN_JWT_ISSUER` and `FERRUM_ADMIN_JWT_AUDIENCE`.
 3. Start Nexus. `GET /api/health` reports `degraded` with
    `edge.reconciliation.status: "orphaned"`.
-4. `POST /api/admin/gateway/reconcile` and check the orphan counts match what
-   you expect: at most one consumer per account and one per application (only
-   identities that already had a gateway consumer are counted), and one proxy
-   per published API. If not, you may have the wrong gateway or
-   `FERRUM_NAMESPACE`.
+4. `POST /api/admin/gateway/reconcile`. If `error` is not `null`, Nexus could not
+   read the gateway: fix that first. If `consumers.complete` or
+   `proxies.complete` is `false`, the counts cover only the newest references
+   ([Covering every reference](#covering-every-reference)).
+   Check the orphan counts match what you expect: at most one consumer per
+   account and one per application (only identities that already had a gateway
+   consumer are counted), and one proxy per API with a gateway deployment, retired
+   ones included. If not, you may have the wrong gateway or `FERRUM_NAMESPACE`.
 5. `POST /api/admin/gateway/repair` with `{ "all": true, "reason": "…" }`.
 6. Tell account holders listed in `consumers[]` to issue new credentials (for
    each entry, the account itself or the application it names), and
    restore each API in `apis[]` with `restore-gateway`. Both are also notified
    in the portal.
-7. Re-run step 4 after the restores: `status` should be `ok`, and health `ok`.
+7. Re-run step 4 after the restores: `status` should be `ok` for
+   [every reference](#covering-every-reference), and health `ok`.
 
 If the old Edge database still exists, restoring it is usually better: it keeps
 credentials working, which no repair can. Reconciliation passes never change
@@ -4652,8 +4698,10 @@ If an exclusive apply already deleted Nexus rows, recovery is not clean:
   that lost its configs; keep that API blocked until an operator has rebuilt
   it.
 - **Before lifting the block**, run `POST /api/admin/gateway/reconcile` and
-  check that both `consumers.complete` and `proxies.complete` are `true` with
-  nothing orphaned. Reconciliation does not check plugins, so then confirm
+  check that `error` is `null` and that nothing is orphaned, with both
+  `consumers.complete` and `proxies.complete` `true` (if only those are `false`,
+  see [Covering every reference](#covering-every-reference)).
+  Reconciliation does not check plugins, so then confirm
   that every blocked route has its intended policy back, including any
   namespace-global controls (such as an IP allowlist) it relied on, and test
   each API through Edge: a request without credentials is refused, for a

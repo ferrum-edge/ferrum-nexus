@@ -47,14 +47,11 @@ Every change must keep three rules true:
    `audit/service.ts` classifies how each action's row commits: in the store
    transaction that records the change, as an intent row before gateway work
    that cannot be undone, or after commit.
-3. **Upstream text reaches the browser only when Edge is judging the caller's
-   own input.** `ferrum-admin/client.ts` logs every Edge error body except for
-   non-GET `/consumers` writes, which can carry show-once credential material
-   and therefore log only method, path and status. A validation refusal (`400`,
-   `409`, `422`) is echoed in `details.gateway_message`; an API-spec
-   parse/validation failure becomes `EDGE_REJECTED_SPEC` with a bounded summary.
-   `401`, `403` and `5xx` are never echoed. `classify()` is the only place this
-   is decided.
+3. **Upstream text reaches the browser on purpose or not at all.** `classify()`
+   in `ferrum-admin/client.ts` decides it for a refused JSON call: Edge's judgement
+   of the caller's own input can be returned, credential material and the text of a
+   refused admin credential are not. The rules are in
+   [Error content in the log and the answer](edge-response-contracts.md#error-content-in-the-log-and-the-answer).
 
 The public reads are `GET /api/health`, `GET /api/health/edge`,
 `GET /api/auth/captcha`, `GET /api/auth/sso` (the login policy and the enabled
@@ -405,7 +402,7 @@ the same deadline. Writes are never replayed. See
 | --------------------- | ---- | -------------------------------------------------------------------------------------------- |
 | `EDGE_UNAVAILABLE`    | 502  | DNS, connect, TLS, socket or timeout. A write may already have reached the gateway.          |
 | `EDGE_ERROR`          | 502  | The gateway refused the request.                                                             |
-| `EDGE_REJECTED_SPEC`  | 400  | An API-spec write failed Edge's parse/validation (4xx, excluding 401/403).                   |
+| `EDGE_REJECTED_SPEC`  | 400  | An unconditional API-spec write failed Edge's parse/validation (4xx, excluding 401/403).     |
 | `EDGE_PROTOCOL_ERROR` | 502  | An invalid HTTP/JSON response, including malformed UTF-8. Diagnostics carry status + reason. |
 
 A `503` with `applied: false` means the write **is durable** but not yet live.
@@ -413,9 +410,9 @@ It surfaces as `EDGE_ERROR` with an explicit message and is never retried
 automatically, because a blind retry of a create would `409`. Credential writes
 retain the distinction as `kind: "write_durable_not_live"` without returning
 Edge's reason text. The exact status and body each call accepts is in
-[`edge-response-contracts.md`](edge-response-contracts.md); why `401`/`403`/`5xx`
-stay opaque is in
-[`security.md` §9](security.md#9-ferrum-edge-admin-jwt-hygiene).
+[`edge-response-contracts.md`](edge-response-contracts.md), and so is
+[what is logged and returned](edge-response-contracts.md#error-content-in-the-log-and-the-answer)
+of a refusal.
 
 **Health.** Edge answers `GET /health` with `503` and a complete health body
 while `starting`, `draining` or `unavailable`. `probe()` reports that as
@@ -707,8 +704,11 @@ authorization (the holding account, not a reviewer) and the notice differ.
 
 ### 5.6 Publishing: a multi-write sequence with no transaction
 
-Edge has no cross-resource transaction. `publish` creates the proxy, then each
-plugin config, then associates them all in **one** step: a single
+Edge can create a graph of new consumers, upstreams, proxies and plugin configs
+in one transaction (`POST /batch`), but that is create-only. It takes no API-spec
+import, no update (so not the move to the public listen path) and no delete, and
+it cannot include the Nexus rows. Nexus does not use it. `publish` creates the
+proxy, then each plugin config, then associates them all in **one** step: a single
 `PUT /proxies/{id}` when the gateway has not already listed them, none when it
 has (Edge v1.5.0; see [below](#the-listen-path-is-written-last)). If any
 step fails it **rolls back what it created**, best effort, and rethrows: the
@@ -932,9 +932,9 @@ _absolute_ `servers[].url`; relative server URLs yield none.
 
 **Retire ≠ delete.** `status: 'retired'` is a catalog state only: the proxy and
 plugins are untouched, grants keep working, and the API is hidden from the
-catalog except for its owner, grantees and admins. `DELETE /api/apis/:id` is the
-destructive path: it revokes grants, strips ACL groups, tears down the Edge
-objects and removes the rows.
+catalog except for its owner, grantees, authorized viewers and admins.
+`DELETE /api/apis/:id` is the destructive path: it revokes grants, strips ACL
+groups, tears down the Edge objects and removes the rows.
 
 ### Agent-ready listings
 
@@ -1205,10 +1205,12 @@ service ──enqueue──> email_outbox(pending) ──claim──> sending �
   so two workers never claim the same row.
 - Claims choose the highest `priority` among due pending rows: verification
   (registration and resend) and password recovery are high (`2`), other
-  transactional notifications normal (`1`), and new campaigns low (`0`). Within
-  a lane, the earliest due time comes first (null first), then oldest creation
-  time and ascending id. The worker claims one message at a time, so security
-  mail arriving during a campaign send is considered at the next claim. It
+  transactional notifications and the email copies of a platform broadcast
+  normal (`1`), and new campaigns low (`0`). A poll claims at most 20 messages
+  (`OUTBOX_BATCH_SIZE`). Within a lane, the earliest due time comes first (null
+  first), then oldest creation time and ascending id. The worker claims one
+  message at a time, so security mail arriving during a campaign send is
+  considered at the next claim. It
   cannot preempt active SMTP, bypass backoff or eliminate polling/relay delay.
   Continuous high-priority traffic can delay lower lanes.
 - `email_outbox.priority` defaults to normal (`1`) in the base schema; the

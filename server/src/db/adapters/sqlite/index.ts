@@ -2853,6 +2853,26 @@ class SqliteStore implements NexusStore {
       return { items: rows.map(mapConsumer), total };
     },
 
+    listReferences: async (options) => {
+      const builder = new WhereBuilder().always('namespace = ?', options.namespace);
+      const cursor = options.before;
+      if (cursor) {
+        builder.always(
+          '(created_at < ? OR (created_at = ? AND id < ?))',
+          cursor.created_at,
+          cursor.created_at,
+          cursor.id,
+        );
+      }
+      const where = builder.build();
+      const rows = queryAll(
+        this.db,
+        `SELECT * FROM consumers${where.sql} ORDER BY created_at DESC, id DESC LIMIT ?`,
+        [...where.params, page(options).limit],
+      );
+      return rows.map(mapConsumer);
+    },
+
     delete: async (id) => execute(this.db, 'DELETE FROM consumers WHERE id = ?', [id]) > 0,
   };
 

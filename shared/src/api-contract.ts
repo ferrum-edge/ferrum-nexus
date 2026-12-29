@@ -834,8 +834,9 @@ export interface DeleteApplicationResponse {
 /**
  * `GET /api/apis/:id/viewers` — who may read this API's documentation.
  *
- * Only meaningful for a `private` API; the list is kept (and readable) for the
- * others so switching visibility does not silently discard it.
+ * Only a `private` API uses it to keep other accounts out, but the accounts on it
+ * can list and open the API whatever its visibility. The list is kept (and
+ * readable) for the others so switching visibility does not silently discard it.
  */
 export type ListApiViewersResponse = Paginated<ApiViewer>;
 
@@ -1421,8 +1422,13 @@ export interface CaptchaAdminSettings {
   enabled: boolean;
   provider: CaptchaProvider;
   site_key: string | null;
-  /** True when an encrypted secret is stored; the value itself is never returned. */
+  /** True when a usable secret is stored; the value itself is never returned. */
   secret_set: boolean;
+  /**
+   * True when a secret is stored that the server's `NEXUS_SECRET_KEY` does not
+   * open. `secret_set` is false then.
+   */
+  secret_unreadable: boolean;
   /**
    * Whether the server acts on the block above, from `NEXUS_CAPTCHA_ENFORCEMENT`.
    *
@@ -1692,8 +1698,9 @@ export type ReconcileGatewayResponse = GatewayReconciliationReport;
  * never anything that mints credential material.
  *
  * Name the accounts and APIs to repair, or pass `all` for every orphan the
- * pass finds. At least one of the three is required — an empty body would
- * otherwise read as either "everything" or "nothing".
+ * pass finds. That pass checks every stored reference, not the sample a
+ * reconcile stops at. At least one of the three is required — an empty body
+ * would otherwise read as either "everything" or "nothing".
  */
 export interface RepairGatewayReferencesRequest {
   /** Accounts whose gateway consumer should be recreated. */
@@ -1745,7 +1752,7 @@ export interface FlaggedGatewayApi {
 
 /** `POST /api/admin/gateway/repair` */
 export interface RepairGatewayReferencesResponse {
-  /** The pass the repair acted on, taken fresh rather than from the cache. */
+  /** The pass the repair acted on: fresh, and over every stored reference. */
   report: GatewayReconciliationReport;
   consumers: RepairedGatewayConsumer[];
   apis: FlaggedGatewayApi[];

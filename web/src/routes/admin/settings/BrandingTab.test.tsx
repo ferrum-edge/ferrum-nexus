@@ -80,6 +80,7 @@ function settings(): AdminSettingsResponse {
       provider: 'none',
       site_key: null,
       secret_set: false,
+      secret_unreadable: false,
       enforcement: 'enforced',
     },
     smtp: {

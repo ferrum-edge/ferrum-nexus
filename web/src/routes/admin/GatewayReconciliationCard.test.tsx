@@ -17,11 +17,17 @@ import type {
   GatewayReconciliationReport,
   RepairGatewayReferencesResponse,
 } from '@ferrum-nexus/shared';
-import { GatewayReconciliationCard, recheckToast, repairToast } from './AdminSettingsPage';
+import {
+  GatewayReconciliationCard,
+  SampledReferencesNote,
+  recheckToast,
+  repairToast,
+} from './AdminSettingsPage';
 
 const state = vi.hoisted(() => ({
   reconciliation: null as unknown,
   repairResponse: null as unknown,
+  canSuperAdmin: true,
   push: vi.fn(),
 }));
 
@@ -32,6 +38,7 @@ vi.mock('../../hooks/useHealth', () => ({
   useEdgeHealth: () => ({ data: { reconciliation: state.reconciliation } }),
 }));
 vi.mock('../../hooks/useGatewayReconciliation', () => ({
+  useIsGatewayRepairRunning: () => false,
   useReconcileGateway: () => ({ mutate: vi.fn(), isPending: false }),
   useRepairGatewayReferences: () => ({
     isPending: false,
@@ -39,7 +46,9 @@ vi.mock('../../hooks/useGatewayReconciliation', () => ({
       options.onSuccess(state.repairResponse),
   }),
 }));
-vi.mock('../../stores/auth', () => ({ useAuth: () => ({ canSuperAdmin: true }) }));
+vi.mock('../../stores/auth', () => ({
+  useAuth: () => ({ canSuperAdmin: state.canSuperAdmin }),
+}));
 vi.mock('../../stores/toast', () => ({
   useToast: () => ({ push: state.push, success: vi.fn(), error: vi.fn() }),
 }));
@@ -70,6 +79,7 @@ const report = (overrides: Partial<GatewayReconciliationReport>): GatewayReconci
 beforeEach(() => {
   state.reconciliation = null;
   state.repairResponse = null;
+  state.canSuperAdmin = true;
 });
 
 afterEach(() => {
@@ -99,6 +109,33 @@ describe('GatewayReconciliationCard', () => {
 
     expect(screen.getByRole('button', { name: 'Repair all' })).toBeInTheDocument();
     expect(screen.queryByText('Find the APIs to restore')).not.toBeInTheDocument();
+  });
+
+  it('says that the counts are partial when the check stopped at its limit', () => {
+    state.reconciliation = health({ orphaned_consumers: 200, complete: false });
+    const { unmount } = render(<GatewayReconciliationCard />);
+    expect(screen.getByText(/there may be orphans it missed/)).toBeInTheDocument();
+    unmount();
+
+    state.reconciliation = health({ orphaned_consumers: 200 });
+    render(<GatewayReconciliationCard />);
+    expect(screen.queryByText(/there may be orphans it missed/)).not.toBeInTheDocument();
+  });
+
+  it('does not warn about a check that found no orphan, partial or not', () => {
+    for (const complete of [true, false]) {
+      state.reconciliation = health({ status: 'ok', complete });
+      const { container, unmount } = render(<GatewayReconciliationCard />);
+      expect(container).toBeEmptyDOMElement();
+      unmount();
+    }
+  });
+
+  it('offers the repair next to the restores when the check was partial', () => {
+    state.reconciliation = health({ awaiting_restore: 1, complete: false });
+    render(<GatewayReconciliationCard />);
+    expect(screen.getByRole('button', { name: 'Repair all' })).toBeInTheDocument();
+    expect(screen.getByText('Find the APIs to restore')).toBeInTheDocument();
   });
 
   it('reports a repair with a failed row as an error', () => {
@@ -140,6 +177,43 @@ describe('GatewayReconciliationCard', () => {
   });
 });
 
+describe('SampledReferencesNote', () => {
+  it('offers the full check when a partial one found no orphan', () => {
+    state.reconciliation = health({ status: 'ok', complete: false });
+    state.repairResponse = {
+      report: report({ status: 'ok' }),
+      consumers: [],
+      apis: [],
+    } satisfies RepairGatewayReferencesResponse;
+    render(<SampledReferencesNote />);
+    expect(screen.getByText(/No orphans found in the sample/)).toBeInTheDocument();
+    expect(screen.getByText(/can change the gateway/)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Check and repair all' }));
+    expect(state.push).toHaveBeenCalledWith(
+      'Every stored gateway reference is live',
+      expect.objectContaining({ variant: 'success' }),
+    );
+  });
+
+  it('keeps the action from an admin who may not run it', () => {
+    state.canSuperAdmin = false;
+    state.reconciliation = health({ status: 'ok', complete: false });
+    render(<SampledReferencesNote />);
+    expect(screen.getByText(/No orphans found in the sample/)).toBeInTheDocument();
+    expect(screen.queryByRole('button')).not.toBeInTheDocument();
+  });
+
+  it('is silent after a complete check, and next to the warning card', () => {
+    for (const shown of [health({ status: 'ok' }), health({ complete: false })]) {
+      state.reconciliation = shown;
+      const { container, unmount } = render(<SampledReferencesNote />);
+      expect(container).toBeEmptyDOMElement();
+      unmount();
+    }
+  });
+});
+
 describe('repairToast', () => {
   it('is a success only when every row was repaired', () => {
     const toast = repairToast({
@@ -164,6 +238,12 @@ describe('repairToast', () => {
     expect(toast.variant).toBe('error');
     expect(toast.description).toContain('locked');
   });
+
+  it('names the APIs still awaiting a restore when no reference was orphaned', () => {
+    const toast = repairToast({ report: report({ awaiting_restore: 2 }), consumers: [], apis: [] });
+    expect(toast.variant).toBe('info');
+    expect(toast.title).toBe('2 API(s) await a gateway restore');
+  });
 });
 
 describe('recheckToast', () => {
@@ -186,7 +266,23 @@ describe('recheckToast', () => {
     expect(toast.description).toBe('gateway unreachable');
   });
 
+  it('reports a failed check as an error while APIs await a restore', () => {
+    const toast = recheckToast(report({ awaiting_restore: 2, error: 'gateway unreachable' }));
+    expect(toast.variant).toBe('error');
+    expect(toast.title).toBe('The gateway references could not be checked');
+    expect(toast.description).toBe('2 API(s) still await a gateway restore. gateway unreachable');
+  });
+
   it('says so when every reference is live', () => {
     expect(recheckToast(report({ status: 'ok' })).variant).toBe('success');
+  });
+
+  it('does not call every reference live when the check stopped at its limit', () => {
+    const toast = recheckToast(
+      report({ status: 'ok', consumers: { checked: 200, orphaned: 0, complete: false } }),
+    );
+    expect(toast.variant).toBe('info');
+    expect(toast.title).toBe('The 202 gateway references checked are live');
+    expect(toast.description).toContain('Check and repair all');
   });
 });

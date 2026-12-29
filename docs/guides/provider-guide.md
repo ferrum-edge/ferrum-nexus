@@ -286,8 +286,9 @@ are notified and can read the API.
   API; they still request access and you approve it. Removing a viewer does not
   touch any grant they hold.
 - The account must already exist; an unregistered address is refused.
-- The list is kept whatever the visibility and is enforced only while the API
-  is Private.
+- The list is kept whatever the visibility. Only Private uses it to keep other
+  accounts out, but the accounts on it can always find and open the API, also
+  when it is Internal or Retired.
 
 ### Rate limit
 
@@ -713,8 +714,11 @@ When you confirm:
 
 Tell your callers and agree a window before you switch.
 
-If **Require an approved access request** is off, there is no list of callers,
-so the change is never refused and nobody is notified. Announce it yourself.
+If **Require an approved access request** is off, callers without a grant are
+not counted and not notified, because there is no list of them. Announce the
+change yourself. Accounts you approved before you turned the setting off still
+have a grant: they are notified, and count if they hold a live credential of the
+old type.
 
 ---
 
@@ -930,7 +934,7 @@ and platform broadcasts are for.
 
 - The gateway is **untouched**. Existing grants and integrations keep working.
 - The API disappears from the catalog for everyone except you, its current
-  grantees and admins.
+  grantees, the accounts you authorized under **Viewers** and admins.
 - New access requests, and approval of still-pending ones, are refused.
 
 Set the status back to **Published** to undo it. **This is almost always what

@@ -270,9 +270,8 @@ curl -s http://127.0.0.1:8787/api/health | jq '{status, db: .database.status, ed
 
 If `edge` is not `ok`, the overall `status` is `degraded`:
 
-- **`edge: "down"`**: Nexus cannot reach or authenticate to the Admin API.
-  Check `FERRUM_ADMIN_URL`, that the JWT secret matches on both sides, and that
-  `FERRUM_ADMIN_JWT_ISSUER` matches the gateway's issuer.
+- **`edge: "down"`**: Nexus cannot reach the Admin API. Check
+  `FERRUM_ADMIN_URL`.
 - **`edge: "degraded"`** with `reason: "namespace_unserved"`: the gateway
   is healthy but does not route the namespace this portal publishes into. An
   anonymous request sees only that verdict; an admin session also sees the
@@ -282,7 +281,12 @@ If `edge` is not `ok`, the overall `status` is `degraded`:
   namespace, so read that from the gateway's configuration (step 4 shows how).
 - **`edge: "degraded"`** with any other `reason` (`unspecified` to an anonymous
   request, `backend_egress_unverified` to an admin): Nexus could not verify the
-  gateway's backend egress policy. See
+  gateway's backend egress policy. First check that the JWT secret matches on both
+  sides, and that `FERRUM_ADMIN_JWT_ISSUER` and `FERRUM_ADMIN_JWT_AUDIENCE` match
+  the gateway's values: the gateway answers its health check without a valid token,
+  so a rejected one shows up here and not as `down`. For an admin, `error` in
+  `GET /api/health/edge` says whether the credentials were rejected. If they
+  match, see
   [backend egress admission](operations.md#backend-egress-admission-and-the-public-only-guarantee).
 
 While the namespaces disagree, publishing is refused with

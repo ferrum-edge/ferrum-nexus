@@ -2690,6 +2690,26 @@ export function createSqlRepos(exec: SqlExecutor, inTransaction: SqlTransactionR
       return { items: rows.map(mapConsumer), total };
     },
 
+    listReferences: async (options) => {
+      const builder = new SqlWhereBuilder().always('namespace = ?', options.namespace);
+      const cursor = options.before;
+      if (cursor) {
+        builder.always(
+          '(created_at < ? OR (created_at = ? AND id < ?))',
+          cursor.created_at,
+          cursor.created_at,
+          cursor.id,
+        );
+      }
+      const where = builder.build();
+      const rows = await queryAll(
+        exec,
+        `SELECT * FROM consumers${where.sql} ORDER BY created_at DESC, id DESC LIMIT ?`,
+        [...where.params, page(options).limit],
+      );
+      return rows.map(mapConsumer);
+    },
+
     delete: async (id) => (await execute(exec, 'DELETE FROM consumers WHERE id = ?', [id])) > 0,
   };
 

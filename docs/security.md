@@ -1482,8 +1482,8 @@ before `v0.6.0` wrote, is refused by reads and by `rotate-secret-key` alike, so
 it can never be laundered into a bound blob.
 
 All are **write-only over HTTP**: set through `PUT /api/admin/settings` (or
-`PUT /api/admin/sso`), never returned. Responses expose only `password_set` /
-`secret_set` / `client_secret_set` booleans. The
+`PUT /api/admin/sso`), never returned. Responses expose only the `password_set`,
+`secret_set`, `secret_unreadable` and `client_secret_set` booleans. The
 `admin.settings_update` row records changed key **names** and SMTP
 password-source changes, never values.
 
@@ -1886,9 +1886,11 @@ needs no token. Also:
 
 - For hCaptcha, whose secrets can cover many sites, the pending `site_key` is
   sent as `sitekey` so a token from another site is refused.
-- Changing `provider` while enabled requires a new `secret_key` in the same
-  patch (`400 VALIDATION_FAILED`), so a stored secret is never sent to a
-  different vendor. SMTP applies the same rule to a connection change.
+- While a secret is stored, changing `provider` to anything but `none` requires a
+  `secret_key` in the same patch (`400 VALIDATION_FAILED`), whether CAPTCHA is on
+  or off, so a stored secret is never sent to a different vendor. `null` clears
+  the stored secret, which is accepted only while CAPTCHA is off. SMTP applies
+  the same rule to a connection change.
 - The write is a compare-and-swap: if the stored CAPTCHA settings changed since
   the self-test, the patch is `409 CONFLICT`.
 
@@ -2048,21 +2050,17 @@ Handling the secret:
 - Rotation is a coordinated restart of both processes; see
   [`operations.md`](operations.md#rotating-ferrum_admin_jwt_secret).
 
-For non-credential Edge calls, error text is logged. Whether the caller sees it
-is decided in one place, `classify()` in `server/src/ferrum-admin/client.ts`:
+The rules for what is logged and returned of an Edge error are in
+[Error content in the log and the answer](edge-response-contracts.md#error-content-in-the-log-and-the-answer).
+The reasons behind them:
 
-- **`400`, `409` and `422` are echoed** in `details.gateway_message` (trimmed to
-  500 characters), because they describe the body built from the caller's own
-  request. A rejected spec import is `EDGE_REJECTED_SPEC` with the same field.
-- **`401`, `403` and `5xx` stay opaque** (`EDGE_ERROR` / `EDGE_UNAVAILABLE`),
-  because they describe gateway configuration and can name internal hosts.
+- On an ordinary call, the `error` text of a `400`, `409` or `422` is returned,
+  because it describes the body built from the caller's own request.
+- The `error` text of a `401`, `403` or `5xx` is not, because it describes gateway
+  configuration and can name internal hosts.
 - Non-GET `/consumers` writes can carry show-once credentials, and Edge can echo
-  the request body in an error. For those writes only, `classify()` omits Edge
-  response text and response objects from logs and thrown errors. The API
-  returns fixed messages and safe status details; logs retain the method, path
-  and status. For credential writes, `applied: false` remains distinguishable
-  from an uncertain `503` through a fixed `kind` without returning Edge's
-  `reason` text.
+  the request body in an error. Their error text is neither logged nor returned;
+  a fixed `kind` tells `applied: false` from an uncertain `503`.
 
 Invalid HTTP or JSON responses are `EDGE_PROTOCOL_ERROR`, carrying only the
 status and a fixed reason; response bytes are never logged or returned.

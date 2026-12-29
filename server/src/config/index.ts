@@ -390,7 +390,8 @@ export interface NexusConfig {
    *
    * A bound on the Admin API traffic a portal with a very large catalog
    * generates. A pass that stops at the bound reports `complete: false`, so
-   * "no orphans found" is never confused with "not looked at".
+   * "no orphans found" is never confused with "not looked at". The pass a
+   * repair runs ignores it: a repair has to reach every reference.
    */
   gatewayReconcileSample: number;
   /**

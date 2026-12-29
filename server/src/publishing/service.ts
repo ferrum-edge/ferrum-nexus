@@ -110,12 +110,17 @@
  *
  * ## Publishing is a multi-write sequence with no transaction
  *
- * Edge has no cross-resource transaction, so `publish` creates the proxy, then
- * each plugin config, and **rolls back what it created** if any step fails
- * (delete the plugin configs, then the proxy) before rethrowing. The Nexus rows
- * are written last but *inside* that same compensated block, in one store
- * transaction, so a store failure cannot leave a live proxy the portal has no
- * row for. `update` uses the same technique with an explicit undo stack, and
+ * Edge can create new consumers, upstreams, proxies and plugin configs in one
+ * transaction (`POST /batch`), but that takes no API-spec import, update or
+ * delete, and no Edge transaction can include the Nexus rows. A batch would
+ * therefore cover neither the listen-path cutover nor the store commit below,
+ * and an interrupted publish could still need repair. So `publish` creates the
+ * proxy, then each plugin config, and **rolls back what it created** if any
+ * step fails (delete the proxy, then any plugin config left) before rethrowing.
+ * The Nexus rows are written last but *inside* that same compensated block, in
+ * one store transaction, so a store failure takes the live proxy down again. The
+ * withdrawal is best effort: a proxy it could not delete keeps its plugins and is
+ * named in the rollback row. `update` uses an explicit undo stack, and
  * `updateSpec` moves the gateway before the revision becomes current.
  *
  * Where a step genuinely cannot be made atomic, the failure is arranged to land
@@ -177,11 +182,11 @@
  *
  * `status: 'retired'` is a *catalog* state, not a gateway state: the proxy and
  * its plugins stay exactly as they are, existing grants keep working, and the
- * API simply stops appearing in the catalog for anyone but its owner and
- * admins. That is deliberate — retiring an API must never silently break the
- * integrations already calling it. `DELETE /api/apis/:id` is the destructive
- * operation: it revokes every grant, tears the Edge objects down and removes
- * the rows.
+ * API simply stops appearing in the catalog for anyone but its owner,
+ * grantees, authorized viewers and admins. That is deliberate — retiring an
+ * API must never silently break the integrations already calling it.
+ * `DELETE /api/apis/:id` is the destructive operation: it revokes every grant,
+ * tears the Edge objects down and removes the rows.
  *
  * @see Edge `docs/admin_api.md`, "Proxies" and "Plugin Configs"; `access_control`
  *   and the other per-plugin `config` keys in Edge `docs/plugins.md`
@@ -3984,11 +3989,12 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
           await assertUpstreamAllowed(patchedUpstream, upstreamPolicy);
         }
 
-        // Edge has no cross-resource transaction, so every gateway mutation below
-        // records the call that undoes it. Any later failure — the next plugin
-        // call, or the Nexus row update itself — unwinds them in reverse, so a
-        // half-applied PATCH never leaves the gateway in a shape the portal does
-        // not describe.
+        // No Edge transaction spans these updates, so every change below to the
+        // API's proxy, plugins and specification records the call that undoes it.
+        // Any later failure — the next plugin call, or the Nexus row update
+        // itself — unwinds them in reverse. MCP enrollment is the exception: the
+        // groups it adds to grantees' consumers stay, each named beforehand by an
+        // `access.mcp_enroll` row.
         //
         // **Registration happens before the write it undoes**, never after it
         // returns: a rejected Edge promise is not proof the write did not
@@ -7344,9 +7350,10 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
    * Neither half is "every credential of that type in the namespace": an API
    * published with `requestable: false` carries no `access_control` plugin and
    * is callable by any authenticated consumer, but those callers are not
-   * enumerable per API and their keys serve every other open API too. Such a
-   * swap is therefore never refused; `provider-guide.md` says so, and says to
-   * announce it.
+   * enumerable per API and their keys serve every other open API too. They are
+   * neither counted nor notified; `provider-guide.md` says so, and says to
+   * announce the change. A grant approved before the gate was turned off is
+   * still active, so it is read here like any other.
    */
   async function authSwapImpact(api: ApiRecord): Promise<AuthSwapImpact> {
     const type = CREDENTIAL_TYPE_FOR_PLUGIN[api.auth_plugin];

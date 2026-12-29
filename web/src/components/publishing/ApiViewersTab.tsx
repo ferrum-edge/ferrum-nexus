@@ -98,11 +98,21 @@ export function ApiViewersTab({ api }: { api: Api }): ReactElement {
               <strong className="font-semibold text-fg">
                 {api.visibility === 'public' ? 'Public' : 'Internal (unlisted)'}
               </strong>
-              , so this list is not enforcing anything right now
-              {api.visibility === 'public'
-                ? ' — every signed-in user can already read it.'
-                : ' — anyone with the link can already read it. Unlisted is not private.'}{' '}
-              The list is kept, and takes effect if you switch this API to Private.
+              {api.status === 'retired' ? (
+                <>
+                  , but it is retired: only its owner, administrators, accounts with approved access
+                  and the accounts on this list can read it.
+                </>
+              ) : (
+                <>
+                  , so this list keeps nobody out right now
+                  {api.visibility === 'public'
+                    ? ' — every signed-in user can already read it.'
+                    : ' — anyone with the link can already read it. Unlisted is not private.'}{' '}
+                  The accounts on it keep that access when the API is retired. Switch to Private to
+                  keep other accounts out.
+                </>
+              )}
             </p>
           </CardBody>
         </Card>

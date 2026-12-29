@@ -200,16 +200,18 @@ repeated per endpoint:
 
 - Non-GET `/consumers` writes can carry show-once credential material. Their
   `EDGE_ERROR` messages are fixed, and details contain only safe status and
-  classification fields. Edge error text and response objects are omitted from
-  these logs and errors. A `503` with `applied: false` carries
+  classification fields. A `503` with `applied: false` carries
   `kind: "write_durable_not_live"`; another write `503` carries
   `kind: "write_acknowledgement_uncertain"`.
-- Other `EDGE_ERROR` validation refusals (`400`, `409`, `422`) carry
-  `details: { status, gateway_message }`: Edge's own text, trimmed to 500
-  characters, also repeated in `message`. A `401`, `403` or `5xx` from the
-  gateway stays opaque; its text only reaches the server log.
+- Other `EDGE_ERROR`s can carry text from Edge: in `details.gateway_message`
+  (trimmed to 500 characters, also repeated in `message`) for a validation refusal
+  (`400`, `409`, `422`), and in `details.reason` for a write answered `503` with
+  `applied: false`.
+  [Error content in the log and the answer](edge-response-contracts.md#error-content-in-the-log-and-the-answer)
+  lists the calls that never return text from Edge, and what the server logs.
 - `EDGE_REJECTED_SPEC` covers an API-spec write (publish, spec revision,
-  enforcement conversion) that Edge rejects with a 4xx `Spec parse failed` or
+  enforcement conversion; not a conditional replace, such as the last step of a
+  `routes` restore) that Edge rejects with a 4xx `Spec parse failed` or
   `Spec validation failed` (401/403 remain `EDGE_ERROR`). `details` carries the
   upstream `status`, `gateway_message` and, when Edge supplies one,
   `gateway_code`, each capped at 500 characters. The full response is logged,
@@ -269,7 +271,8 @@ database makes the portal `down`: one whose probe fails, or does not answer
 within `NEXUS_HEALTH_PROBE_TIMEOUT_MS` (a hung server or a network partition).
 Any gateway problem — `edge.status` of
 `"down"` (unreachable), `"not_ready"` (answering but unready) or `"degraded"`
-(not routing the portal's namespace) — leaves the portal `degraded` on a `200`, so a load
+(not routing the portal's namespace, or its backend egress policy could not be
+verified) — leaves the portal `degraded` on a `200`, so a load
 balancer keeps it in rotation. Orphaned gateway references also degrade it (see
 below).
 
@@ -362,7 +365,8 @@ Backend egress admission degrades the gateway when fresh sampled policy cannot e
 the configured profile. An admin reads `edge.reason = "backend_egress_unverified"`, with a
 bounded `edge.error` that names an unsupported policy schema, or says the gateway rejected
 the Nexus admin credentials when it refused the policy read (`401`/`403`: check
-`FERRUM_ADMIN_JWT_SECRET`); everyone else reads the
+`FERRUM_ADMIN_JWT_SECRET`, `FERRUM_ADMIN_JWT_ISSUER` and
+`FERRUM_ADMIN_JWT_AUDIENCE`); everyone else reads the
 generic `"unspecified"`, because the egress posture is deployment topology. This is
 HTTP-200 degraded liveness, not mutation authorization: every backend
 write obtains its own authenticated namespace policy, including compensation. The
@@ -410,16 +414,20 @@ separate operator recovery contract described in operations, never to Nexus gate
 ids Nexus stored — the failure after `FERRUM_ADMIN_URL` is retargeted at a fresh
 gateway, or the gateway is rebuilt, when every probe stays green. `status` is:
 
-- `ok` — every checked reference exists.
+- `ok` — every checked reference exists. With `complete: false`, older ones
+  were not checked.
 - `orphaned` — at least one reference is gone, or at least one API is still
   flagged `repair_required` (`awaiting_restore`). Degrades the portal.
 - `unknown` — no pass has finished (`checked_at: null`), or the last one could
   not read the gateway. Degrades nothing on its own.
 
 `complete` is `false` when the pass stopped at
-`NEXUS_GATEWAY_RECONCILE_SAMPLE` references. **These endpoints never run a
-pass**: they show the cached result of the background one (at startup, then
-every `NEXUS_GATEWAY_RECONCILE_INTERVAL_MS`, default 15 minutes). Run one with
+`NEXUS_GATEWAY_RECONCILE_SAMPLE` references of a kind, or when it could not read
+the gateway and `status` is `orphaned`. While `status` is `unknown`, `complete`
+and the counts are `null`.
+**These endpoints never run a pass**: they show the cached result of the
+background one (at startup, then every `NEXUS_GATEWAY_RECONCILE_INTERVAL_MS`,
+default 15 minutes). Run one with
 [`POST /api/admin/gateway/reconcile`](#post-apiadmingatewayreconcile); repair
 with [`POST /api/admin/gateway/repair`](#post-apiadmingatewayrepair).
 
@@ -1155,9 +1163,11 @@ consumer), `502 EDGE_ERROR` / `EDGE_UNAVAILABLE` (nothing is revoked).
 
 ### `POST /api/admin/gateway/reconcile`
 
-_super_admin_ — check whether the gateway still holds every consumer and proxy
-id the portal stored, and cache the result for the health endpoints. Reads only;
-a `POST` because it costs one Admin API read per stored reference. No body.
+_super_admin_ — check whether the gateway still holds the consumer and proxy
+ids the portal stored, and cache the result for the health endpoints. It checks up
+to `NEXUS_GATEWAY_RECONCILE_SAMPLE` references of each kind, newest first; while a
+repair is checking, it returns the repair's full check instead. Reads only; a
+`POST` because it costs one Admin API read per checked reference. No body.
 Audited as `gateway.reconcile`.
 
 ```json
@@ -1185,13 +1195,17 @@ Audited as `gateway.reconcile`.
 Edge answers `404` for it; any other failure abandons the pass as `unknown`,
 with the message in `error` and empty orphan lists. `awaiting_restore` counts
 APIs still flagged `repair_required` (from the portal's own rows, so it is
-filled even when the gateway is unreachable). `complete` is `false` when the
-pass stopped at `NEXUS_GATEWAY_RECONCILE_SAMPLE`.
+filled even when the gateway is unreachable). While it is above `0`, `status` is
+`orphaned`, even for an abandoned pass; `error` is what tells the two apart.
+`complete` is `false` when the pass was abandoned or stopped at the sample, so
+`ok` with `complete: false` says nothing about the older references. See
+[Covering every reference](operations.md#covering-every-reference).
 
 ### `POST /api/admin/gateway/repair`
 
 _super_admin_ — recreate missing gateway consumers and clear dead proxy ids.
-Always takes a fresh pass first. See
+Always takes a fresh pass first, over every stored reference:
+`NEXUS_GATEWAY_RECONCILE_SAMPLE` does not limit it. See
 [`operations.md`](operations.md#13-retargeting-or-rebuilding-ferrum-edge).
 
 Body: `user_ids` (≤ 1000), `api_ids` (≤ 1000), `all` (repair every orphan
@@ -1266,6 +1280,7 @@ whether one is stored.
     "provider": "none",
     "site_key": null,
     "secret_set": false,
+    "secret_unreadable": false,
     "enforcement": "enforced"
   },
   "smtp": {
@@ -1287,6 +1302,8 @@ whether one is stored.
 
 - `gateway.public_url` is the stored override, else `FERRUM_GATEWAY_PUBLIC_URL`,
   else `null`.
+- `captcha.secret_unreadable` is `true` when a secret is stored but the server's
+  `NEXUS_SECRET_KEY` does not open it; `secret_set` is `false` then.
 - `captcha.enforcement` (`enforced` \| `disabled`) mirrors the server's
   `NEXUS_CAPTCHA_ENFORCEMENT` and cannot be set through the API. `disabled` is
   the operator's break-glass switch: register and login skip verification and
@@ -1333,9 +1350,11 @@ otherwise the whole patch is `400 VALIDATION_FAILED`. The audit row records
   key and a usable secret (sent now or already stored). Disable CAPTCHA in the
   same patch before clearing a required key; an unreadable stored secret must
   be replaced first.
-- Changing `provider` while CAPTCHA is (or becomes) enabled needs a
-  `secret_key` in the same request, so a stored secret is never sent to another
-  vendor.
+- While a secret is stored, changing `provider` to anything but `none` needs a
+  `secret_key` in the same request, whether CAPTCHA is on or off, so a stored
+  secret is never sent to another vendor. Going from `none` back to the same
+  vendor counts as a change. While CAPTCHA is off, `null` is accepted and clears
+  the stored secret. Changing to `none` needs no secret and keeps the stored one.
 
 **Activation self-test.** A patch that turns CAPTCHA on, or changes `provider`,
 `site_key` or `secret_key` while it is on, must carry a `captcha_token` solved
@@ -1676,11 +1695,13 @@ _admin_ — `Paginated<AuditLog>`, newest first.
 | `action`          | exact action string, e.g. `access.approve` |
 | `target_type`     | e.g. `api`, `grant`, `user`, `credential`  |
 | `target_id`       | string                                     |
-| `from`            | ISO-8601 datetime, inclusive lower bound   |
-| `to`              | ISO-8601 datetime, exclusive upper bound   |
+| `from`            | UTC datetime, inclusive lower bound        |
+| `to`              | UTC datetime, exclusive upper bound        |
 | `limit`, `offset` | pagination                                 |
 
-`from`/`to` are normalized to UTC milliseconds (`…:15Z` means `…:15.000Z`).
+`from`/`to` are ISO-8601 datetimes in UTC, ending in `Z`, and are normalized to
+milliseconds (`…:15Z` means `…:15.000Z`). A UTC offset such as `+02:00`, or a
+date without a time, is `400 VALIDATION_FAILED`.
 Each row carries `actor` — the current `id`, `email`, `display_name` and `role`
 of the actor, or `null` when it cannot be resolved — alongside the stored
 `actor_user_id` and the historical `actor_role`. A `null` `actor_user_id` is
@@ -2264,7 +2285,7 @@ and threads.
 | `timeouts`         | `{ connect_ms, read_ms, write_ms }` \| null | backend timeouts; `null` keeps the gateway defaults (5000 / 30000 / 30000 ms)                                                                                                                                                                            |
 | `circuit_breaker`  | boolean                                     | `true` attaches Edge's default breaker (5 failures to open, 3 successes to close, 30 s open, trips on 500/502/503/504 and connection errors)                                                                                                             |
 | `spec_enforcement` | `docs_only` \| `routes`                     | `docs_only` (default): the document is catalog metadata only. `routes`: the proxy is **spec-owned** — Edge imports the document and generates an `openapi_validator` that answers `400` for an undeclared path or method. **Bodies are never validated** |
-| `gateway_state`    | `deployed` \| `repair_required`             | `repair_required` means the portal established a missing or incomplete gateway deployment (a reconciliation repair, or a failed restore). It stays until `POST /api/apis/:id/restore-gateway` succeeds                                                   |
+| `gateway_state`    | `deployed` \| `repair_required`             | `repair_required`: the gateway deployment is missing or incomplete (a reconciliation repair, failed restore or unfinished `spec_enforcement` conversion). Finishing or undoing the conversion clears it; else `POST /api/apis/:id/restore-gateway` does  |
 
 `HttpMethod` is `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `HEAD`, `OPTIONS`,
 `TRACE` or `CONNECT`.
@@ -2476,7 +2497,7 @@ API's proxy. Nexus stores no metrics history. Backed by Edge's `GET /metrics`
 (`ferrum_requests_total`, `ferrum_request_duration_ms`) and
 `GET /admin/metrics` (circuit breakers, unhealthy targets), each cached for 10
 seconds per Nexus process and shared across proxies. 30 requests per minute per
-IP.
+account.
 
 ```json
 {
@@ -2582,8 +2603,9 @@ the same proxy, in which case Nexus reports it in
   `credential_type`, `affected_grantees` (accounts that would be locked out)
   and `confirm_field`, plus `outgoing_auth_configs_remaining` when an operator
   config would keep accepting the old credentials. Resend with
-  `confirm_access_disruption: true` to proceed. An API with
-  `requestable: false` has no grantees and is never refused.
+  `confirm_access_disruption: true` to proceed. This holds with
+  `requestable: false` too, for grants approved before the gate was turned off.
+  Callers without a grant are not counted.
 - Grantee credentials are **not** revoked — they still work on their other APIs
   of that flavour; each grantee is notified to issue a credential of the new
   flavour. The API's own `nexus-test-<api_id>` credentials are revoked. One
@@ -2604,9 +2626,12 @@ one Edge has removed (`ip_restriction` `mode`). `details` carries
 declares, then convert (issue #727). Restore and repair write only declared
 keys too, so a key a later Edge release retires never stops a published API.
 
-**An API without a gateway deployment takes catalog edits only.** While
-`ferrum_proxy_id` is `null` (after a reconciliation repair or a failed
-restore), a PATCH that sets any gateway field is refused; name, description,
+**An API without a complete gateway deployment takes catalog edits only.** While
+`gateway_state` is `repair_required` (after a reconciliation repair, a failed
+restore, or a `spec_enforcement` conversion that neither finished nor was undone)
+or `ferrum_proxy_id` is `null`, a PATCH that sets any gateway field is refused
+with `409 CONFLICT` and `details: { api_id, fields, gateway_state }`. Check
+`gateway_state`: such an API can still show a proxy id. Name, description,
 version, visibility and status still save. Restore it first with
 [`POST /api/apis/:id/restore-gateway`](#post-apiapisidrestore-gateway).
 
@@ -2619,7 +2644,7 @@ Errors:
   `routes` requested while the current revision declares no operations.
 - `409 ACCESS_DISRUPTION_CONFIRMATION_REQUIRED` — see above.
 - `409 CONFLICT` —
-  - a gateway field on an API with no deployment (`details.fields`);
+  - a gateway field on an API with no complete deployment (`details.fields`);
   - a change to `auth_plugin`, `requestable`, `cors`, or `allowed_methods`
     (when CORS is active) when an affected role has no recorded ownership row
     and a conflicting unrecorded config exists on the proxy (any auth plugin
@@ -2742,8 +2767,9 @@ Errors: the document limits and `SPEC_INVALID` cases of `POST /api/apis`
 
 _provider_, owner or admin — `Paginated<ApiViewer>`, newest first. Each item has
 `user_id`, `user` (`UserSummary` \| null), `granted_by`, `note` and timestamps.
-The list is kept whatever the visibility and only enforced while the API is
-`private`.
+The list is kept whatever the visibility. Only `private` uses it to keep other
+accounts out, but the accounts on it can always list and open the API
+([Catalog](#catalog)).
 
 ### `POST /api/apis/:id/viewers`
 
@@ -2910,20 +2936,23 @@ settings, owned plugins, associations, route matchers and specification ownershi
 match. Recovery checks a rebuilt staging deployment before moving it onto the public path. Mere
 existence, or an incomplete original-id staging proxy, never counts as restored.
 
-| Status                 | Meaning                                                                                                                                                                                                               |
-| ---------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `200`                  | rebuilt — or the stored proxy was live after all and the flag was simply cleared (`rebuilt: false` in the audit row)                                                                                                  |
-| `403 FORBIDDEN`        | not the owner or an admin                                                                                                                                                                                             |
-| `404 NOT_FOUND`        | no such API                                                                                                                                                                                                           |
-| `409 CONFLICT`         | a live proxy already exists; no stored spec revision; another restore is in flight; or the API's settings or current spec changed during the build (retry). Also `409 EDGE_NAMESPACE_UNSERVED`                        |
-| `502 EDGE_ERROR`       | the gateway answered with an error (a refused spec is `400 EDGE_REJECTED_SPEC`)                                                                                                                                       |
-| `502 EDGE_UNAVAILABLE` | the gateway was unreachable. Unreachable when the stored proxy is read, it is never taken for a deleted proxy and the row is unchanged; after the proxy is confirmed missing, the API stays flagged `repair_required` |
+| Status                   | Meaning                                                                                                                                                                                                               |
+| ------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `200`                    | rebuilt — or the stored proxy was live after all and the flag was simply cleared (`rebuilt: false` in the audit row)                                                                                                  |
+| `403 FORBIDDEN`          | not the owner or an admin                                                                                                                                                                                             |
+| `404 NOT_FOUND`          | no such API                                                                                                                                                                                                           |
+| `409 CONFLICT`           | a live proxy already exists; no stored spec revision; another restore is in flight; or the API's settings or current spec changed during the build (retry). Also `409 EDGE_NAMESPACE_UNSERVED`                        |
+| `400 EDGE_REJECTED_SPEC` | the gateway refused the spec in an ordinary import or replace                                                                                                                                                         |
+| `502 EDGE_ERROR`         | the gateway answered with another error, or refused the spec in a conditional replace                                                                                                                                 |
+| `502 EDGE_UNAVAILABLE`   | the gateway was unreachable. Unreachable when the stored proxy is read, it is never taken for a deleted proxy and the row is unchanged; after the proxy is confirmed missing, the API stays flagged `repair_required` |
 
 Audit rows: `api.gateway_restore_start` (before the first gateway call; if it
 fails, nothing is built), `api.gateway_restore` with the new proxy id, and on
 failure `api.gateway_restore_failed` (with `stranded_proxy_id` when the cleanup
 is unconfirmed). Selected cleanup/replacement requires original deployment authority
 from Edge v0.9.13 or later and explicit committed/applied cleanup acknowledgement.
+A conditional write that the gateway refuses with `409` or `412` answers
+`409 CONFLICT` with `details.kind` `deployment_precondition_failed`.
 A namespace past Edge's conditional snapshot bound answers `409 CONFLICT` with
 `details.kind` `namespace_snapshot_too_large` (Edge `507`: nothing issued or applied),
 and authority that is not a complete `admin-deployment-snapshot` v2 body answers
@@ -3294,7 +3323,8 @@ Registered under `/api/grants`; _session_.
 ### `GET /api/grants`
 
 _session_ — `Paginated<Grant>`, each row with `api` and `user` summaries. Query:
-`mine` (boolean), `api_id`, `user_id` (admins only), `status` (`active` \|
+`mine` (boolean), `api_id`, `user_id` (admins, and providers within their own
+APIs; ignored for clients and with `mine=true`), `status` (`active` \|
 `revoked`), `limit`, `offset`. Scoped like access requests: own, owned APIs,
 or everything. `api` is omitted on the same terms as for access requests.
 

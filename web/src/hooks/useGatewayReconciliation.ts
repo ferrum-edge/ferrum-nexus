@@ -1,4 +1,9 @@
-import { useMutation, useQueryClient, type UseMutationResult } from '@tanstack/react-query';
+import {
+  useIsMutating,
+  useMutation,
+  useQueryClient,
+  type UseMutationResult,
+} from '@tanstack/react-query';
 import type {
   ReconcileGatewayResponse,
   RepairGatewayReferencesRequest,
@@ -26,6 +31,14 @@ export function useReconcileGateway(): UseMutationResult<ReconcileGatewayRespons
   });
 }
 
+/** Shared by every repair, so any component can see one that another started. */
+const REPAIR_KEY = ['gateway-repair'] as const;
+
+/** Whether a repair started anywhere on this page is still running. */
+export function useIsGatewayRepairRunning(): boolean {
+  return useIsMutating({ mutationKey: REPAIR_KEY }) > 0;
+}
+
 /** Recreate the missing gateway consumers and clear the dead proxy ids. */
 export function useRepairGatewayReferences(): UseMutationResult<
   RepairGatewayReferencesResponse,
@@ -34,6 +47,7 @@ export function useRepairGatewayReferences(): UseMutationResult<
 > {
   const queryClient = useQueryClient();
   return useMutation({
+    mutationKey: REPAIR_KEY,
     mutationFn: (body: RepairGatewayReferencesRequest) => adminApi.repairGatewayReferences(body),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: queryKeys.edgeHealth });

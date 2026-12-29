@@ -184,7 +184,10 @@ environment variable. A saved value wins over the environment.
 
 This tab also shows **Gateway references need repair** when the gateway no
 longer holds objects the portal created, for example after the gateway was
-rebuilt. See [`../operations.md`](../operations.md#13-retargeting-or-rebuilding-ferrum-edge).
+rebuilt. **No orphans found in the sample** means that the last check was clean but
+did not cover the older objects. A super admin can choose **Check and repair all**
+to cover them; it also repairs what it finds, which can change the gateway. See
+[`../operations.md`](../operations.md#13-retargeting-or-rebuilding-ferrum-edge).
 
 ### CAPTCHA (super admin)
 
@@ -642,6 +645,11 @@ inbox thread**, where any admin can follow up. Tick **Also send this as an
 email** to queue an email too. The audience picker works as in [mass
 email](#audience); use **All administrative roles** for an incident, because
 ticking only Admin leaves out every super admin.
+
+The emails share a queue with routine notifications, and one Nexus instance
+sends at most 240 a minute. After a broadcast to 5,000 people, access,
+credential and message emails can arrive 20 minutes late or more. Verification
+and password-reset emails go first.
 
 Limits, checked before anything is written:
 
