@@ -214,8 +214,20 @@ describe('private API viewers', () => {
   it('says that the list keeps nobody out, but still admits, while the API is unlisted', async () => {
     await renderPage(<ApiViewersTab api={{ ...API, visibility: 'internal' }} />);
     await waitFor(() => expect(screen.getByText(UNLISTED_NOT_PRIVATE)).toBeInTheDocument());
-    expect(screen.getByText(/can always find and open this API/)).toBeInTheDocument();
+    expect(screen.getByText(/keep that access when the API is retired/)).toBeInTheDocument();
   });
+
+  it.each(['public', 'internal'] as const)(
+    'says who can still read a retired %s API',
+    async (visibility) => {
+      await renderPage(<ApiViewersTab api={{ ...API, visibility, status: 'retired' }} />);
+      expect(
+        await screen.findByText(/only its owner, administrators, accounts with approved access/),
+      ).toBeInTheDocument();
+      expect(screen.queryByText(/can already read it/)).not.toBeInTheDocument();
+      expect(screen.queryByText(UNLISTED_NOT_PRIVATE)).not.toBeInTheDocument();
+    },
+  );
 
   it('says nothing of the sort once the API is private', async () => {
     await renderPage(<ApiViewersTab api={api} />);
