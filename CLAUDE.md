@@ -77,7 +77,7 @@ Run from the repo root unless noted.
 ```bash
 npm install                              # all workspaces
 cp .env.example .env                     # then set NEXUS_SECRET_KEY, FERRUM_ADMIN_URL, FERRUM_ADMIN_JWT_SECRET
-npm run migrate                          # build shared, then create or migrate the schema (the server also does at startup)
+npm run migrate                          # build shared, then create or migrate the schema (startup only creates it in an empty database)
 npm run dev                              # server (tsx watch) on :8787 + web (vite) on :5173
 
 npm run build                            # shared → server → web
