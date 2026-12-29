@@ -1,18 +1,22 @@
 # Ferrum Nexus — release notes
 
-`v1.4.0` is a minor release of Ferrum Nexus on the 1.x line. It pairs with Ferrum Edge `v1.4.0`
-(`contracts-edge-1.4.0`), recorded in
+`v1.5.0` is a minor release of Ferrum Nexus on the 1.x line. It pairs with Ferrum Edge `v1.5.0`
+(`contracts-edge-1.5.0`), recorded in
 [`release/compatibility.env`](../release/compatibility.env). The README quickstart,
 the Compose example, the getting-started walkthrough and the real-stack `acceptance`
-CI job all read that record, so every one of them runs the same gateway build. There is
-no `v1.3.0`: the number was skipped so that all Ferrum products share one version.
+CI job all read that record, so every one of them runs the same gateway build.
 
-What is new for users:
+**This release changes the database, for the first time since `v1.0.0`.** Nexus adds two
+indexes and Edge adds one. Back up both databases before you upgrade: `v1.4.0` of either
+product cannot open a database that `v1.5.0` has migrated.
 
-- The portal makes fewer and smaller requests, and reads less from the database.
-- Revision history finds more changes, and says when it cannot compare something.
-- The unread notification count has its own endpoint, and four list endpoints can return
-  just their total (`limit=0`).
+What is new:
+
+- The catalog reads less from a database with a long history. So do publishing past the
+  revision limit and deleting an API on SQLite and PostgreSQL, and the conversation list
+  on MySQL.
+- With Edge `v1.5.0`, retries with an idempotency key get their stored response more
+  reliably when a gateway without Redis holds many of them.
 
 Full change history is in [CHANGELOG.md](../CHANGELOG.md). Earlier pre-1.0 release
 notes remain at their respective git tags.
@@ -21,8 +25,8 @@ notes remain at their respective git tags.
 
 | Component      | Version                                | Pinned as                                                                                                         |
 | -------------- | -------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| Ferrum Nexus   | `v1.4.0`                               | Build `docker/Dockerfile` from the `v1.4.0` tag                                                                   |
-| Ferrum Edge    | `v1.4.0`                               | `ferrumedge/ferrum-edge:v1.4.0@sha256:94967df3c530313b8b5407debb1c3aafd16c72c265611a59d3aaad7854301973`           |
+| Ferrum Nexus   | `v1.5.0`                               | Build `docker/Dockerfile` from the `v1.5.0` tag                                                                   |
+| Ferrum Edge    | `v1.5.0`                               | `ferrumedge/ferrum-edge:v1.5.0@sha256:@@EDGE_IMAGE_DIGEST@@`           |
 | Node.js        | `^22.22.2 \|\| ^24.15.0 \|\| >=26.0.0` | Source installs; the image uses a digest-pinned Node 22 base                                                      |
 | Nexus database | PostgreSQL 17 (Compose sample)         | Also supported: SQLite, MySQL, MongoDB replica set — see [schema and upgrades](operations.md#schema-and-upgrades) |
 
@@ -57,19 +61,27 @@ API and an authenticated request through the gateway.
 
 ## Schema and upgrades
 
-- **From `v1.2.0`, `v1.1.0` or `v1.0.0`: an in-place upgrade.** `v1.4.0` adds no schema
-  migrations, and Edge `v1.4.0` uses the database of the Edge release you run now as is.
-  Back up Nexus and Edge together, upgrade Edge (control plane, then every data plane, in
-  one window), run the `v1.4.0` migrate command, and start Nexus; see
-  [Upgrading to Edge v1.4.0](operations.md#upgrading-to-edge-v140), which also covers
-  `v1.1.0` and `v1.0.0`. On the Compose stack, build the new Nexus image:
-  `docker compose up -d` does not
+- **From any earlier 1.x release: an in-place upgrade with a database migration.** Stop
+  Nexus, back up Nexus and Edge together, upgrade Edge (control plane, then every data
+  plane, in one window), run the `v1.5.0` migrate command, and start Nexus; see
+  [Upgrading to Edge v1.5.0](operations.md#upgrading-to-edge-v150). On the Compose stack,
+  build the new Nexus image: `docker compose up -d` does not
   ([Upgrading the Compose stack](operations.md#upgrading-the-compose-stack)).
-- **Check before upgrading from `v1.2.0`.** Edge `v1.4.0` refuses some malformed messages,
-  incomplete backend responses and backups that `v1.2.0` accepted, and reports some failures
-  under another `error_class`. Validate the gateway's configuration with the new binary, and
-  update your alerts. Nexus `v1.4.0` counts the 2,000 characters of an upstream URL after
-  normalization too. The upgrade section lists each check.
+- **Two schema migrations.** `016_access_requests_latest` and
+  `017_api_specs_rolled_back_from_index` each add an index and change no row. The server
+  refuses to start on an existing database until the migrate command has applied them.
+  [Migrations in v1.5.0](operations.md#migrations-in-v150) describes the time, locks and
+  disk space they need, and how to check that they were applied.
+- **Edge migrates its database too.** The first Edge `v1.5.0` gateway that starts on it adds
+  an index. Back up Edge's database itself, not only its `GET /backup` export.
+- **Going back needs the backup.** `v1.4.0` and the earlier 1.x releases refuse a migrated
+  Nexus database, and Edge `v1.4.0` refuses a migrated Edge database. Restore the paired
+  backup into the releases that wrote it.
+- **Check also when upgrading from `v1.2.0`.** Edge has refused some malformed messages,
+  incomplete backend responses and backups since `v1.2.1` to `v1.4.0`, and reports some
+  failures under another `error_class`: update your alerts. Nexus has counted the 2,000
+  characters of an upstream URL after normalization too since `v1.4.0`.
+  [Upgrading to Edge v1.4.0](operations.md#upgrading-to-edge-v140) lists each check.
 - **Check also when upgrading from `v1.1.0`.** Edge has refused more configurations since
   `v1.2.0`. Nexus has refused some email sender spellings since `v1.2.0`
   ([Email](operations.md#email)), sends the built-in email in place of a stored template with
@@ -87,7 +99,7 @@ API and an authenticated request through the gateway.
   `v0.5.2` or earlier must move to `v0.6.0` on Edge `v0.9.20` first; `v0.6.0` SQL
   deployments back up Nexus and Edge together, start Nexus against a fresh, empty SQL
   database, and handle previous portal resources in the Edge namespace), then follow
-  [Upgrading to Edge v1.4.0](operations.md#upgrading-to-edge-v140). A `v0.6.0` MongoDB
+  [Upgrading to Edge v1.5.0](operations.md#upgrading-to-edge-v150). A `v0.6.0` MongoDB
   database remains readable.
 - **Migrate command vs. server startup.** Server startup creates the schema in an empty
   database, and refuses to start against an existing database while migrations are
