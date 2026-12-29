@@ -1738,9 +1738,10 @@ export function latestRequestsPipeline(userId: string, apiIds: readonly string[]
 /**
  * The filter behind `consumers.listReferences`: one namespace, and with a
  * cursor only the rows older than it. The `$lte` repeats what the `$or` already
- * says, so that `ix_consumers_namespace_created` is entered at the cursor even
- * when the planner checks the `$or` on each document instead of merging two
- * index scans. Exported so the smoke suite can explain the exact filter.
+ * says, so that `ix_consumers_namespace_created` is entered at the cursor's
+ * `created_at` even when the planner checks the `$or` on each document instead
+ * of merging two index scans. Exported so the smoke suite can explain the exact
+ * filter.
  */
 export function consumerReferencesFilter(options: ConsumerReferenceOptions): Document {
   const cursor = options.before;

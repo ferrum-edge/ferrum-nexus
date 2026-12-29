@@ -923,10 +923,12 @@ export function latestRequestsSql(apiCount: number): string {
  * The statement behind `consumers.listReferences`: one page of a namespace,
  * newest first, read backwards from `ix_consumers_namespace_created`.
  *
- * With `after`, only rows older than the cursor, in a form both engines start
- * the index range from. PostgreSQL takes no ordered range from an `OR`, so
- * `created_at <= ?` repeats what the `OR` already says; without it, every page
- * would read all newer rows again. MySQL would do so with a row comparison.
+ * With `after`, only rows older than the cursor, in a form from which both
+ * engines start the index range at its `created_at`. PostgreSQL takes no ordered
+ * range from an `OR`, so `created_at <= ?` repeats what the `OR` already says;
+ * without it, every page would read all newer rows again. It still skips newer
+ * rows of the same millisecond one by one. MySQL would read all newer rows again
+ * with a row comparison.
  *
  * Parameters: the namespace, then with `after` the cursor's `created_at` three
  * times and its id, then the limit. Exported for the smoke suite.
