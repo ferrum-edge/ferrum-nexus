@@ -2938,11 +2938,15 @@ configuration probe uses `EmailService.sendTest` inline.
 ### Priority at each claim
 
 Due pending rows are claimed by highest priority first: verification and
-password-reset/recovery messages are high (`2`), routine notifications normal
-(`1`), and new campaigns low (`0`). Within a lane the order is earliest
-`next_attempt_at` (null first), oldest `created_at`, then ascending id. A retry
-keeps its lane and becomes eligible only when its backoff is due; sent and
-failed rows are never claimed.
+password-reset/recovery messages are high (`2`), routine notifications and the
+email copies of a platform broadcast normal (`1`), and new campaigns low (`0`).
+Within a lane the order is earliest `next_attempt_at` (null first), oldest
+`created_at`, then ascending id. A retry keeps its lane and becomes eligible
+only when its backoff is due; sent and failed rows are never claimed.
+
+Each poll sends at most 20 messages, so one instance sends at most 240 a minute.
+Normal mail queued after a large broadcast waits behind it: 5,000 copies take 20
+minutes or more.
 
 The worker claims one message at a time. Security mail queued during a campaign
 send passes the remaining queued campaign rows at the next claim, after the

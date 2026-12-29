@@ -1205,10 +1205,12 @@ service ──enqueue──> email_outbox(pending) ──claim──> sending �
   so two workers never claim the same row.
 - Claims choose the highest `priority` among due pending rows: verification
   (registration and resend) and password recovery are high (`2`), other
-  transactional notifications normal (`1`), and new campaigns low (`0`). Within
-  a lane, the earliest due time comes first (null first), then oldest creation
-  time and ascending id. The worker claims one message at a time, so security
-  mail arriving during a campaign send is considered at the next claim. It
+  transactional notifications and the email copies of a platform broadcast
+  normal (`1`), and new campaigns low (`0`). A poll claims at most 20 messages
+  (`OUTBOX_BATCH_SIZE`). Within a lane, the earliest due time comes first (null
+  first), then oldest creation time and ascending id. The worker claims one
+  message at a time, so security mail arriving during a campaign send is
+  considered at the next claim. It
   cannot preempt active SMTP, bypass backoff or eliminate polling/relay delay.
   Continuous high-priority traffic can delay lower lanes.
 - `email_outbox.priority` defaults to normal (`1`) in the base schema; the

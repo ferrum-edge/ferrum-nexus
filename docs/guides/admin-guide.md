@@ -643,6 +643,11 @@ email** to queue an email too. The audience picker works as in [mass
 email](#audience); use **All administrative roles** for an incident, because
 ticking only Admin leaves out every super admin.
 
+The emails share a queue with routine notifications, and one Nexus instance
+sends at most 240 a minute. After a broadcast to 5,000 people, access,
+credential and message emails can arrive 20 minutes late or more. Verification
+and password-reset emails go first.
+
 Limits, checked before anything is written:
 
 - `NEXUS_MAX_BROADCAST_RECIPIENTS` (default 5000) per broadcast;
