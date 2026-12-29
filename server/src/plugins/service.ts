@@ -40,9 +40,10 @@
  * No Edge transaction spans these writes and the store, so `set` and `remove`
  * build an undo stack exactly as `publish` and `update` do, and the
  * `api_plugins` row is written **last, inside** that compensated block. A store
- * failure therefore cannot leave a plugin running on the gateway that the portal
- * has no row for — which for `request_termination` would mean an API stuck
- * returning 503 with nothing in the UI to turn it off.
+ * failure therefore undoes the gateway writes too, rather than leaving a plugin
+ * running that the portal has no row for — which for `request_termination` would
+ * mean an API stuck returning 503 with nothing in the UI to turn it off. An undo
+ * step can fail as well; the rollback row below says so.
  *
  * Every undo step is registered **before** the gateway write it undoes (see
  * `edge-plugins.ts`), because a write Edge applied and could not acknowledge

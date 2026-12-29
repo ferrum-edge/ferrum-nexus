@@ -116,10 +116,11 @@
  * therefore cover neither the listen-path cutover nor the store commit below,
  * and an interrupted publish could still need repair. So `publish` creates the
  * proxy, then each plugin config, and **rolls back what it created** if any
- * step fails (delete the plugin configs, then the proxy) before rethrowing. The
- * Nexus rows are written last but *inside* that same compensated block, in one
- * store transaction, so a store failure cannot leave a live proxy the portal has
- * no row for. `update` uses the same technique with an explicit undo stack, and
+ * step fails (delete the proxy, then any plugin config left) before rethrowing.
+ * The Nexus rows are written last but *inside* that same compensated block, in
+ * one store transaction, so a store failure takes the live proxy down again. The
+ * withdrawal is best effort: a proxy it could not delete keeps its plugins and is
+ * named in the rollback row. `update` uses an explicit undo stack, and
  * `updateSpec` moves the gateway before the revision becomes current.
  *
  * Where a step genuinely cannot be made atomic, the failure is arranged to land

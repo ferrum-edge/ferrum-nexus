@@ -3400,13 +3400,14 @@ No Edge transaction covers a whole Nexus operation. `POST /batch` creates new
 consumers, upstreams, proxies and plugin configs together, but it takes no
 API-spec import, update or delete (moving a new proxy to its listen path is an
 update), and it cannot include the Nexus database. Operations that touch several
-gateway objects (publish, API `PATCH`, spec revision) therefore register an undo
-step **before** each write and replay them in reverse if a later step fails. A
-write that timed out may still have applied, so undo steps are idempotent and
-scoped to the fields their step wrote. They live in the memory of the process
-doing the operation: if it stops partway, nothing replays them, and the gateway
-may need a repair by hand. Only enforcement conversions and gateway restores keep
-a durable [recovery journal](#gateway-recovery-journals).
+gateway objects therefore undo their writes if a later step fails. A failed
+publish deletes the proxy it created, then any plugin config left. An API `PATCH`
+or a spec revision registers an undo step **before** each write and replays them
+in reverse. A write that timed out may still have applied, so undo steps are
+idempotent and scoped to the fields their step wrote. All of this runs in the
+process doing the operation: if it stops partway, nothing undoes its writes, and
+the gateway may need a repair by hand. Only enforcement conversions and gateway
+restores keep a durable [recovery journal](#gateway-recovery-journals).
 
 An undo step that fails does not raise (it would hide the original error). It
 logs at `error` and writes an audit row on a best-effort basis: when the
