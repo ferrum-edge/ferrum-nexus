@@ -113,7 +113,7 @@ import { approvalGroupsForIdentity } from '../access/approval-groups.js';
 import { AuditAction, type AuditService } from '../audit/service.js';
 import type { NexusConfig } from '../config/index.js';
 import { assertAclGroupCap, canonicalConsumerLockKey } from '../credentials/consumers.js';
-import type { ApiProxyReference, NexusStore, UserRecord } from '../db/store.js';
+import type { ApiProxyReference, ConsumerRecord, NexusStore, UserRecord } from '../db/store.js';
 import type { FerrumAdminClient } from '../ferrum-admin/index.js';
 import { edgeUnavailable, forbidden, validationFailed } from '../lib/errors.js';
 import { nowIso } from '../lib/ids.js';
@@ -271,15 +271,11 @@ export function createGatewayReconciliationService(
     bound: number,
   ): Promise<GatewayReferenceScan> {
     const result = emptyScan();
-    // A consumer provisioned during the walk shifts the offset pages by one, so
-    // the next page can repeat a row; counted twice, it would be repaired twice.
-    const seen = new Set<Uuid>();
-    let offset = 0;
+    let before: ConsumerRecord | undefined;
     for (;;) {
-      const page = await store.consumers.list({ namespace }, { limit: MAX_PAGE_SIZE, offset });
-      for (const row of page.items) {
-        if (seen.has(row.id)) continue;
-        seen.add(row.id);
+      const limit = Math.min(MAX_PAGE_SIZE, bound + 1 - result.checked);
+      const page = await store.consumers.listReferences({ namespace, limit, before });
+      for (const row of page) {
         if (result.checked >= bound) {
           // Stopped at the bound rather than at the end of the table, which is
           // exactly what `complete: false` has to say.
@@ -297,8 +293,8 @@ export function createGatewayReconciliationService(
           ferrum_username: row.ferrum_username,
         });
       }
-      offset += page.items.length;
-      if (page.items.length === 0 || offset >= page.total) return result;
+      if (page.length < limit) return result;
+      before = page.at(-1);
     }
   }
 
@@ -306,7 +302,7 @@ export function createGatewayReconciliationService(
    * Walk the stored proxy references of this namespace, newest API first.
    *
    * The store returns only APIs that name a proxy — one that does not has no
-   * reference to be orphaned — and the walk reads at most one reference past
+   * reference to be orphaned — and either walk reads at most one reference past
    * `bound`. That extra row is never probed; it is how the pass knows it
    * stopped at the bound rather than at the end.
    */

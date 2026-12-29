@@ -3161,6 +3161,51 @@ function runSmokeSuite(label: string, makeStore: () => Promise<SmokeTarget>): vo
       assert.equal(await store.consumers.delete(other.id), true);
     });
 
+    it('consumers: listReferences pages one namespace, newest first, past a deletion', async () => {
+      const namespace = `refs-${newId().slice(0, 8)}`;
+      const seed = async (
+        createdAt: string,
+        overrides: { id?: string; namespace?: string } = {},
+      ) => {
+        const user = await makeUser();
+        return store.consumers.create({
+          user_id: user.id,
+          namespace,
+          ferrum_consumer_id: newId(),
+          ferrum_username: `nexus-user-${user.id}`,
+          created_at: createdAt,
+          ...overrides,
+        });
+      };
+
+      const [lowId, highId] = [newId(), newId()].sort() as [string, string];
+      const oldest = await seed(isoInSeconds(-90));
+      const at = isoInSeconds(-60);
+      const low = await seed(at, { id: lowId });
+      const high = await seed(at, { id: highId });
+      const newest = await seed(isoInSeconds(-10));
+      await seed(isoInSeconds(-5), { namespace: `${namespace}-other` });
+
+      const expected = [newest, high, low, oldest];
+      assert.deepEqual(await store.consumers.listReferences({ namespace, limit: 50 }), expected);
+
+      // Two at a time, so a page ends inside the tie. A row of the first page is
+      // deleted before the second is read: none of the rest may be skipped.
+      const first = await store.consumers.listReferences({ namespace, limit: 2 });
+      assert.deepEqual(first, [newest, high]);
+      assert.equal(await store.consumers.delete(newest.id), true);
+      const second = await store.consumers.listReferences({
+        namespace,
+        limit: 2,
+        before: first.at(-1),
+      });
+      assert.deepEqual(second, [low, oldest]);
+      assert.deepEqual(
+        await store.consumers.listReferences({ namespace, limit: 2, before: second.at(-1) }),
+        [],
+      );
+    });
+
     it('credentials: unique fingerprints, consumer ordering and rotation links', async () => {
       const user = await makeUser();
       const first = await store.credentials.create({

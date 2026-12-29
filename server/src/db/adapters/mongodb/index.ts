@@ -3676,6 +3676,23 @@ class MongoStore implements NexusStore {
       );
     },
 
+    listReferences: async (options) => {
+      const query: Record<string, unknown> = { namespace: options.namespace };
+      const cursor = options.before;
+      if (cursor) {
+        query.$or = [
+          { created_at: { $lt: cursor.created_at } },
+          { created_at: cursor.created_at, _id: { $lt: cursor.id } },
+        ];
+      }
+      const docs = await this.col(COLLECTIONS.consumers)
+        .find(query as Filter<NexusDoc>, this.opts)
+        .sort(NEWEST_FIRST)
+        .limit(page(options).limit)
+        .toArray();
+      return docs.map((doc) => mapConsumer(doc as Row));
+    },
+
     delete: async (id) =>
       (await this.col(COLLECTIONS.consumers).deleteOne({ _id: id }, this.opts)).deletedCount > 0,
   };

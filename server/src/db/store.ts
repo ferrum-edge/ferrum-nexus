@@ -1517,6 +1517,15 @@ export interface CredentialRepo {
   delete(id: Uuid): Promise<boolean>;
 }
 
+/** Options for {@link ConsumerRepo.listReferences}. */
+export interface ConsumerReferenceOptions {
+  namespace: string;
+  /** Page size; clamped to `[1, MAX_PAGE_SIZE]`. */
+  limit: number;
+  /** Only rows strictly older than this one. */
+  before?: Pick<ConsumerRecord, 'created_at' | 'id'>;
+}
+
 /** Cache of the Nexus-user → Edge-consumer mapping, one row per user per namespace. */
 export interface ConsumerRepo {
   create(input: CreateInput<ConsumerRecord>): Promise<ConsumerRecord>;
@@ -1536,6 +1545,12 @@ export interface ConsumerRepo {
   findByFerrumId(ferrumConsumerId: string): Promise<ConsumerRecord | null>;
   update(id: Uuid, patch: UpdateInput<ConsumerRecord>): Promise<ConsumerRecord | null>;
   list(filter: ConsumerFilter, options?: ListOptions): Promise<Paginated<ConsumerRecord>>;
+  /**
+   * The consumer mappings of one namespace, newest first by `(created_at, id)`,
+   * without a total. Read on with `before` set to the last row returned: unlike
+   * offset pages, a row deleted meanwhile cannot shift another past the walk.
+   */
+  listReferences(options: ConsumerReferenceOptions): Promise<ConsumerRecord[]>;
   delete(id: Uuid): Promise<boolean>;
 }
 
