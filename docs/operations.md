@@ -3482,7 +3482,7 @@ consumers, upstreams, proxies and plugin configs together, but it takes no
 API-spec import, update or delete (moving a new proxy to its listen path is an
 update), and it cannot include the Nexus database. Operations that touch several
 gateway objects therefore undo their writes if a later step fails. A failed
-publish deletes the proxy it created, then any plugin config left. An API `PATCH`
+publish tries to delete the proxy it created, then any plugin config left. An API `PATCH`
 or a spec revision registers an undo step **before** each change to the API's
 proxy, plugins or specification and replays them in reverse. The MCP group that
 turning agents on adds to existing grantees' consumers stays; an

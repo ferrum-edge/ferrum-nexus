@@ -25,8 +25,8 @@ releases. A limitation that is lifted is removed here in the same change.
   update or delete, and no Edge transaction can include the Nexus database. Nexus
   therefore makes its gateway writes one by one: an API `PATCH` or a spec revision
   registers an undo step before each change to the API's proxy, plugins or specification
-  and replays them if a later step fails, and a failed publish deletes what it created.
-  MCP groups added to existing grantees when agents are turned on stay. Only the
+  and replays them if a later step fails, and a failed publish tries to delete what it
+  created. MCP groups added to existing grantees when agents are turned on stay. Only the
   process doing the operation can undo its writes. If it stops partway (a crash, a
   killed pod, a deploy), the gateway can be left partly changed until an operator
   compares it with the catalog. The audit trail does not always show this. Spec
