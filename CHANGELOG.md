@@ -20,8 +20,8 @@ notes remain at their respective git tags.
   did not cover every reference, and offers super admins **Check and repair all**,
   which covers them all. It used to show nothing, or call every reference live. A
   re-check that fails while an API awaits a restore is now shown as an error (#940).
-- The CAPTCHA settings form asks for a secret key on a provider change also while
-  CAPTCHA is off, when one is stored. The server refused the save before.
+- The CAPTCHA settings form asks for a secret key when you move to another vendor
+  while one is stored, also with CAPTCHA off. The server refused the save before.
   `GET /api/admin/settings` has a new field, `captcha.secret_unreadable`, for a
   stored secret that the current `NEXUS_SECRET_KEY` does not open (#927).
 - The Viewers tab of a retired API says who can still read it. It used to say that

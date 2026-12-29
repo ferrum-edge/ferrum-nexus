@@ -682,9 +682,9 @@ export function RegistrationCard({ settings }: { settings: AdminSettingsResponse
  * been solved, and a failed save drops the spent token rather than offering it
  * again.
  *
- * Changing the provider while a secret is stored also requires typing one, even
- * with CAPTCHA off: the stored one belongs to the previous vendor, and the server
- * refuses to replay it against another.
+ * Moving to another vendor while a secret is stored also requires typing one,
+ * even with CAPTCHA off: the stored one belongs to the previous vendor, and the
+ * server refuses to replay it against another.
  *
  * Exported for its test.
  */
@@ -709,8 +709,8 @@ export function CaptchaCard({ settings }: { settings: AdminSettingsResponse }): 
   // write) must not make this card ask for a challenge the server would not.
   const storedSiteKey = settings.captcha.site_key?.trim() ?? '';
   // The stored secret was issued by the stored provider, so the server refuses
-  // a provider move that does not bring its own secret rather than replaying
-  // the old one against the new vendor — with CAPTCHA off too, because the next
+  // a move to another vendor that does not bring its own secret rather than
+  // replaying the old one there — with CAPTCHA off too, because the next
   // activation would replay it.
   const secretStored = settings.captcha.secret_set || settings.captcha.secret_unreadable;
   const providerChangeNeedsSecret =

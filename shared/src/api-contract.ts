@@ -1426,8 +1426,7 @@ export interface CaptchaAdminSettings {
   secret_set: boolean;
   /**
    * True when a secret is stored that the server's `NEXUS_SECRET_KEY` does not
-   * open. `secret_set` is false then, but the secret still belongs to the stored
-   * provider, so a provider change needs a new one.
+   * open. `secret_set` is false then.
    */
   secret_unreadable: boolean;
   /**
