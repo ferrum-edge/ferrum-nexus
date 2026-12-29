@@ -7344,9 +7344,10 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
    * Neither half is "every credential of that type in the namespace": an API
    * published with `requestable: false` carries no `access_control` plugin and
    * is callable by any authenticated consumer, but those callers are not
-   * enumerable per API and their keys serve every other open API too. Such a
-   * swap is therefore never refused; `provider-guide.md` says so, and says to
-   * announce it.
+   * enumerable per API and their keys serve every other open API too. They are
+   * neither counted nor notified; `provider-guide.md` says so, and says to
+   * announce the change. A grant approved before the gate was turned off is
+   * still active, so its holder is a grantee here like any other.
    */
   async function authSwapImpact(api: ApiRecord): Promise<AuthSwapImpact> {
     const type = CREDENTIAL_TYPE_FOR_PLUGIN[api.auth_plugin];
