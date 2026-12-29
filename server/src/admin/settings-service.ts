@@ -526,6 +526,7 @@ export function createSettingsService(deps: SettingsServiceDeps): SettingsServic
       // from the administrator who has to re-enter it (#832), as
       // `smtp.password_set` already does not (#342).
       secret_set: secret.state === 'value',
+      secret_unreadable: secret.state === 'unreadable',
       // Environment, not storage: an administrator reading a block that says
       // `enabled: true` has to be able to see that the server is not acting on
       // it, rather than concluding the portal ignores its own settings.

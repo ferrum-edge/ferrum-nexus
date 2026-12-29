@@ -1276,6 +1276,7 @@ whether one is stored.
     "provider": "none",
     "site_key": null,
     "secret_set": false,
+    "secret_unreadable": false,
     "enforcement": "enforced"
   },
   "smtp": {
@@ -1297,6 +1298,8 @@ whether one is stored.
 
 - `gateway.public_url` is the stored override, else `FERRUM_GATEWAY_PUBLIC_URL`,
   else `null`.
+- `captcha.secret_unreadable` is `true` when a secret is stored but the server's
+  `NEXUS_SECRET_KEY` does not open it; `secret_set` is `false` then.
 - `captcha.enforcement` (`enforced` \| `disabled`) mirrors the server's
   `NEXUS_CAPTCHA_ENFORCEMENT` and cannot be set through the API. `disabled` is
   the operator's break-glass switch: register and login skip verification and

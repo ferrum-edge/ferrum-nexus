@@ -1482,8 +1482,8 @@ before `v0.6.0` wrote, is refused by reads and by `rotate-secret-key` alike, so
 it can never be laundered into a bound blob.
 
 All are **write-only over HTTP**: set through `PUT /api/admin/settings` (or
-`PUT /api/admin/sso`), never returned. Responses expose only `password_set` /
-`secret_set` / `client_secret_set` booleans. The
+`PUT /api/admin/sso`), never returned. Responses expose only the `password_set`,
+`secret_set`, `secret_unreadable` and `client_secret_set` booleans. The
 `admin.settings_update` row records changed key **names** and SMTP
 password-source changes, never values.
 

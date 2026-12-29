@@ -1422,8 +1422,14 @@ export interface CaptchaAdminSettings {
   enabled: boolean;
   provider: CaptchaProvider;
   site_key: string | null;
-  /** True when an encrypted secret is stored; the value itself is never returned. */
+  /** True when a usable secret is stored; the value itself is never returned. */
   secret_set: boolean;
+  /**
+   * True when a secret is stored that the server's `NEXUS_SECRET_KEY` does not
+   * open. `secret_set` is false then, but the secret still belongs to the stored
+   * provider, so a provider change needs a new one.
+   */
+  secret_unreadable: boolean;
   /**
    * Whether the server acts on the block above, from `NEXUS_CAPTCHA_ENFORCEMENT`.
    *

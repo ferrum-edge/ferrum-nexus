@@ -665,8 +665,9 @@ export function CaptchaCard({ settings }: { settings: AdminSettingsResponse }): 
   // a provider move that does not bring its own secret rather than replaying
   // the old one against the new vendor — with CAPTCHA off too, because the next
   // activation would replay it.
+  const secretStored = settings.captcha.secret_set || settings.captcha.secret_unreadable;
   const providerChangeNeedsSecret =
-    (enabled || (settings.captcha.secret_set && provider !== 'none')) &&
+    (enabled || (secretStored && provider !== 'none')) &&
     provider !== settings.captcha.provider &&
     trimmedSecretKey === '';
   const captchaIncomplete =
