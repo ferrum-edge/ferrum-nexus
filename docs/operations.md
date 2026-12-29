@@ -3483,8 +3483,11 @@ API-spec import, update or delete (moving a new proxy to its listen path is an
 update), and it cannot include the Nexus database. Operations that touch several
 gateway objects therefore undo their writes if a later step fails. A failed
 publish deletes the proxy it created, then any plugin config left. An API `PATCH`
-or a spec revision registers an undo step **before** each write and replays them
-in reverse. A write that timed out may still have applied, so undo steps are
+or a spec revision registers an undo step **before** each change to the API's
+proxy, plugins or specification and replays them in reverse. The MCP group that
+turning agents on adds to existing grantees' consumers stays; an
+`access.mcp_enroll` audit row precedes each addition. A write that timed out may
+still have applied, so undo steps are
 idempotent and scoped to the fields their step wrote. All of this runs in the
 process doing the operation: if it stops partway, nothing undoes its writes, and
 the gateway may need a repair by hand. Only enforcement conversions and gateway

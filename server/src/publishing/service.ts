@@ -3989,11 +3989,12 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
           await assertUpstreamAllowed(patchedUpstream, upstreamPolicy);
         }
 
-        // No Edge transaction spans these updates, so every gateway mutation below
-        // records the call that undoes it. Any later failure — the next plugin
-        // call, or the Nexus row update itself — unwinds them in reverse, so a
-        // half-applied PATCH never leaves the gateway in a shape the portal does
-        // not describe.
+        // No Edge transaction spans these updates, so every change below to the
+        // API's proxy, plugins and specification records the call that undoes it.
+        // Any later failure — the next plugin call, or the Nexus row update
+        // itself — unwinds them in reverse. MCP enrollment is the exception: the
+        // groups it adds to grantees' consumers stay, each named beforehand by an
+        // `access.mcp_enroll` row.
         //
         // **Registration happens before the write it undoes**, never after it
         // returns: a rejected Edge promise is not proof the write did not
