@@ -7,6 +7,26 @@ notes remain at their respective git tags.
 
 ## [Unreleased]
 
+### Fixed
+
+- The gateway repair checks every stored reference. It used to stop at
+  `NEXUS_GATEWAY_RECONCILE_SAMPLE`, so on a larger portal the older orphaned
+  references were never repaired, and one named in the request was reported as not
+  orphaned (#940).
+- The gateway repair answers `502 EDGE_UNAVAILABLE` when it cannot read the gateway
+  during its initial scan, also while an API awaits a restore. It used to answer
+  `200` without repairing anything (#934).
+- The admin settings page says when a gateway reference check found no orphan but
+  did not cover every reference, and offers super admins **Check and repair all**,
+  which covers them all. It used to show nothing, or call every reference live. A
+  re-check that fails while an API awaits a restore is now shown as an error (#940).
+- The CAPTCHA settings form asks for a secret key on a provider change also while
+  CAPTCHA is off, when one is stored. The server refused the save before.
+  `GET /api/admin/settings` has a new field, `captcha.secret_unreadable`, for a
+  stored secret that the current `NEXUS_SECRET_KEY` does not open (#927).
+- The Viewers tab of a retired API says who can still read it. It used to say that
+  every signed-in user, or anyone with the link, could (#935).
+
 ## [1.5.0] - 2026-12-29
 
 `v1.5.0` is a minor release of Ferrum Nexus on the 1.x line. It is paired
