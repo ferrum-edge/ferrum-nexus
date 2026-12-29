@@ -562,11 +562,11 @@ export function createSettingsService(deps: SettingsServiceDeps): SettingsServic
    *
    * 1. **Completeness** — an enabled configuration needs a real provider, a
    *    site key and a usable secret (`400 VALIDATION_FAILED`). Moving
-   *    `provider` while CAPTCHA is (or becomes) on additionally requires a
-   *    `secret_key` in the same patch: a stored secret belongs to the vendor
-   *    that issued it, and replaying it against another vendor's `siteverify`
-   *    would disclose a write-only credential to a third party the operator
-   *    never chose. `smtp` applies the same rule to a connection change.
+   *    `provider` to another vendor while a secret is stored requires a
+   *    `secret_key` in the same patch, on or off: a stored secret belongs to
+   *    the vendor that issued it, and replaying it against another vendor's
+   *    `siteverify` would disclose a write-only credential to a third party the
+   *    operator never chose. `smtp` applies the same rule to a connection change.
    * 2. **The activation self-test** — turning CAPTCHA on, or moving its
    *    provider, site key or secret while it is on, makes every password login
    *    demand a token, so the patch has to carry one the *new* configuration

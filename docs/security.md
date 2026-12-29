@@ -1886,9 +1886,11 @@ needs no token. Also:
 
 - For hCaptcha, whose secrets can cover many sites, the pending `site_key` is
   sent as `sitekey` so a token from another site is refused.
-- Changing `provider` while enabled requires a new `secret_key` in the same
-  patch (`400 VALIDATION_FAILED`), so a stored secret is never sent to a
-  different vendor. SMTP applies the same rule to a connection change.
+- While a secret is stored, changing `provider` to another vendor requires a
+  `secret_key` in the same patch (`400 VALIDATION_FAILED`), whether CAPTCHA is on
+  or off, so a stored secret is never sent to a different vendor. `null` clears
+  the stored secret, which is accepted only while CAPTCHA is off. SMTP applies
+  the same rule to a connection change.
 - The write is a compare-and-swap: if the stored CAPTCHA settings changed since
   the self-test, the patch is `409 CONFLICT`.
 
