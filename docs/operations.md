@@ -2109,6 +2109,22 @@ it. The gateway answers nothing for the few seconds its container is replaced.
 To roll back, restore the paired backup as described below, and check out and
 build the old release in the same way.
 
+#### Migrations after v1.5.0 (unreleased)
+
+The next release adds one migration. It only adds an index; no row changes.
+
+| Migration                         | Adds                                                              | Used by                                          |
+| --------------------------------- | ----------------------------------------------------------------- | ------------------------------------------------ |
+| `018_consumers_namespace_created` | `ix_consumers_namespace_created` on `consumers`, on every backend | the pages of the gateway reconciliation's checks |
+
+The new server refuses to start on an existing database until the migrate command
+has run ([Upgrading Nexus](#upgrading-nexus)). `v1.5.0` refuses a database that has
+this migration, so going back needs the backup. The build blocks writes and needs
+working space as described for the [migrations in v1.5.0](#migrations-in-v150), here
+on `consumers`. With one million consumers, it took less than two seconds on
+PostgreSQL and MySQL test servers with data in memory, and the finished index takes
+about 90 MB. Expect longer on slow disks.
+
 #### Migrations in v1.5.0
 
 `v1.5.0` adds the first two migrations since the 1.0 baseline. Both only add an

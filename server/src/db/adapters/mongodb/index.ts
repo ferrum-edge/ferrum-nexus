@@ -1550,6 +1550,16 @@ export const MONGO_MIGRATIONS: readonly MongoMigrationStep[] = [
   // `ux_api_specs_seq` indexes. The id is recorded because every backend ships
   // the same ones.
   { id: '017_api_specs_rolled_back_from_index', indexes: [] },
+  {
+    id: '018_consumers_namespace_created',
+    indexes: [
+      {
+        collection: COLLECTIONS.consumers,
+        name: 'ix_consumers_namespace_created',
+        key: { namespace: 1, created_at: -1, _id: -1 },
+      },
+    ],
+  },
 ];
 
 /**
