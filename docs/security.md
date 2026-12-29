@@ -1886,7 +1886,7 @@ needs no token. Also:
 
 - For hCaptcha, whose secrets can cover many sites, the pending `site_key` is
   sent as `sitekey` so a token from another site is refused.
-- While a secret is stored, changing `provider` to another vendor requires a
+- While a secret is stored, changing `provider` to anything but `none` requires a
   `secret_key` in the same patch (`400 VALIDATION_FAILED`), whether CAPTCHA is on
   or off, so a stored secret is never sent to a different vendor. `null` clears
   the stored secret, which is accepted only while CAPTCHA is off. SMTP applies

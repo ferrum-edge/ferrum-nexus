@@ -629,9 +629,9 @@ export function RegistrationCard({ settings }: { settings: AdminSettingsResponse
  * been solved, and a failed save drops the spent token rather than offering it
  * again.
  *
- * Changing the provider also requires typing a secret key: the stored one
- * belongs to the previous vendor, and the server refuses to replay it against
- * another.
+ * Changing the provider while a secret is stored also requires typing one, even
+ * with CAPTCHA off: the stored one belongs to the previous vendor, and the server
+ * refuses to replay it against another.
  *
  * Exported for its test.
  */
@@ -657,9 +657,12 @@ export function CaptchaCard({ settings }: { settings: AdminSettingsResponse }): 
   const storedSiteKey = settings.captcha.site_key?.trim() ?? '';
   // The stored secret was issued by the stored provider, so the server refuses
   // a provider move that does not bring its own secret rather than replaying
-  // the old one against the new vendor.
+  // the old one against the new vendor — with CAPTCHA off too, because the next
+  // activation would replay it.
   const providerChangeNeedsSecret =
-    enabled && provider !== settings.captcha.provider && trimmedSecretKey === '';
+    (enabled || (settings.captcha.secret_set && provider !== 'none')) &&
+    provider !== settings.captcha.provider &&
+    trimmedSecretKey === '';
   const captchaIncomplete =
     enabled &&
     (provider === 'none' || !trimmedSiteKey || (!secretKey.trim() && !settings.captcha.secret_set));
@@ -757,7 +760,7 @@ export function CaptchaCard({ settings }: { settings: AdminSettingsResponse }): 
           value={secretKey}
           disabled={!canSuperAdmin}
           onChange={(event) => setSecretKey(event.target.value)}
-          hint="Leave blank to keep the stored value."
+          hint="Leave blank to keep the stored value. A new provider needs its own."
         />
         {captchaIncomplete ? (
           <div className="md:col-span-2">
@@ -769,8 +772,8 @@ export function CaptchaCard({ settings }: { settings: AdminSettingsResponse }): 
         {!captchaIncomplete && providerChangeNeedsSecret ? (
           <div className="md:col-span-2">
             <FormNotice tone="danger">
-              Enter the secret key for the new provider. The stored one was issued by the previous
-              provider and is never sent to another vendor.
+              Enter the secret key for the new provider. The stored one is not reused after a
+              provider change, so it is never sent to another vendor.
             </FormNotice>
           </div>
         ) : null}

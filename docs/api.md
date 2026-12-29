@@ -1342,11 +1342,11 @@ otherwise the whole patch is `400 VALIDATION_FAILED`. The audit row records
   key and a usable secret (sent now or already stored). Disable CAPTCHA in the
   same patch before clearing a required key; an unreadable stored secret must
   be replaced first.
-- While a secret is stored, changing `provider` to another vendor needs a
+- While a secret is stored, changing `provider` to anything but `none` needs a
   `secret_key` in the same request, whether CAPTCHA is on or off, so a stored
-  secret is never sent to another vendor. While CAPTCHA is off, `null` is
-  accepted and clears the stored secret. Changing to `none` needs no secret and
-  keeps the stored one.
+  secret is never sent to another vendor. Going from `none` back to the same
+  vendor counts as a change. While CAPTCHA is off, `null` is accepted and clears
+  the stored secret. Changing to `none` needs no secret and keeps the stored one.
 
 **Activation self-test.** A patch that turns CAPTCHA on, or changes `provider`,
 `site_key` or `secret_key` while it is on, must carry a `captcha_token` solved

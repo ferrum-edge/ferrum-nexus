@@ -562,7 +562,7 @@ export function createSettingsService(deps: SettingsServiceDeps): SettingsServic
    *
    * 1. **Completeness** — an enabled configuration needs a real provider, a
    *    site key and a usable secret (`400 VALIDATION_FAILED`). Moving
-   *    `provider` to another vendor while a secret is stored requires a
+   *    `provider` to anything but `none` while a secret is stored requires a
    *    `secret_key` in the same patch, on or off: a stored secret belongs to
    *    the vendor that issued it, and replaying it against another vendor's
    *    `siteverify` would disclose a write-only credential to a third party the
