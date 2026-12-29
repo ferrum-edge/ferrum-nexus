@@ -2603,8 +2603,8 @@ the same proxy, in which case Nexus reports it in
   and `confirm_field`, plus `outgoing_auth_configs_remaining` when an operator
   config would keep accepting the old credentials. Resend with
   `confirm_access_disruption: true` to proceed. This holds with
-  `requestable: false` too: grants approved before the gate was turned off still
-  count. Callers without a grant are not counted.
+  `requestable: false` too, for grants approved before the gate was turned off.
+  Callers without a grant are not counted.
 - Grantee credentials are **not** revoked — they still work on their other APIs
   of that flavour; each grantee is notified to issue a credential of the new
   flavour. The API's own `nexus-test-<api_id>` credentials are revoked. One

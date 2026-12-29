@@ -7353,7 +7353,7 @@ export function createPublishingService(deps: PublishingServiceDeps): Publishing
    * enumerable per API and their keys serve every other open API too. They are
    * neither counted nor notified; `provider-guide.md` says so, and says to
    * announce the change. A grant approved before the gate was turned off is
-   * still active, so its holder is a grantee here like any other.
+   * still active, so it is read here like any other.
    */
   async function authSwapImpact(api: ApiRecord): Promise<AuthSwapImpact> {
     const type = CREDENTIAL_TYPE_FOR_PLUGIN[api.auth_plugin];

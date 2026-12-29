@@ -717,7 +717,8 @@ Tell your callers and agree a window before you switch.
 If **Require an approved access request** is off, callers without a grant are
 not counted and not notified, because there is no list of them. Announce the
 change yourself. Accounts you approved before you turned the setting off still
-have a grant, so they count and are notified as above.
+have a grant: they are notified, and count if they hold a live credential of the
+old type.
 
 ---
 
