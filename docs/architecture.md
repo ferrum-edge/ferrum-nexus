@@ -51,11 +51,11 @@ Every change must keep three rules true:
    own input.** `ferrum-admin/client.ts` logs every Edge error body except for
    non-GET `/consumers` writes, which can carry show-once credential material,
    and [a few other calls](edge-response-contracts.md#omitted-error-content);
-   those log only method, path and status. A validation refusal (`400`,
-   `409`, `422`) is echoed in `details.gateway_message`; an API-spec
-   parse/validation failure becomes `EDGE_REJECTED_SPEC` with a bounded summary.
-   `401`, `403` and `5xx` are never echoed. `classify()` is the only place this
-   is decided.
+   those log only method, path and status and return fixed errors. For the
+   rest, a validation refusal (`400`, `409`, `422`) is echoed in
+   `details.gateway_message`; an API-spec parse/validation failure becomes
+   `EDGE_REJECTED_SPEC` with a bounded summary. `401`, `403` and `5xx` are never
+   echoed. `classify()` is the only place this is decided.
 
 The public reads are `GET /api/health`, `GET /api/health/edge`,
 `GET /api/auth/captcha`, `GET /api/auth/sso` (the login policy and the enabled
@@ -406,7 +406,7 @@ the same deadline. Writes are never replayed. See
 | --------------------- | ---- | -------------------------------------------------------------------------------------------- |
 | `EDGE_UNAVAILABLE`    | 502  | DNS, connect, TLS, socket or timeout. A write may already have reached the gateway.          |
 | `EDGE_ERROR`          | 502  | The gateway refused the request.                                                             |
-| `EDGE_REJECTED_SPEC`  | 400  | An API-spec write failed Edge's parse/validation (4xx, excluding 401/403).                   |
+| `EDGE_REJECTED_SPEC`  | 400  | An unconditional API-spec write failed Edge's parse/validation (4xx, excluding 401/403).     |
 | `EDGE_PROTOCOL_ERROR` | 502  | An invalid HTTP/JSON response, including malformed UTF-8. Diagnostics carry status + reason. |
 
 A `503` with `applied: false` means the write **is durable** but not yet live.

@@ -3655,9 +3655,10 @@ and status (`…; response content was omitted`) and return fixed classification
 with safe status details. For other endpoints, `401`, `403` and `5xx` response
 text is only in the log.
 
-Spec parse or validation rejections from Edge are `400 EDGE_REJECTED_SPEC` with
-`details.gateway_message` and `details.gateway_code`; the full gateway response
-is logged as `gateway_response`. A request-serialization bug logs `Ferrum Edge
+Outside those calls, spec parse or validation rejections from Edge are
+`400 EDGE_REJECTED_SPEC` with `details.gateway_message` and
+`details.gateway_code`; the full gateway response is logged as
+`gateway_response`. A request-serialization bug logs `Ferrum Edge
 Admin API request serialization failed` and returns `500 INTERNAL`; it does not
 mean the gateway is down.
 

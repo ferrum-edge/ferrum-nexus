@@ -27,7 +27,10 @@
  *
  * Credential writes to `/consumers` carry show-once material; their Edge error
  * bodies are untrusted and are never logged or returned, and the two rules
- * above do not apply to them. Every other endpoint keeps the behaviour above.
+ * above do not apply to them. The same holds for the consumer verification,
+ * deployment-snapshot and egress-policy reads and for the conditional
+ * deployment writes, so a spec refused there is no `EDGE_REJECTED_SPEC`. Every
+ * other endpoint keeps the behaviour above.
  *
  * A `503` carrying `applied: false` is a special case worth knowing about: the
  * write **is durable**, it just is not live yet. It surfaces as `EDGE_ERROR`

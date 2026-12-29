@@ -211,8 +211,9 @@ repeated per endpoint:
   characters, also repeated in `message`. A `401`, `403` or `5xx` from the
   gateway stays opaque; its text only reaches the server log.
 - `EDGE_REJECTED_SPEC` covers an API-spec write (publish, spec revision,
-  enforcement conversion) that Edge rejects with a 4xx `Spec parse failed` or
-  `Spec validation failed` (401/403 remain `EDGE_ERROR`). `details` carries the
+  enforcement conversion; not the conditional replace among the calls above) that
+  Edge rejects with a 4xx `Spec parse failed` or `Spec validation failed`
+  (401/403 remain `EDGE_ERROR`). `details` carries the
   upstream `status`, `gateway_message` and, when Edge supplies one,
   `gateway_code`, each capped at 500 characters. The full response is logged,
   not reflected.

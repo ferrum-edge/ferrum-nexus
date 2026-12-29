@@ -2050,8 +2050,9 @@ Handling the secret:
 - Rotation is a coordinated restart of both processes; see
   [`operations.md`](operations.md#rotating-ferrum_admin_jwt_secret).
 
-For non-credential Edge calls, error text is logged. Whether the caller sees it
-is decided in one place, `classify()` in `server/src/ferrum-admin/client.ts`:
+Edge error text is logged, except for the calls in the last bullet. Whether the
+caller sees it is decided in one place, `classify()` in
+`server/src/ferrum-admin/client.ts`:
 
 - **`400`, `409` and `422` are echoed** in `details.gateway_message` (trimmed to
   500 characters), because they describe the body built from the caller's own
