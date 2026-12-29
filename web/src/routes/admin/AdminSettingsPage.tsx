@@ -26,6 +26,7 @@ import {
 } from '../../hooks/useAdminSettings';
 import { useEdgeHealth } from '../../hooks/useHealth';
 import {
+  useIsGatewayRepairRunning,
   useReconcileGateway,
   useRepairGatewayReferences,
 } from '../../hooks/useGatewayReconciliation';
@@ -218,12 +219,19 @@ export function recheckToast(report: ReconcileGatewayResponse): {
   };
 }
 
-/** The repair of every reference that needs it, with its outcome as a toast. */
+/**
+ * The repair of every reference that needs it, with its outcome as a toast.
+ *
+ * The note and the card below share the pending state: the server publishes the
+ * orphans a repair found before it has repaired them, so a health refresh can
+ * swap one for the other while the repair still runs.
+ */
 function useRepairAll(): { isPending: boolean; run: () => void } {
   const repair = useRepairGatewayReferences();
+  const isPending = useIsGatewayRepairRunning();
   const toast = useToast();
   return {
-    isPending: repair.isPending,
+    isPending,
     run: () =>
       repair.mutate(
         { all: true },

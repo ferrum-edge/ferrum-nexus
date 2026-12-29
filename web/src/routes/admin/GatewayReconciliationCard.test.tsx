@@ -38,6 +38,7 @@ vi.mock('../../hooks/useHealth', () => ({
   useEdgeHealth: () => ({ data: { reconciliation: state.reconciliation } }),
 }));
 vi.mock('../../hooks/useGatewayReconciliation', () => ({
+  useIsGatewayRepairRunning: () => false,
   useReconcileGateway: () => ({ mutate: vi.fn(), isPending: false }),
   useRepairGatewayReferences: () => ({
     isPending: false,
