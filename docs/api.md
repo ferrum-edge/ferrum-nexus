@@ -2271,7 +2271,7 @@ and threads.
 | `timeouts`         | `{ connect_ms, read_ms, write_ms }` \| null | backend timeouts; `null` keeps the gateway defaults (5000 / 30000 / 30000 ms)                                                                                                                                                                            |
 | `circuit_breaker`  | boolean                                     | `true` attaches Edge's default breaker (5 failures to open, 3 successes to close, 30 s open, trips on 500/502/503/504 and connection errors)                                                                                                             |
 | `spec_enforcement` | `docs_only` \| `routes`                     | `docs_only` (default): the document is catalog metadata only. `routes`: the proxy is **spec-owned** — Edge imports the document and generates an `openapi_validator` that answers `400` for an undeclared path or method. **Bodies are never validated** |
-| `gateway_state`    | `deployed` \| `repair_required`             | `repair_required` means the portal established a missing or incomplete gateway deployment (a reconciliation repair, or a failed restore). It stays until `POST /api/apis/:id/restore-gateway` succeeds                                                   |
+| `gateway_state`    | `deployed` \| `repair_required`             | `repair_required` means the portal established a missing or incomplete gateway deployment (a reconciliation repair, a failed restore, or an unfinished `spec_enforcement` conversion). It stays until `POST /api/apis/:id/restore-gateway` succeeds      |
 
 `HttpMethod` is `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `HEAD`, `OPTIONS`,
 `TRACE` or `CONNECT`.
@@ -2611,9 +2611,12 @@ one Edge has removed (`ip_restriction` `mode`). `details` carries
 declares, then convert (issue #727). Restore and repair write only declared
 keys too, so a key a later Edge release retires never stops a published API.
 
-**An API without a gateway deployment takes catalog edits only.** While
-`ferrum_proxy_id` is `null` (after a reconciliation repair or a failed
-restore), a PATCH that sets any gateway field is refused; name, description,
+**An API without a complete gateway deployment takes catalog edits only.** While
+`gateway_state` is `repair_required` (after a reconciliation repair, a failed
+restore, or a `spec_enforcement` conversion that neither finished nor was undone)
+or `ferrum_proxy_id` is `null`, a PATCH that sets any gateway field is refused
+with `409 CONFLICT` and `details: { api_id, fields, gateway_state }`. Check
+`gateway_state`: such an API can still show a proxy id. Name, description,
 version, visibility and status still save. Restore it first with
 [`POST /api/apis/:id/restore-gateway`](#post-apiapisidrestore-gateway).
 
@@ -2626,7 +2629,7 @@ Errors:
   `routes` requested while the current revision declares no operations.
 - `409 ACCESS_DISRUPTION_CONFIRMATION_REQUIRED` — see above.
 - `409 CONFLICT` —
-  - a gateway field on an API with no deployment (`details.fields`);
+  - a gateway field on an API with no complete deployment (`details.fields`);
   - a change to `auth_plugin`, `requestable`, `cors`, or `allowed_methods`
     (when CORS is active) when an affected role has no recorded ownership row
     and a conflicting unrecorded config exists on the proxy (any auth plugin
