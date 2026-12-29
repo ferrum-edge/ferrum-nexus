@@ -3729,14 +3729,15 @@ Structured JSON (pino) at `NEXUS_LOG_LEVEL`. Unhandled 5xx errors log at
 `error` with the URL and error; other error responses log at `debug` with
 `{ code, status, url }`.
 
-Gateway errors log at `error` as `Ferrum Edge Admin API returned an error`, with
-Edge's text in `upstream` and `reason`; for a refused API spec, the full response
-is in `gateway_response`. Calls that can carry credentials, and a few others, log
-`…; response content was omitted` with only the method, path and status.
+An ordinary refused gateway call logs at `error` as
+`Ferrum Edge Admin API returned an error`, with Edge's text in `upstream` and
+`reason`, and for an API-spec write the full response in `gateway_response`. Calls
+that can carry credentials, and a few others, log `…; response content was omitted`
+with only the method, path and status.
 [Error content in the log and the answer](edge-response-contracts.md#error-content-in-the-log-and-the-answer)
-lists them and says what the caller gets. A request-serialization bug logs `Ferrum
-Edge Admin API request serialization failed` and returns `500 INTERNAL`; it does
-not mean the gateway is down.
+lists the exceptions and says what the caller gets. A request-serialization bug logs
+`Ferrum Edge Admin API request serialization failed` and returns `500 INTERNAL`; it
+does not mean the gateway is down.
 
 ### Shutdown
 

@@ -119,7 +119,7 @@ logs and what the caller gets.
 
 An ordinary refused call logs its method, path and status, and Edge's `error` and
 `reason`; an API-spec write also logs the parsed body. The caller gets a fixed
-message and the status. Text from Edge is added in these cases:
+message and the status. Text from Edge, when it sends any, is added in these cases:
 
 - `400`, `409` or `422`: the `error`, in `details.gateway_message`, trimmed to 500
   characters. It judges the body built from the caller's own request.

@@ -2055,8 +2055,8 @@ What is logged and returned of an Edge error is decided in one place,
 [Error content in the log and the answer](edge-response-contracts.md#error-content-in-the-log-and-the-answer).
 The reasons behind them:
 
-- The `error` text of a `400`, `409` or `422` is returned, because it describes
-  the body built from the caller's own request.
+- On an ordinary call, the `error` text of a `400`, `409` or `422` is returned,
+  because it describes the body built from the caller's own request.
 - The `error` text of a `401`, `403` or `5xx` is not, because it describes gateway
   configuration and can name internal hosts.
 - Non-GET `/consumers` writes can carry show-once credentials, and Edge can echo

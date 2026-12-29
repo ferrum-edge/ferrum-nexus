@@ -49,7 +49,7 @@ Every change must keep three rules true:
    that cannot be undone, or after commit.
 3. **Upstream text reaches the browser on purpose or not at all.** `classify()`
    in `ferrum-admin/client.ts` decides it: Edge's judgement of the caller's own
-   input is returned, credential material and the text of a refused admin
+   input can be returned, credential material and the text of a refused admin
    credential are not. The rules are in
    [Error content in the log and the answer](edge-response-contracts.md#error-content-in-the-log-and-the-answer).
 

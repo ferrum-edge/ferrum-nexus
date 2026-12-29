@@ -203,12 +203,12 @@ repeated per endpoint:
   classification fields. A `503` with `applied: false` carries
   `kind: "write_durable_not_live"`; another write `503` carries
   `kind: "write_acknowledgement_uncertain"`.
-- Other `EDGE_ERROR` validation refusals (`400`, `409`, `422`) carry
-  `details: { status, gateway_message }`: Edge's own text, trimmed to 500
-  characters, also repeated in `message`. Other writes answered `503` with
-  `applied: false` carry Edge's `reason` in `details.reason`. The rules for each
-  call, and what the server logs, are in
-  [Error content in the log and the answer](edge-response-contracts.md#error-content-in-the-log-and-the-answer).
+- Other `EDGE_ERROR`s can carry text from Edge: in `details.gateway_message`
+  (trimmed to 500 characters, also repeated in `message`) for a validation refusal
+  (`400`, `409`, `422`), and in `details.reason` for a write answered `503` with
+  `applied: false`.
+  [Error content in the log and the answer](edge-response-contracts.md#error-content-in-the-log-and-the-answer)
+  lists the calls that never return text from Edge, and what the server logs.
 - `EDGE_REJECTED_SPEC` covers an API-spec write (publish, spec revision,
   enforcement conversion; not a conditional replace, such as the last step of a
   `routes` restore) that Edge rejects with a 4xx `Spec parse failed` or
@@ -2941,8 +2941,8 @@ existence, or an incomplete original-id staging proxy, never counts as restored.
 | `403 FORBIDDEN`          | not the owner or an admin                                                                                                                                                                                             |
 | `404 NOT_FOUND`          | no such API                                                                                                                                                                                                           |
 | `409 CONFLICT`           | a live proxy already exists; no stored spec revision; another restore is in flight; or the API's settings or current spec changed during the build (retry). Also `409 EDGE_NAMESPACE_UNSERVED`                        |
-| `400 EDGE_REJECTED_SPEC` | the gateway refused the spec, except in the last step of a `routes` restore                                                                                                                                           |
-| `502 EDGE_ERROR`         | the gateway answered with another error, or refused the conditional replace that is the last step of a `routes` restore                                                                                               |
+| `400 EDGE_REJECTED_SPEC` | the gateway refused the spec in an ordinary import or replace                                                                                                                                                         |
+| `502 EDGE_ERROR`         | the gateway answered with another error, or refused the spec in a conditional replace                                                                                                                                 |
 | `502 EDGE_UNAVAILABLE`   | the gateway was unreachable. Unreachable when the stored proxy is read, it is never taken for a deleted proxy and the row is unchanged; after the proxy is confirmed missing, the API stays flagged `repair_required` |
 
 Audit rows: `api.gateway_restore_start` (before the first gateway call; if it
@@ -2950,6 +2950,8 @@ fails, nothing is built), `api.gateway_restore` with the new proxy id, and on
 failure `api.gateway_restore_failed` (with `stranded_proxy_id` when the cleanup
 is unconfirmed). Selected cleanup/replacement requires original deployment authority
 from Edge v0.9.13 or later and explicit committed/applied cleanup acknowledgement.
+A conditional write that the gateway refuses with `409` or `412` answers
+`409 CONFLICT` with `details.kind` `deployment_precondition_failed`.
 A namespace past Edge's conditional snapshot bound answers `409 CONFLICT` with
 `details.kind` `namespace_snapshot_too_large` (Edge `507`: nothing issued or applied),
 and authority that is not a complete `admin-deployment-snapshot` v2 body answers
