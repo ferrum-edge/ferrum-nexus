@@ -58,8 +58,9 @@ it('keeps the repair pending when the note gives way to the warning card', async
   await act(async () => {
     await client.invalidateQueries({ queryKey: queryKeys.edgeHealth });
   });
-  const button = await screen.findByRole('button', { name: 'Repair all' });
-  expect(screen.queryByRole('button', { name: 'Check and repair all' })).not.toBeInTheDocument();
+  // The spinner adds “Loading” to the name of a pending button.
+  const button = await screen.findByRole('button', { name: /Repair all$/ });
+  expect(screen.queryByRole('button', { name: /Check and repair all$/ })).not.toBeInTheDocument();
   expect(button).toBeDisabled();
   fireEvent.click(button);
 
