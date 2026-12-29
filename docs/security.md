@@ -2059,8 +2059,10 @@ is decided in one place, `classify()` in `server/src/ferrum-admin/client.ts`:
 - **`401`, `403` and `5xx` stay opaque** (`EDGE_ERROR` / `EDGE_UNAVAILABLE`),
   because they describe gateway configuration and can name internal hosts.
 - Non-GET `/consumers` writes can carry show-once credentials, and Edge can echo
-  the request body in an error. For those writes only, `classify()` omits Edge
-  response text and response objects from logs and thrown errors. The API
+  the request body in an error. For those writes, and for
+  [a few other calls](edge-response-contracts.md#omitted-error-content),
+  `classify()` omits Edge response text and response objects from logs and
+  thrown errors. The API
   returns fixed messages and safe status details; logs retain the method, path
   and status. For credential writes, `applied: false` remains distinguishable
   from an uncertain `503` through a fixed `kind` without returning Edge's

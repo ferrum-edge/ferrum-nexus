@@ -49,8 +49,9 @@ Every change must keep three rules true:
    that cannot be undone, or after commit.
 3. **Upstream text reaches the browser only when Edge is judging the caller's
    own input.** `ferrum-admin/client.ts` logs every Edge error body except for
-   non-GET `/consumers` writes, which can carry show-once credential material
-   and therefore log only method, path and status. A validation refusal (`400`,
+   non-GET `/consumers` writes, which can carry show-once credential material,
+   and [a few other calls](edge-response-contracts.md#omitted-error-content);
+   those log only method, path and status. A validation refusal (`400`,
    `409`, `422`) is echoed in `details.gateway_message`; an API-spec
    parse/validation failure becomes `EDGE_REJECTED_SPEC` with a bounded summary.
    `401`, `403` and `5xx` are never echoed. `classify()` is the only place this

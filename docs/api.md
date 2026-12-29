@@ -201,7 +201,9 @@ repeated per endpoint:
 - Non-GET `/consumers` writes can carry show-once credential material. Their
   `EDGE_ERROR` messages are fixed, and details contain only safe status and
   classification fields. Edge error text and response objects are omitted from
-  these logs and errors. A `503` with `applied: false` carries
+  these logs and errors, and likewise for the calls listed in
+  [Omitted error content](edge-response-contracts.md#omitted-error-content).
+  A `503` with `applied: false` carries
   `kind: "write_durable_not_live"`; another write `503` carries
   `kind: "write_acknowledgement_uncertain"`.
 - Other `EDGE_ERROR` validation refusals (`400`, `409`, `422`) carry

@@ -16,7 +16,12 @@ page lists what each call accepts. Error classification in general is in
   JSON Unicode escapes keep their normal meaning. Allowed-absence (`404`) and
   tolerated-status checks run before decoding. Prometheus text keeps its own
   decoding.
-- **Limits.** JSON responses are capped at 16 MiB. Redirects are not followed.
+- **Limits.** JSON responses are capped at 16 MiB, except the egress policy at
+  4 MiB. Redirects are not followed.
+- **Authoritative reads.** The consumer verification, deployment-snapshot and
+  egress-policy responses must carry `Cache-Control: no-store`. An `Age` other
+  than `0`, or an `X-Data-Source` other than `database`, is refused too. The
+  reason is `non_authoritative_read`.
 - **No write retries.** A failed acknowledgement does not show whether a write
   was applied, so writes are never retried.
 
@@ -24,7 +29,10 @@ The contracts were checked against Ferrum Edge commit
 `46782aa7d585357297a20cd63bbce5687fed81cb`: the resource handlers in
 `src/admin/crud.rs`, the credential/namespace/probe handlers in
 `src/admin/mod.rs`, `src/admin/api_specs/handlers.rs`, `src/admin/metrics.rs`,
-and the response projections in `src/config/types.rs`.
+and the response projections in `src/config/types.rs`. That commit has no
+consumer verification, deployment-snapshot or egress-policy endpoint; the rows
+for those calls and for the conditional deployment writes describe what the
+client checks.
 
 ## Per-call contracts
 
@@ -40,6 +48,8 @@ Edge.
 | Call                                                | Accepts                                                                                                                                                                                                                                                                                                                                              |
 | --------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `consumers.get`, `proxies.get`, `pluginConfigs.get` | `200` with a resource of the expected shape, id and namespace. Only `404` returns `null`; `204`, empty or invalid JSON, JSON `null` and other shapes throw.                                                                                                                                                                                          |
+| `consumers.getTagged`                               | As `consumers.get`, and `200` needs a strong `ETag` row tag. Without one the read throws `EDGE_ERROR` with `kind: "consumer_tag_missing"`.                                                                                                                                                                                                           |
+| `consumers.verification`                            | `200` with a consumer whose key and secret values are not redacted, and a strong `ETag` row tag. `404` returns `null` only with Edge's own not-found body.                                                                                                                                                                                           |
 | Resource lists, `listNamespaces`                    | `200` with typed `data` entries and consistent `pagination` counters. Only a valid empty page is empty.                                                                                                                                                                                                                                              |
 | `consumers.ensure`                                  | `GET` by the derived UUID, then create on `404`. A create `409` reads the derived UUID again and adopts it only for the same username; other errors propagate with no retry. An existing id must match the username.                                                                                                                                 |
 | `pluginConfigs.listByProxy`                         | Valid pages of `GET /plugins/config?proxy_id=` (Edge v0.9.7+, which pages and totals the filtered set). Every page is read, up to the 50-page cap.                                                                                                                                                                                                   |
@@ -48,10 +58,13 @@ Edge.
 | Resource and spec replace                           | `200` with the resource or spec reference. Empty bodies are invalid.                                                                                                                                                                                                                                                                                 |
 | Credential append, delete by index                  | `200` with a consumer. Delete by index also requires a body.                                                                                                                                                                                                                                                                                         |
 | Resource delete, whole credential-type delete       | `204` with no content. Proxy, plugin and spec deletes accept `404` only with Edge's own not-found body; consumer and credential deletes treat `404` as an error.                                                                                                                                                                                     |
+| `deployments.snapshot`                              | `200` with a complete `deployment-v1` snapshot of the portal's namespace. Its `ETag` must equal the body's `namespace_etag`.                                                                                                                                                                                                                         |
+| `deployments.remove`, `deployments.replace`         | The conditional proxy delete and API-spec replace, sent with the snapshot's tag as `If-Match`: `200` with an acknowledgement for the same id that says `committed` and `applied` and authorizes recovery cleanup, plus an `X-Ferrum-Config-Cursor` header. Anything else throws.                                                                     |
 | `health`                                            | `200` or `503` with a health object. A health-shaped `503` means reachable but not ready; anything malformed throws.                                                                                                                                                                                                                                 |
 | `live`                                              | `200` with `{"status":"ok"}` or an empty body. `404` is `false`; other bodies and statuses throw.                                                                                                                                                                                                                                                    |
 | `version`                                           | `200` with a non-empty `version` string. `404`/`405` return `null` (Edge has no version endpoint), and so does `403`: Edge v0.9.17 answers an unknown global path that way to a token with an `ns` claim. A `403` is logged once per transition, since it can also be a refused credential.                                                          |
 | `ensureNamespace` lookup                            | `200` with a namespace object. Only `404` starts creation. Failures are logged and swallowed, because resource writes create namespaces implicitly.                                                                                                                                                                                                  |
+| `GET /backend-egress-policy`                        | `200` with a schema 2 policy for the portal's namespace. Any other schema version throws with `reason: "unsupported_egress_policy_schema"`. A malformed data-plane attestation is set aside, not refused.                                                                                                                                            |
 | Metrics, combined probe                             | A valid telemetry or health response. Failures become unavailable telemetry or an unreachable probe, never "resource absent". A `401`/`403` on either metrics read is reported as refused, with a generic reason; the operator's detail is logged once per change. A health answer in the minimal tier leaves mode, write state and routing unknown. |
 
 Edge's OpenAPI exposes only `offset`/`limit` on `GET /consumers` and ignores
@@ -90,19 +103,29 @@ category, string `details` the explanation, and `code` the machine-readable
 discriminant. Validation failures carry `failures[]` with `resource_type` and
 `errors[]` instead.
 
-For `POST`/`PUT` API-spec writes, a 4xx `Spec parse failed` or
-`Spec validation failed` (other than `401`/`403`) becomes
+For `POST`/`PUT` API-spec writes other than the conditional
+`deployments.replace`, a 4xx `Spec parse failed` or `Spec validation failed`
+(other than `401`/`403`) becomes
 `400 EDGE_REJECTED_SPEC`. The public message includes the string `details` and
 each resource's first error, within 500 characters, plus a separately bounded
 `gateway_code`. The full parsed body goes to the server log only (bounded by the
 16 MiB response limit). Other flat errors keep the normal mapping; `5xx` and
 authentication errors stay opaque `502`s.
 
-Non-GET `/consumers` writes can carry show-once credential material. For those
-requests only, error bodies and response objects are omitted from logs and
-thrown errors. The client returns fixed classifications and safe status
-details, including a fixed kind for the `applied: false` and uncertain-503
-cases.
+## Omitted error content
+
+For these calls, error bodies and response objects are omitted from logs and
+thrown errors:
+
+- non-GET `/consumers` writes, which can carry show-once credential material;
+- the consumer verification read;
+- `GET /deployment-snapshot` and `GET /backend-egress-policy`;
+- the conditional deployment writes `deployments.remove` and
+  `deployments.replace`.
+
+The client returns fixed classifications and safe status details, including a
+fixed kind for the `applied: false` and uncertain-503 cases. A refused
+conditional replace is one of these fixed errors, never `EDGE_REJECTED_SPEC`.
 
 ## Upload limits
 
