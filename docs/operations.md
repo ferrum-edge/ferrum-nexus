@@ -3001,8 +3001,9 @@ bodies. The key is derived from `NEXUS_SECRET_KEY` (HKDF info
 The worker opens it immediately before handing the message to SMTP. Other mail
 (access decisions, messaging notifications, mass email) is stored as rendered.
 
-Every release since `v0.6.0` seals these rows, and no release opens a database
-an earlier one created, so every bearer row Nexus can see is sealed. Downgrades
+Every release since `v0.6.0` seals these rows, and a database from before
+`v0.6.0` cannot be opened ([Schema and upgrades](#schema-and-upgrades)), so every
+bearer row Nexus can see is sealed. Downgrades
 are not supported: going back means restoring the pre-upgrade backup into the
 previous release ([upgrade failures and rollback](#upgrade-failures-and-rollback)).
 
