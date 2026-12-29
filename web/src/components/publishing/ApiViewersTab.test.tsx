@@ -211,9 +211,10 @@ describe('private API viewers', () => {
     expect(screen.getByRole('button', { name: 'Previous' })).toBeEnabled();
   });
 
-  it('warns that the list enforces nothing while the API is unlisted', async () => {
+  it('says that the list keeps nobody out, but still admits, while the API is unlisted', async () => {
     await renderPage(<ApiViewersTab api={{ ...API, visibility: 'internal' }} />);
     await waitFor(() => expect(screen.getByText(UNLISTED_NOT_PRIVATE)).toBeInTheDocument());
+    expect(screen.getByText(/can always find and open this API/)).toBeInTheDocument();
   });
 
   it('says nothing of the sort once the API is private', async () => {

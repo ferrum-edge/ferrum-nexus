@@ -834,8 +834,9 @@ export interface DeleteApplicationResponse {
 /**
  * `GET /api/apis/:id/viewers` — who may read this API's documentation.
  *
- * Only meaningful for a `private` API; the list is kept (and readable) for the
- * others so switching visibility does not silently discard it.
+ * Only a `private` API uses it to keep other accounts out, but the accounts on it
+ * can list and open the API whatever its visibility. The list is kept (and
+ * readable) for the others so switching visibility does not silently discard it.
  */
 export type ListApiViewersResponse = Paginated<ApiViewer>;
 
