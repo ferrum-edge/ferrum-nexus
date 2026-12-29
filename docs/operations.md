@@ -3726,22 +3726,14 @@ Structured JSON (pino) at `NEXUS_LOG_LEVEL`. Unhandled 5xx errors log at
 `error` with the URL and error; other error responses log at `debug` with
 `{ code, status, url }`.
 
-Gateway errors log at `error` as `Ferrum Edge Admin API returned an error`. For
-a gateway `400`, `409` or `422`, the message is also returned to the caller in
-`EDGE_ERROR.details.gateway_message`, except on non-GET `/consumers` writes,
-whose request can contain show-once credentials, and on
-[a few other calls](edge-response-contracts.md#omitted-error-content), such as
-the deployment-snapshot and egress-policy reads. Those log only the method, path
-and status (`…; response content was omitted`) and return fixed classifications
-with safe status details. For other endpoints, `401`, `403` and `5xx` response
-text is only in the log.
-
-Outside those calls, spec parse or validation rejections from Edge are
-`400 EDGE_REJECTED_SPEC` with `details.gateway_message` and
-`details.gateway_code`; the full gateway response is logged as
-`gateway_response`. A request-serialization bug logs `Ferrum Edge
-Admin API request serialization failed` and returns `500 INTERNAL`; it does not
-mean the gateway is down.
+Gateway errors log at `error` as `Ferrum Edge Admin API returned an error`, with
+Edge's text in `upstream` and `reason`; for a refused API spec, the full response
+is in `gateway_response`. Calls that can carry credentials, and a few others, log
+`…; response content was omitted` with only the method, path and status.
+[Error content in the log and the answer](edge-response-contracts.md#error-content-in-the-log-and-the-answer)
+lists them and says what the caller gets. A request-serialization bug logs `Ferrum
+Edge Admin API request serialization failed` and returns `500 INTERNAL`; it does
+not mean the gateway is down.
 
 ### Shutdown
 

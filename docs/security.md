@@ -2050,24 +2050,18 @@ Handling the secret:
 - Rotation is a coordinated restart of both processes; see
   [`operations.md`](operations.md#rotating-ferrum_admin_jwt_secret).
 
-Edge error text is logged, except for the calls in the last bullet. Whether the
-caller sees it is decided in one place, `classify()` in
-`server/src/ferrum-admin/client.ts`:
+What is logged and returned of an Edge error is decided in one place,
+`classify()` in `server/src/ferrum-admin/client.ts`. The rules are in
+[Error content in the log and the answer](edge-response-contracts.md#error-content-in-the-log-and-the-answer).
+The reasons behind them:
 
-- **`400`, `409` and `422` are echoed** in `details.gateway_message` (trimmed to
-  500 characters), because they describe the body built from the caller's own
-  request. A rejected spec import is `EDGE_REJECTED_SPEC` with the same field.
-- **`401`, `403` and `5xx` stay opaque** (`EDGE_ERROR` / `EDGE_UNAVAILABLE`),
-  because they describe gateway configuration and can name internal hosts.
+- The `error` text of a `400`, `409` or `422` is returned, because it describes
+  the body built from the caller's own request.
+- The `error` text of a `401`, `403` or `5xx` is not, because it describes gateway
+  configuration and can name internal hosts.
 - Non-GET `/consumers` writes can carry show-once credentials, and Edge can echo
-  the request body in an error. For those writes, and for
-  [a few other calls](edge-response-contracts.md#omitted-error-content),
-  `classify()` omits Edge response text and response objects from logs and
-  thrown errors. The API
-  returns fixed messages and safe status details; logs retain the method, path
-  and status. For credential writes, `applied: false` remains distinguishable
-  from an uncertain `503` through a fixed `kind` without returning Edge's
-  `reason` text.
+  the request body in an error. Their error text is neither logged nor returned;
+  a fixed `kind` tells `applied: false` from an uncertain `503`.
 
 Invalid HTTP or JSON responses are `EDGE_PROTOCOL_ERROR`, carrying only the
 status and a fixed reason; response bytes are never logged or returned.

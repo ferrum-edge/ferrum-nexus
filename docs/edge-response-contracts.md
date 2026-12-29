@@ -47,9 +47,9 @@ Edge.
 
 | Call                                                | Accepts                                                                                                                                                                                                                                                                                                                                              |
 | --------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `consumers.get`, `proxies.get`, `pluginConfigs.get` | `200` with a resource of the expected shape, id and namespace. Only `404` returns `null`; `204`, empty or invalid JSON, JSON `null` and other shapes throw.                                                                                                                                                                                          |
+| `consumers.get`, `proxies.get`, `pluginConfigs.get` | `200` with a resource of the expected shape, id and namespace. Only `404` returns `null`, and with `confirmedAbsence` only one with Edge's own not-found body; `204`, empty or invalid JSON, JSON `null` and other shapes throw.                                                                                                                     |
 | `consumers.getTagged`                               | As `consumers.get`, and `200` needs a strong `ETag` row tag. Without one the read throws `EDGE_ERROR` with `kind: "consumer_tag_missing"`.                                                                                                                                                                                                           |
-| `consumers.verification`                            | `200` with a consumer and a strong `ETag` row tag. A `[REDACTED]` `keyauth` key or `jwt` or `hmac_auth` secret is refused, and so is any `basicauth` `password` field. `404` returns `null` only with Edge's own not-found body.                                                                                                                     |
+| `consumers.verification`                            | `200` with a consumer of the expected id and namespace, and a strong `ETag` row tag. A `[REDACTED]` `keyauth` key or `jwt` or `hmac_auth` secret is refused, and so is any `basicauth` `password` field. `404` returns `null` only with Edge's own not-found body.                                                                                   |
 | Resource lists, `listNamespaces`                    | `200` with typed `data` entries and consistent `pagination` counters. Only a valid empty page is empty.                                                                                                                                                                                                                                              |
 | `consumers.ensure`                                  | `GET` by the derived UUID, then create on `404`. A create `409` reads the derived UUID again and adopts it only for the same username; other errors propagate with no retry. An existing id must match the username.                                                                                                                                 |
 | `pluginConfigs.listByProxy`                         | Valid pages of `GET /plugins/config?proxy_id=` (Edge v0.9.7+, which pages and totals the filtered set). Every page is read, up to the 50-page cap.                                                                                                                                                                                                   |
@@ -108,15 +108,29 @@ For `POST`/`PUT` API-spec writes other than the conditional
 `deployments.replace`, a 4xx `Spec parse failed` or `Spec validation failed`
 (other than `401`/`403`) becomes
 `400 EDGE_REJECTED_SPEC`. The public message includes the string `details` and
-each resource's first error, within 500 characters, plus a separately bounded
-`gateway_code`. The full parsed body goes to the server log only (bounded by the
-16 MiB response limit). Other flat errors keep the normal mapping; `5xx` and
-authentication errors stay opaque `502`s.
+each resource's first error, within 500 characters. When Edge supplies a `code`,
+`gateway_code` returns it, bounded separately. The full parsed body goes to the
+server log only (bounded by the 16 MiB response limit).
 
-## Omitted error content
+## Error content in the log and the answer
 
-For these calls, error bodies and response objects are omitted from logs and
-thrown errors:
+`classify()` in `server/src/ferrum-admin/client.ts` decides what a refused call
+logs and what the caller gets.
+
+An ordinary refused call logs its method, path and status, and Edge's `error` and
+`reason`; an API-spec write also logs the parsed body. The caller gets a fixed
+message and the status. Text from Edge is added in these cases:
+
+- `400`, `409` or `422`: the `error`, in `details.gateway_message`, trimmed to 500
+  characters. It judges the body built from the caller's own request.
+- A refused API spec: the fields [above](#api-spec-errors).
+- A write answered `503` with `applied: false`: the `reason`, in
+  `details.reason`. The write is stored but not live yet.
+
+A `403` from `GET /version` and a failed metrics read are logged by the code that
+made the call, once per change.
+
+These calls log only the method, path and status, and return no text from Edge:
 
 - non-GET `/consumers` writes, which can carry show-once credential material;
 - the consumer verification read;

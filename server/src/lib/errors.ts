@@ -159,10 +159,9 @@ export function edgeUnavailable(
 }
 
 /**
- * 502 — the Ferrum Edge Admin API answered with an error status. The client
- * logs upstream text except for non-GET `/consumers` writes, which can carry
- * show-once credentials, and the few other calls `classify()` treats the same
- * way. Those use fixed messages and safe details.
+ * 502 — the Ferrum Edge Admin API answered with an error status. `classify()`
+ * in `ferrum-admin/client.ts` decides what of the answer is logged and what goes
+ * into `details`.
  */
 export function edgeError(
   message = 'The Ferrum Edge Admin API rejected the request',

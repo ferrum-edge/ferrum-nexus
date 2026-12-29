@@ -13,29 +13,30 @@
  * - `EDGE_REJECTED_SPEC` — a 4xx API-spec parse/validation refusal (HTTP 400).
  * - `EDGE_PROTOCOL_ERROR` — an invalid HTTP/JSON response.
  *
- * Edge's flat `{"error": "..."}` text is logged. Whether it is *also* echoed to
- * the caller depends on who the message is about:
+ * Edge's flat `{"error": "..."}` text is logged, except for the calls below.
+ * Whether it is *also* echoed to the caller depends on who the message is about:
  *
  * - `400`, `409` and `422` are Edge validating the body Nexus just built out of
  *   the caller's own request ("FERRUM_BASIC_AUTH_HMAC_SECRET must be set…",
  *   "listen_path already exists in this namespace"). A provider cannot fix
  *   those without reading them, so the text rides along in
  *   `details.gateway_message` (trimmed to {@link MAX_GATEWAY_MESSAGE} chars).
- * - `401`, `403` and every `5xx` stay **opaque**: those describe the gateway's
- *   own configuration or the Nexus↔Edge trust relationship, not the caller's
+ * - `401`, `403` and `5xx` text is not echoed: it describes the gateway's own
+ *   configuration or the Nexus↔Edge trust relationship, not the caller's
  *   request, and can name internal hosts and settings.
  *
  * Credential writes to `/consumers` carry show-once material; their Edge error
  * bodies are untrusted and are never logged or returned, and the two rules
  * above do not apply to them. The same holds for the consumer verification,
  * deployment-snapshot and egress-policy reads and for the conditional
- * deployment writes, so a spec refused there is no `EDGE_REJECTED_SPEC`. Every
- * other endpoint keeps the behaviour above.
+ * deployment writes, so a spec refused there is no `EDGE_REJECTED_SPEC`. A call
+ * marked {@link CallOptions.quiet} is logged by its caller.
  *
  * A `503` carrying `applied: false` is a special case worth knowing about: the
  * write **is durable**, it just is not live yet. It surfaces as `EDGE_ERROR`
  * with an explicit message and is never retried automatically — a blind retry
- * of a create would `409`.
+ * of a create would `409`. For an ordinary write the details carry Edge's
+ * `reason`; for a credential write only a fixed `kind`.
  */
 
 import { createHash } from 'node:crypto';

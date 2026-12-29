@@ -47,15 +47,11 @@ Every change must keep three rules true:
    `audit/service.ts` classifies how each action's row commits: in the store
    transaction that records the change, as an intent row before gateway work
    that cannot be undone, or after commit.
-3. **Upstream text reaches the browser only when Edge is judging the caller's
-   own input.** `ferrum-admin/client.ts` logs every Edge error body except for
-   non-GET `/consumers` writes, which can carry show-once credential material,
-   and [a few other calls](edge-response-contracts.md#omitted-error-content);
-   those log only method, path and status and return fixed errors. For the
-   rest, a validation refusal (`400`, `409`, `422`) is echoed in
-   `details.gateway_message`; an API-spec parse/validation failure becomes
-   `EDGE_REJECTED_SPEC` with a bounded summary. `401`, `403` and `5xx` are never
-   echoed. `classify()` is the only place this is decided.
+3. **Upstream text reaches the browser on purpose or not at all.** `classify()`
+   in `ferrum-admin/client.ts` decides it: Edge's judgement of the caller's own
+   input is returned, credential material and the text of a refused admin
+   credential are not. The rules are in
+   [Error content in the log and the answer](edge-response-contracts.md#error-content-in-the-log-and-the-answer).
 
 The public reads are `GET /api/health`, `GET /api/health/edge`,
 `GET /api/auth/captcha`, `GET /api/auth/sso` (the login policy and the enabled
@@ -414,9 +410,9 @@ It surfaces as `EDGE_ERROR` with an explicit message and is never retried
 automatically, because a blind retry of a create would `409`. Credential writes
 retain the distinction as `kind: "write_durable_not_live"` without returning
 Edge's reason text. The exact status and body each call accepts is in
-[`edge-response-contracts.md`](edge-response-contracts.md); why `401`/`403`/`5xx`
-stay opaque is in
-[`security.md` §9](security.md#9-ferrum-edge-admin-jwt-hygiene).
+[`edge-response-contracts.md`](edge-response-contracts.md), and so is
+[what is logged and returned](edge-response-contracts.md#error-content-in-the-log-and-the-answer)
+of a refusal.
 
 **Health.** Edge answers `GET /health` with `503` and a complete health body
 while `starting`, `draining` or `unavailable`. `probe()` reports that as
