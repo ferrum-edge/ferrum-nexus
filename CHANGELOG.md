@@ -17,6 +17,8 @@ notes remain at their respective git tags.
 
 ### Fixed
 
+- The gateway reconciliation and repair read each page of consumer references from
+  an index. Each page used to read and sort all consumers of the namespace.
 - The gateway repair checks every stored reference. It used to stop at
   `NEXUS_GATEWAY_RECONCILE_SAMPLE`, so on a larger portal the older orphaned
   references were never repaired, and one named in the request was reported as not

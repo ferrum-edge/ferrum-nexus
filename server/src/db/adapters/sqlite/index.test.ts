@@ -656,6 +656,33 @@ describe('sqlite store', () => {
     });
   });
 
+  describe('consumer references', () => {
+    it('reads each page as one range of its index, without a sort', async (t) => {
+      const cursor = { created_at: nowIso(), id: newId() };
+      for (const [before, range] of [
+        [undefined, '(namespace=?)'],
+        [cursor, '(namespace=? AND (created_at,id)<(?,?))'],
+      ] as const) {
+        const prepare = t.mock.method(BetterSqlite3.prototype, 'prepare');
+        await store.consumers.listReferences({ namespace: 'nexus', limit: 10, before });
+        const call = prepare.mock.calls.find((entry) =>
+          String(entry.arguments[0]).includes('FROM consumers'),
+        );
+        prepare.mock.restore();
+        assert.ok(call, 'the read went through one prepared statement');
+
+        const plan = (call.this as BetterSqlite3.Database)
+          .prepare(`EXPLAIN QUERY PLAN ${String(call.arguments[0])}`)
+          .all('nexus', ...(before ? [before.created_at, before.id] : []), 10)
+          .map((row) => String((row as { detail: unknown }).detail));
+        // One step, so no `USE TEMP B-TREE FOR ORDER BY` either.
+        assert.deepEqual(plan, [
+          `SEARCH consumers USING INDEX ix_consumers_namespace_created ${range}`,
+        ]);
+      }
+    });
+  });
+
   describe('consumers and credentials', () => {
     it('maps one consumer per user per namespace and rejects duplicates', async () => {
       const user = await makeUser();

@@ -2857,12 +2857,9 @@ class SqliteStore implements NexusStore {
       const builder = new WhereBuilder().always('namespace = ?', options.namespace);
       const cursor = options.before;
       if (cursor) {
-        builder.always(
-          '(created_at < ? OR (created_at = ? AND id < ?))',
-          cursor.created_at,
-          cursor.created_at,
-          cursor.id,
-        );
+        // A row comparison is one range of `ix_consumers_namespace_created`.
+        // Written out with an `OR`, every newer row would be read again first.
+        builder.always('(created_at, id) < (?, ?)', cursor.created_at, cursor.id);
       }
       const where = builder.build();
       const rows = queryAll(
