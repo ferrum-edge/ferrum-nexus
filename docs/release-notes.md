@@ -67,8 +67,9 @@ API and an authenticated request through the gateway.
   [Upgrading to Edge v1.5.0](operations.md#upgrading-to-edge-v150). On the Compose stack,
   build the new Nexus image: `docker compose up -d` does not
   ([Upgrading the Compose stack](operations.md#upgrading-the-compose-stack)).
-- **Two schema migrations.** `016_access_requests_latest` and
-  `017_api_specs_rolled_back_from_index` each add an index and change no row. The server
+- **Two schema migrations.** `016_access_requests_latest` adds an index on every backend.
+  `017_api_specs_rolled_back_from_index` adds one on SQLite and PostgreSQL; MySQL and
+  MongoDB only record it. Neither changes a row. The server
   refuses to start on an existing database until the migrate command has applied them.
   [Migrations in v1.5.0](operations.md#migrations-in-v150) describes the time, locks and
   disk space they need, and how to check that they were applied.

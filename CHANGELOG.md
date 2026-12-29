@@ -29,8 +29,9 @@ covers the earlier 1.x releases.
 
 ### Changed
 
-- **Upgrade note:** the schema migrations `016_access_requests_latest` and
-  `017_api_specs_rolled_back_from_index` each add an index and change no row.
+- **Upgrade note:** the schema migration `016_access_requests_latest` adds an index
+  on every backend, and `017_api_specs_rolled_back_from_index` adds one on SQLite
+  and PostgreSQL. MySQL and MongoDB only record `017`. Neither changes a row.
   `v1.4.0` and the earlier 1.x releases refuse a database that has them, at startup
   and in their migrate command. See
   [Migrations in v1.5.0](docs/operations.md#migrations-in-v150) for the time, locks
