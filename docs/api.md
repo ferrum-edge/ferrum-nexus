@@ -2483,7 +2483,7 @@ API's proxy. Nexus stores no metrics history. Backed by Edge's `GET /metrics`
 (`ferrum_requests_total`, `ferrum_request_duration_ms`) and
 `GET /admin/metrics` (circuit breakers, unhealthy targets), each cached for 10
 seconds per Nexus process and shared across proxies. 30 requests per minute per
-IP.
+account.
 
 ```json
 {
