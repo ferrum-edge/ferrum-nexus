@@ -184,8 +184,10 @@ environment variable. A saved value wins over the environment.
 
 This tab also shows **Gateway references need repair** when the gateway no
 longer holds objects the portal created, for example after the gateway was
-rebuilt, or **Gateway references only partly checked** when the last check left
-some out. See [`../operations.md`](../operations.md#13-retargeting-or-rebuilding-ferrum-edge).
+rebuilt. **No orphans found in the sample** means that the last check was clean but
+did not cover the older objects. A super admin can choose **Check and repair all**
+to cover them; it also repairs what it finds, which can change the gateway. See
+[`../operations.md`](../operations.md#13-retargeting-or-rebuilding-ferrum-edge).
 
 ### CAPTCHA (super admin)
 

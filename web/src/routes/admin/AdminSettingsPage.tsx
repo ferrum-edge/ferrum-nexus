@@ -200,8 +200,8 @@ export function recheckToast(report: ReconcileGatewayResponse): {
         variant: 'info',
         title: `The ${checked} gateway references checked are live`,
         description:
-          'The check stopped at its limit, so older references were not checked. Raise ' +
-          'NEXUS_GATEWAY_RECONCILE_SAMPLE to cover them.',
+          'The check stopped at its limit, so older references were not checked. ' +
+          '“Check and repair all” covers them.',
       };
     }
     return { variant: 'success', title: 'Every stored gateway reference is live' };
@@ -216,6 +216,59 @@ export function recheckToast(report: ReconcileGatewayResponse): {
     variant: 'info',
     title: outstanding.length > 0 ? outstanding.join('; ') : 'Gateway references still need repair',
   };
+}
+
+/** The repair of every reference that needs it, with its outcome as a toast. */
+function useRepairAll(): { isPending: boolean; run: () => void } {
+  const repair = useRepairGatewayReferences();
+  const toast = useToast();
+  return {
+    isPending: repair.isPending,
+    run: () =>
+      repair.mutate(
+        { all: true },
+        {
+          onSuccess: (response) => {
+            const { variant, title, description } = repairToast(response);
+            toast.push(title, { variant, description });
+          },
+        },
+      ),
+  };
+}
+
+/**
+ * The line for a check that found no orphan but stopped at its limit.
+ *
+ * A portal with more references than the sample is in this state after every
+ * background pass, so it is a neutral line and not the warning card: a warning
+ * that never goes away is one nobody reads. The full check is offered here
+ * because only the repair makes one, and it changes the gateway when it finds
+ * an orphan.
+ */
+export function SampledReferencesNote(): ReactElement | null {
+  const state = useEdgeHealth().data?.reconciliation;
+  const { canSuperAdmin } = useAuth();
+  const repair = useRepairAll();
+  if (state?.status !== 'ok' || state.complete !== false) return null;
+
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-3">
+      <p className="text-sm leading-relaxed text-fg-muted">
+        No orphans found in the sample. The last check of the gateway references did not cover the
+        older ones.
+        {canSuperAdmin
+          ? ' “Check and repair all” checks every reference and repairs the orphans it finds, ' +
+            'which can change the gateway.'
+          : null}
+      </p>
+      {canSuperAdmin ? (
+        <Button variant="secondary" loading={repair.isPending} onClick={repair.run}>
+          Check and repair all
+        </Button>
+      ) : null}
+    </div>
+  );
 }
 
 /**
@@ -235,18 +288,18 @@ export function GatewayReconciliationCard(): ReactElement | null {
   const health = useEdgeHealth();
   const { canSuperAdmin } = useAuth();
   const reconcile = useReconcileGateway();
-  const repair = useRepairGatewayReferences();
+  const repair = useRepairAll();
   const toast = useToast();
   const state = health.data?.reconciliation;
 
   // Nothing to say while the first pass is still outstanding, and nothing to
   // say when the references are fine — an operator surface that reports “all
   // good” on every page load is one nobody reads when it stops saying that.
-  // A check that did not cover every reference is not that: the ones it left
-  // out may be orphaned, and only the repair looks at them all.
-  const partial = state?.complete === false;
-  if (!state || (state.status !== 'orphaned' && !partial)) return null;
+  if (!state || state.status !== 'orphaned') return null;
 
+  // The references the last check left out may be orphaned too, and only the
+  // repair looks at them all.
+  const partial = state.complete === false;
   const consumers = state.orphaned_consumers ?? 0;
   const apis = state.orphaned_proxies ?? 0;
   // The server keeps the verdict `orphaned` while any API is still flagged
@@ -260,7 +313,7 @@ export function GatewayReconciliationCard(): ReactElement | null {
   if (orphaned) {
     findings.push(
       `${consumers} identity(ies) (accounts or applications) have no gateway consumer and ` +
-        `${apis} published API(s) point at a proxy that no longer exists. Approvals and ` +
+        `${apis} API(s) point at a proxy that no longer exists. Approvals and ` +
         'credential operations on those identities fail, and those APIs serve nothing.',
     );
   }
@@ -277,26 +330,21 @@ export function GatewayReconciliationCard(): ReactElement | null {
     );
   }
   const summary = `${findings.join(' ')} Last checked ${checked}.`;
-  const live = state.status === 'ok';
 
   return (
     <Card>
       <CardHeader
-        icon={live ? 'info' : 'alert'}
-        title={live ? 'Gateway references only partly checked' : 'Gateway references need repair'}
-        description={
-          live
-            ? 'Every reference the last check looked at is live on the gateway.'
-            : 'The gateway no longer holds objects this portal created — what a retargeted or rebuilt gateway looks like.'
-        }
+        icon="alert"
+        title="Gateway references need repair"
+        description="The gateway no longer holds objects this portal created — what a retargeted or rebuilt gateway looks like."
         actions={
-          <Badge tone={live ? 'info' : 'danger'} dot>
-            {live ? 'Partial check' : 'Orphaned'}
+          <Badge tone="danger" dot>
+            Orphaned
           </Badge>
         }
       />
       <CardBody className="flex flex-col gap-4">
-        <FormNotice tone={live ? 'info' : 'warning'}>{summary}</FormNotice>
+        <FormNotice tone="warning">{summary}</FormNotice>
         <div className="grid gap-3 sm:grid-cols-3">
           <ReferenceCount icon="users" label="Identities with no consumer" value={consumers} />
           <ReferenceCount icon="spec" label="APIs pointing at a dead proxy" value={apis} />
@@ -305,7 +353,7 @@ export function GatewayReconciliationCard(): ReactElement | null {
         <p className="text-sm leading-relaxed text-fg-muted">{REPAIR_EXPLANATION}</p>
       </CardBody>
       <CardFooter>
-        {live || orphaned ? null : (
+        {orphaned ? null : (
           // No orphan is known: what remains is a restore, which the API's
           // owner or any admin runs from the API's own page.
           <Link to="/admin/apis" className={buttonClassName({ variant: 'primary' })}>
@@ -318,17 +366,7 @@ export function GatewayReconciliationCard(): ReactElement | null {
               <Button
                 variant={orphaned ? 'primary' : 'secondary'}
                 loading={repair.isPending}
-                onClick={() =>
-                  repair.mutate(
-                    { all: true },
-                    {
-                      onSuccess: (response) => {
-                        const { variant, title, description } = repairToast(response);
-                        toast.push(title, { variant, description });
-                      },
-                    },
-                  )
-                }
+                onClick={repair.run}
               >
                 Repair all
               </Button>
@@ -443,6 +481,7 @@ function GatewayTab({ settings }: { settings: AdminSettingsResponse }): ReactEle
         <CardBody className="flex flex-col gap-5">
           {update.error ? <FormNotice>{update.error.message}</FormNotice> : null}
           {routing?.unserved ? <NamespaceUnservedNotice routing={routing} /> : null}
+          <SampledReferencesNote />
           <div className="grid gap-5 md:grid-cols-2">
             <LabeledInput
               label="Public gateway URL"
