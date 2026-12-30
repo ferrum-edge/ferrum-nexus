@@ -7,13 +7,48 @@ notes remain at their respective git tags.
 
 ## [Unreleased]
 
+## [1.6.0] - @@NEXUS_RELEASE_DATE@@
+
+**This release changes the Nexus database. The new server does not start on an
+existing database until the `v1.6.0` migrate command has run, and `v1.5.0` and earlier
+refuse a migrated database.** To upgrade from `v1.5.0` on Edge `v1.5.0`:
+
+1. Check the gateway's configuration with Edge `v1.6.0`, which refuses more than
+   `v1.5.0` did.
+2. Stop every Nexus instance, and back up Nexus and Edge together.
+3. Upgrade Edge in place: the control plane first, then every data plane in the same
+   window.
+4. Run the migrate command of `v1.6.0`, `node server/dist/db/migrate-cli.js`, and then
+   start Nexus.
+
+**To go back, restore that backup** into `v1.5.0` of both products. See
+[Upgrading to Edge v1.6.0](docs/operations.md#upgrading-to-edge-v160) for each step, the
+way back, and the upgrade from an older 1.x release, where Edge changes its database
+too.
+
+`v1.6.0` is a minor release of Ferrum Nexus on the 1.x line. It is paired
+with published Ferrum Edge `v1.6.0`
+([release](https://github.com/ferrum-edge/ferrum-edge/releases/tag/v1.6.0),
+source `@@EDGE_COMMIT@@`, image
+`ferrumedge/ferrum-edge:v1.6.0@sha256:@@EDGE_IMAGE_DIGEST@@`)
+and signed contract release `contracts-edge-1.6.0`
+(`@@CONTRACTS_COMMIT@@`).
+
 ### Changed
 
 - **Upgrade note:** the schema migration `018_consumers_namespace_created` adds an
-  index on every backend. It changes no row. The server refuses to start on an
-  existing database until the migrate command has run, and `v1.5.0` refuses a
-  database that has the migration. See
-  [Migrations after v1.5.0](docs/operations.md#migrations-after-v150-unreleased).
+  index on every backend. It changes no row. See
+  [Migrations in v1.6.0](docs/operations.md#migrations-in-v160) for the time, locks and
+  disk space it needs, and for how to check that it was applied.
+- **Requires Ferrum Edge `v1.6.0`.** `release/compatibility.env` pins it, and
+  `contracts/ferrum-contracts/` is vendored again from `contracts-edge-1.6.0`
+  (157 pinned files). No contract schema has a new major, and the shapes Nexus
+  reads and the plugin configs it writes are unchanged. **Upgrade note:** Edge
+  `v1.6.0` refuses some mesh, Istio and HTTPRoute resources, plugin settings in FIPS
+  mode, and AI and gRPC-Web requests that `v1.5.0` accepted. Nexus configures none of
+  these: check what you added on the gateway yourself. The changes that concern a
+  portal are listed under
+  [What changes on the gateway in v1.6.0](docs/operations.md#what-changes-on-the-gateway-in-v160).
 
 ### Fixed
 
