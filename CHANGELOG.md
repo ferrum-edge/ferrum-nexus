@@ -72,6 +72,12 @@ and signed contract release `contracts-edge-1.6.0`
 - The Viewers tab of a retired API says who can still read it. It used to say that
   every signed-in user, or anyone with the link, could (#935).
 
+### Security
+
+- `minimatch` moves to `11.0.31` (GHSA-p9q2-3w37-w9wr). A crafted file name pattern
+  could use a lot of CPU time. Nexus loads the package through `@fastify/static` and
+  passes it no pattern from a request.
+
 ## [1.5.0] - 2026-12-29
 
 `v1.5.0` is a minor release of Ferrum Nexus on the 1.x line. It is paired
