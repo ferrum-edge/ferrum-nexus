@@ -7,7 +7,7 @@ notes remain at their respective git tags.
 
 ## [Unreleased]
 
-## [1.6.0] - @@NEXUS_RELEASE_DATE@@
+## [1.6.0] - 2026-12-30
 
 **This release changes the Nexus database. The new server does not start on an
 existing database until the `v1.6.0` migrate command has run, and `v1.5.0` and earlier
@@ -29,10 +29,10 @@ too.
 `v1.6.0` is a minor release of Ferrum Nexus on the 1.x line. It is paired
 with published Ferrum Edge `v1.6.0`
 ([release](https://github.com/ferrum-edge/ferrum-edge/releases/tag/v1.6.0),
-source `@@EDGE_COMMIT@@`, image
-`ferrumedge/ferrum-edge:v1.6.0@sha256:@@EDGE_IMAGE_DIGEST@@`)
+source `2c97e5870c91b6bef1e553496b6722a6fdb5f832`, image
+`ferrumedge/ferrum-edge:v1.6.0@sha256:ee8f41fba300e079d6955a0a88442904db18722513c74c68d3636b6e3099e076`)
 and signed contract release `contracts-edge-1.6.0`
-(`@@CONTRACTS_COMMIT@@`).
+(`844e283df52724a5ca98255224d44b702e5bc9ac`).
 
 ### Changed
 
