@@ -70,6 +70,16 @@ const RELEASED_MIGRATIONS: readonly MigrationManifestEntry[] = [
       mongodb: '202e3e4f52695e41161c216fcb0371d3dc917b6cd72266891161f3d547a1cc42',
     },
   },
+  // v1.6.0
+  {
+    id: '018_consumers_namespace_created',
+    sha256: {
+      sqlite: 'ae347c60a8e91d40e316dc0a749fc980906f1eab52b73f3fcd9352bd93fb0a4d',
+      pg: 'ae347c60a8e91d40e316dc0a749fc980906f1eab52b73f3fcd9352bd93fb0a4d',
+      mysql: 'ae347c60a8e91d40e316dc0a749fc980906f1eab52b73f3fcd9352bd93fb0a4d',
+      mongodb: '02fc561afac02e18d6003e14e3eaba2f3f1331c39d073ccc203a1a353be438bc',
+    },
+  },
 ];
 
 const DIALECTS: readonly SchemaDialect[] = ['sqlite', 'pg', 'mysql'];

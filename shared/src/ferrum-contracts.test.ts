@@ -146,8 +146,8 @@ function readContract<T>(relativePath: string): T {
 describe('pinned Ferrum contracts', () => {
   it('parses PIN under the consumer-pins.md rules', () => {
     const pin = parsePin(readFileSync(join(contractsDirectory, 'PIN'), 'utf8'));
-    assert.equal(pin.tag, 'contracts-edge-1.5.0');
-    assert.equal(pin.commit, '80d0953bc4bc35a27a6a1c84fd8b2db7ae4cdce1');
+    assert.equal(pin.tag, 'contracts-edge-1.6.0');
+    assert.equal(pin.commit, '844e283df52724a5ca98255224d44b702e5bc9ac');
     assert.equal(pin.edgeVersion, null);
   });
 
