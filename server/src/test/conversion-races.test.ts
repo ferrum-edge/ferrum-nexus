@@ -214,17 +214,19 @@ test('an update decided before a conversion does not convert the API back', asyn
     const { edgeClient } = harness;
     const serialize = edgeClient.serializePerKey;
     const real = serialize.bind(edgeClient);
+    const before = gatewayWrites(harness);
     let writes = -1;
     edgeClient.serializePerKey = async (key, fn) => {
       if (key !== proxyLockKey(proxyId)) return real(key, fn);
       edgeClient.serializePerKey = serialize;
+      assert.equal(gatewayWrites(harness), before, 'the first save wrote nothing before waiting');
       const converted = await patch({ spec_enforcement: 'docs_only' });
       assert.equal(converted.statusCode, 200, converted.body);
       writes = gatewayWrites(harness);
       return real(key, fn);
     };
     const stale = await patch({ spec_enforcement: 'routes', name: 'Renamed' });
-    assert.ok(writes > 0, 'the conversion ran while the first save waited');
+    assert.ok(writes > before, 'the conversion changed the gateway while the first save waited');
     assert.equal(stale.statusCode, 409, stale.body);
     assert.equal(stale.json<ApiErrorBody>().error.code, 'CONFLICT');
 

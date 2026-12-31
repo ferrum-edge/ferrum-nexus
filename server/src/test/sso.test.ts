@@ -2440,7 +2440,7 @@ describe('single sign-on with sign-up and automatic linking turned off', () => {
     assert.deepEqual(await h.auditRows(AuditAction.AUTH_SSO_PROVISION), []);
   });
 
-  it('links an existing account only from its own session, then signs it in', async () => {
+  it('never links an existing account automatically, but still explicitly, and signs it in', async () => {
     const who = person('closed-local');
     const local = await h.registerUser({ email: who.email });
     await h.store.emailProofs.upsert(

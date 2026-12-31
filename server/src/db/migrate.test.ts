@@ -987,7 +987,7 @@ describe('runner edge cases', () => {
         ...driver,
         applyMigration: async (migration) => {
           await peer.applyMigration(migration);
-          await driver.applyMigration(migration);
+          return driver.applyMigration(migration);
         },
       };
       await ensureSchema(behind, schema, [WIDGETS, WIDGET_NAME]);
@@ -1006,7 +1006,7 @@ describe('runner edge cases', () => {
         ...driver,
         applyMigration: async (migration) => {
           await peer.applyMigration(theirs);
-          await driver.applyMigration(migration);
+          return driver.applyMigration(migration);
         },
       };
       await assert.rejects(

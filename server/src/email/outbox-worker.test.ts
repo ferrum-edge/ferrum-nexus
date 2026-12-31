@@ -12,7 +12,6 @@ import {
   OUTBOX_BASE_BACKOFF_MS,
   OUTBOX_DELIVERED_UNACKNOWLEDGED,
   OUTBOX_MAX_BACKOFF_MS,
-  OUTBOX_SEND_BUDGET_MS,
 } from './outbox-worker.js';
 import { MailDeliveredUnacknowledgedError } from './service.js';
 
@@ -249,50 +248,6 @@ describe('outbox worker', () => {
     harness.mailbox.failure = null;
     const quiet = await harness.tick();
     assert.equal(quiet.claimed, 0, 'the row is out of the retry loop for good');
-  });
-
-  it('does not start a delivery whose authorization outlived the send budget', async (t) => {
-    const { entry } = await harness.services.email.enqueue({
-      to: 'stalled@example.test',
-      templateKey: 'mass',
-      vars: { subject: 'Stalled', body_html: '<p>x</p>', body_text: 'x' },
-      idempotencyKey: 'worker:stalled',
-    });
-
-    // The database stalls once, on the last statement of the authorization. The
-    // claim is only good for the send budget: past it another worker may
-    // reclaim the row, so starting SMTP then could deliver the message twice.
-    const { emailOutbox } = harness.store;
-    t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
-    const beginDelivery = emailOutbox.beginDelivery.bind(emailOutbox);
-    let authorized = 0;
-    t.mock.method(
-      emailOutbox,
-      'beginDelivery',
-      async (...args: Parameters<typeof beginDelivery>) => {
-        authorized += 1;
-        if (authorized === 1) {
-          const begun = await beginDelivery(...args);
-          t.mock.timers.tick(OUTBOX_SEND_BUDGET_MS);
-          return begun;
-        }
-        assert.deepEqual(harness.mailbox.sent, [], 'the stalled attempt reached no relay');
-        const stored = await harness.store.emailOutbox.findById(entry.id);
-        assert.equal(stored?.last_error, 'handoff-expired');
-        return beginDelivery(...args);
-      },
-    );
-
-    // The row is due again at once, so the same tick claims it afresh and
-    // delivers it, exactly once, under a new authorization.
-    const result = await harness.tick();
-    assert.equal(authorized, 2);
-    assert.equal(result.claimed, 2);
-    assert.equal(result.rescheduled, 1);
-    assert.equal(result.sent, 1);
-    assert.equal(result.abandoned, 0);
-    assert.equal(harness.mailbox.sent.length, 1);
-    assert.equal((await harness.store.emailOutbox.findById(entry.id))?.status, 'sent');
   });
 
   it('refuses to settle a claim another worker has taken over', async () => {

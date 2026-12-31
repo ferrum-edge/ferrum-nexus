@@ -2083,7 +2083,7 @@ describe('agent publishing and Nexus authorization', () => {
     assert.equal((await requestTools(f.grantee, f.grant.id, [f.removeId])).statusCode, 400);
   });
 
-  it('refuses to approve a tool request for nothing, or for a tool it did not name', async () => {
+  it('refuses to approve a tool request for nothing, or for a tool it did not name', async (t) => {
     const { api } = await publish({
       agents: {
         operations: [
@@ -2105,6 +2105,7 @@ describe('agent publishing and Nexus authorization', () => {
     const groups = groupsOf(grantee);
     const writes = harness.edge.callsTo('PUT', `/consumers/${live.id}`).length;
 
+    const claims = t.mock.method(harness.store.accessGatewayJobs, 'upsertClaimed');
     // `create` is published and not covered by the grant yet, so only the
     // request itself says it was never asked for. `null` means every tool.
     for (const approved_tools of [[createId], [removeId, createId], [], null]) {
@@ -2112,13 +2113,19 @@ describe('agent publishing and Nexus authorization', () => {
       assert.equal(refused.statusCode, 400, `${JSON.stringify(approved_tools)}: ${refused.body}`);
     }
 
-    // Each refusal came before the decision was claimed and before any
-    // gateway write: the request can still be decided and the grant is as it was.
+    // Each refusal came before the decision was claimed (a claim that is undone
+    // would also leave the request pending) and before any gateway write.
+    assert.equal(claims.mock.callCount(), 0);
     assert.equal((await harness.store.accessRequests.findById(pending.id))?.status, 'pending');
     assert.deepEqual((await harness.store.grants.findById(grant.id))?.approved_tools, [listId]);
     assert.deepEqual(groupsOf(grantee), groups);
     assert.equal(harness.edge.callsTo('PUT', `/consumers/${live.id}`).length, writes);
     assert.equal(await countAudit('access.tools_approve', pending.id), 0);
+
+    // The request can still be decided, and deciding it is what claims.
+    const approved = await decide(pending.id, 'approve', { approved_tools: [removeId] });
+    assert.equal(approved.statusCode, 200, approved.body);
+    assert.equal(claims.mock.callCount(), 1);
   });
 
   it('refuses tool requests on all-tools grants and leaves a denied grant unchanged', async () => {
