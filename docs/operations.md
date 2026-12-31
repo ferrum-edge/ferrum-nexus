@@ -3207,7 +3207,21 @@ Retries back off `30 s × 2^attempts`, capped at one hour, plus up to 10% jitter
 ### `failed` has several meanings — read `last_error`
 
 - **Not delivered:** attempts were exhausted or the relay refused permanently.
-  `last_error` is the relay's message.
+  `last_error` is the relay's message, or starts with `handoff-expired` when the
+  last attempt spent its 60 seconds waiting on the database and never contacted
+  the relay. Fix the cause, then re-drive. `last_error` describes only the last
+  attempt, so look for earlier ones in the logs. After
+  `Outbox message was delivered but its row could not be updated at all`, the message
+  was sent. An attempt that was `abandoned mid-flight`, or whose worker crashed
+  (`Released stale outbox claims`), may have delivered it: check the relay's logs
+  first.
+- **Outcome unknown:** `last_error` starts with `attempts-exhausted:`. The row was
+  still queued after five attempts, so it is failed without another. Either the
+  fifth never recorded an outcome (the worker crashed, or its status write
+  failed), or an earlier release, which did not limit `handoff-expired`, left it
+  queued. The `last_error` it had before follows, when there was one; it may
+  describe an attempt before the fifth. Any of the attempts may have delivered the
+  message: check the relay's logs or ask the recipient before re-driving it.
 - **Delivered but unacknowledged:** `last_error` starts with
   `delivered-unacknowledged:`. The message reached the relay in full, but Nexus
   could not record success (the status write failed, the connection dropped
@@ -3246,6 +3260,8 @@ previous release ([upgrade failures and rollback](#upgrade-failures-and-rollback
 
 A `sending` row untouched for five minutes is assumed abandoned and returned to
 `pending`. This sweep runs at the start of every worker tick, on any instance.
+The abandoned attempt still counts: after the fifth, the next claim (`attempts`
+is then 6) marks the row `failed` as `attempts-exhausted:` and sends nothing.
 
 The five-minute threshold is safe because rows are claimed one at a time and
 each send has a hard 60-second deadline (`OUTBOX_SEND_BUDGET_MS`). Nodemailer's
@@ -3259,11 +3275,12 @@ source before reporting timeout; compilation or
 DNS finishing later cannot restart the cancelled operation. There is no live
 SMTP attempt hidden behind a `failed` row. Authorization refreshes the claim
 inside the recipient transaction, and a handoff that resumes after its absolute
-deadline opens no connection. The lifecycle lease is renewed only while this
-bounded delivery and its bookkeeping run. Address release waits for the sender's
-lease or returns `409 CONFLICT`; crashed claims still recover through the normal
-five-minute sweep. SMTP may have accepted an already-transmitted message before
-cancellation, so delivered-unacknowledged rows remain excluded from retries.
+deadline opens no connection: it counts as an undelivered attempt
+(`handoff-expired`), backs off like any other and is `failed` on the fifth. The
+lifecycle lease is renewed only while this bounded delivery and its bookkeeping
+run. Address release waits for the sender's lease or returns `409 CONFLICT`;
+crashed claims still recover through the normal five-minute sweep. SMTP may have
+accepted an already-transmitted message before cancellation, so delivered-unacknowledged rows remain excluded from retries.
 
 ### Two workers, one row
 
@@ -3272,7 +3289,9 @@ while the first is still sending. Each claim carries an internal `generation`
 token, and the settling writes (`markSent`, `reschedule`, `markFailed`) require
 the claimed id, that token and `status = 'sending'`. A worker whose claim was
 taken over logs `Outbox claim was reclaimed by another worker; this attempt did
-not settle the row` and changes nothing.
+not settle the row` and changes nothing. A claim is checked the same way: it
+takes the row only if nobody claimed it since it was read and it is still due, so
+a slow claimant cannot cut short a backoff another worker has just set.
 
 ### A mass-email campaign is recorded, then queued in chunks
 
@@ -3288,10 +3307,14 @@ and no transaction approaches MongoDB's 16 MB cap.
   `mass:<actor_id>:<batch>:<user_id>`, so a retry after a lost response is a no-op. If the
   campaign row cannot be written, nothing is queued. If a chunk fails, it rolls
   back alone, the chunks before it stay queued, and the answer is
-  `500 OUTBOX_FAILURE` with `details: { batch_id, recipients, enqueued }`;
-  retrying with that `batch_id` queues exactly the missing recipients and is
-  not charged as a new campaign. Each attempt's result is an
-  `admin.mass_email_complete` row (`enqueued`, `chunks`, `failed`).
+  `500 OUTBOX_FAILURE` with `details: { batch_id, recipients, enqueued }`, or
+  `409 CONFLICT` when the database was too busy. `enqueued` counts only what this
+  attempt is known to have queued: earlier attempts, and a chunk whose commit was
+  not acknowledged, may have queued more. The same administrator retrying the
+  unchanged request with that `batch_id` as `idempotency_key` queues the matching
+  accounts not queued yet (the audience is resolved again) and is not charged for a
+  new campaign. Each attempt's result is an `admin.mass_email_complete` row
+  (`enqueued`, `chunks`, `failed`).
 - **A key names one campaign.** The `admin.mass_email` row stores
   `content_sha256`, a digest of the subject, both bodies and the audience
   selector. The same key with a different subject, body or audience is
@@ -3377,8 +3400,9 @@ Also leave out `sealed-unreadable:`, `address-released` and
 `recipient-address-changed` rows; they cannot be delivered. Re-drive the others
 by setting `status = 'pending'`, `attempts = 0` and
 `next_attempt_at = NULL`. The row keeps its `idempotency_key`. Confirm a
-delivered-unacknowledged row with the recipient or relay logs before re-sending
-it.
+delivered-unacknowledged or `attempts-exhausted:` row with the recipient or relay
+logs before re-sending it. Reset `attempts`: a row re-driven with 5 or more fails
+again without being sent.
 
 ### Atomic admin settings saves
 

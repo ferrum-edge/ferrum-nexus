@@ -7,6 +7,26 @@ notes remain at their respective git tags.
 
 ## [Unreleased]
 
+### Fixed
+
+- An email whose delivery attempt ran out of time while the database was authorizing it
+  now follows the documented retry rules: it backs off, and is `failed` with
+  `last_error` `handoff-expired` after 5 attempts. It used to be retried at once and
+  without limit. See
+  [The email outbox](docs/operations.md#6-the-email-outbox).
+- An email whose attempts end without a recorded outcome, because the worker crashed
+  or the database failed, is no longer retried without limit. After 5 attempts it is
+  `failed` with a `last_error` that starts with `attempts-exhausted:` and quotes the
+  previous one. This includes emails an earlier release left queued after 5 attempts.
+- On PostgreSQL and MySQL, and on a standalone MongoDB, an instance that was slow to
+  claim an email can no longer send it before the retry delay another instance has
+  just set.
+- A mass-email campaign that fails part-way, with `409 CONFLICT` or
+  `500 OUTBOX_FAILURE`, says how many messages this attempt queued, that others may
+  already be queued, and to retry as the same administrator with the `batch_id` from
+  the details as `idempotency_key`. The message used to say that nothing was saved or
+  sent, even when part of the campaign was queued.
+
 ### Security
 
 - `glob` moves to `15.0.20` (GHSA-hp5p-9wvv-f553, GHSA-c2rc-mfgr-7g6v, GHSA-ph72-6qx5-m2gq,

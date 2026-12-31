@@ -146,6 +146,26 @@ export const OUTBOX_DELIVERED_UNACKNOWLEDGED = 'delivered-unacknowledged';
  */
 export const OUTBOX_SEALED_UNREADABLE = 'sealed-unreadable';
 
+/**
+ * Leads `last_error` when an attempt's authorization outlived
+ * {@link OUTBOX_SEND_BUDGET_MS}, whether it then succeeded or failed, so this
+ * attempt never contacted SMTP. It is an ordinary undelivered attempt: retried
+ * with backoff, `failed` on the last one.
+ */
+export const OUTBOX_HANDOFF_EXPIRED = 'handoff-expired';
+
+/**
+ * Leads `last_error` when the row was still queued after
+ * {@link OUTBOX_MAX_ATTEMPTS} claims: the last one never recorded an outcome (a
+ * crash, or a failed write), or an earlier release, which did not limit
+ * {@link OUTBOX_HANDOFF_EXPIRED}, rescheduled it. It is failed without another
+ * attempt; whether an earlier one reached the relay is unknown.
+ */
+export const OUTBOX_ATTEMPTS_EXHAUSTED = 'attempts-exhausted';
+
+/** Characters of the `last_error` quoted there: MySQL's `TEXT` holds 65,535 bytes. */
+const MAX_QUOTED_ERROR = 1_000;
+
 /** What one {@link OutboxWorker.tick} did. */
 export interface OutboxTickResult {
   /** `sending` rows older than the stale threshold returned to `pending`. */
@@ -167,12 +187,6 @@ export interface OutboxTickResult {
 
 /** Whether a claimed row may be handed to SMTP; `lost` means the claim moved on. */
 type Authorization = 'allowed' | 'ineligible' | 'lost';
-
-/** An authorization, and when it was made: the start of the send budget. */
-interface Authorized {
-  at: string;
-  authorized: Authorization;
-}
 
 const EMPTY_TICK: Omit<OutboxTickResult, 'released'> = {
   claimed: 0,
@@ -250,6 +264,17 @@ export function createOutboxWorker(deps: OutboxWorkerDeps): OutboxWorker {
     result: OutboxTickResult,
     entry: EmailOutboxRecord,
   ): Promise<void> {
+    if (entry.attempts > OUTBOX_MAX_ATTEMPTS) {
+      const previous = entry.last_error
+        ? `; previous last_error: ${entry.last_error.slice(0, MAX_QUOTED_ERROR)}`
+        : '';
+      await retryOrFail(
+        result,
+        entry,
+        `${OUTBOX_ATTEMPTS_EXHAUSTED}: no delivery recorded after ${entry.attempts - 1} attempts${previous}`,
+      );
+      return;
+    }
     // This lookup selects the keys only. Eligibility is a persisted write
     // inside deliverClaimed, never this possibly stale snapshot.
     const recipient = entry.recipient_user_id
@@ -272,15 +297,26 @@ export function createOutboxWorker(deps: OutboxWorkerDeps): OutboxWorker {
     transport: MailTransport,
     result: OutboxTickResult,
     entry: EmailOutboxRecord,
-    underAccount: (run: () => Promise<Authorized>) => Promise<Authorized>,
+    underAccount: (run: () => Promise<Authorization>) => Promise<Authorization>,
   ): Promise<void> {
     // The send budget starts once the account's lifecycle key is held, so a
     // wait behind a disable or a sign-in never eats into the relay's time.
-    const { at, authorized } = await underAccount(async () => {
-      const started = new Date().toISOString();
-      return { at: started, authorized: await authorize(entry, started) };
-    });
-    const deadline = Date.parse(at) + OUTBOX_SEND_BUDGET_MS;
+    let deadline = Number.POSITIVE_INFINITY;
+    let authorized: Authorization;
+    try {
+      authorized = await underAccount(() => {
+        const started = Date.now();
+        deadline = started + OUTBOX_SEND_BUDGET_MS;
+        return authorize(entry, new Date(started).toISOString());
+      });
+    } catch (error) {
+      // A stall can end in an error (a statement timeout, say). Within the
+      // budget the claim is left to the stale sweep, as any failed write is.
+      if (Date.now() < deadline) throw error;
+      const message = error instanceof Error ? error.message : String(error);
+      await retryOrFail(result, entry, `${OUTBOX_HANDOFF_EXPIRED}: ${message}`);
+      return;
+    }
     if (authorized === 'lost') {
       lostClaim(result, entry, 'authorize');
       return;
@@ -291,9 +327,7 @@ export function createOutboxWorker(deps: OutboxWorkerDeps): OutboxWorker {
     }
     if (Date.now() >= deadline) {
       // A stalled authorization must not start SMTP after its delivery window.
-      if (await store.emailOutbox.reschedule(entry, now().toISOString(), 'handoff-expired')) {
-        result.rescheduled += 1;
-      } else lostClaim(result, entry, 'reschedule');
+      await retryOrFail(result, entry, OUTBOX_HANDOFF_EXPIRED);
       return;
     }
     let content: MailContent;
@@ -321,29 +355,7 @@ export function createOutboxWorker(deps: OutboxWorkerDeps): OutboxWorker {
         return;
       }
       // Nothing was delivered: the retry loop is safe.
-      const message = error instanceof Error ? error.message : String(error);
-      if (entry.attempts >= OUTBOX_MAX_ATTEMPTS) {
-        if (!(await store.emailOutbox.markFailed(entry, message))) {
-          lostClaim(result, entry, 'markFailed');
-          return;
-        }
-        result.failed += 1;
-        log(
-          { id: entry.id, attempts: entry.attempts, error: message },
-          'Outbox message failed permanently',
-        );
-        return;
-      }
-      const nextAt = new Date(now().getTime() + backoffDelayMs(entry.attempts, random));
-      if (!(await store.emailOutbox.reschedule(entry, nextAt.toISOString(), message))) {
-        lostClaim(result, entry, 'reschedule');
-        return;
-      }
-      result.rescheduled += 1;
-      log(
-        { id: entry.id, attempts: entry.attempts, next_attempt_at: nextAt.toISOString() },
-        'Outbox message delivery failed, retrying later',
-      );
+      await retryOrFail(result, entry, error instanceof Error ? error.message : String(error));
       return;
     }
 
@@ -358,6 +370,39 @@ export function createOutboxWorker(deps: OutboxWorkerDeps): OutboxWorker {
     } catch (error) {
       await parkUnacknowledged(result, entry, error);
     }
+  }
+
+  /**
+   * Settle an attempt that delivered nothing: back off and try again, or mark
+   * the row `failed` when this was attempt {@link OUTBOX_MAX_ATTEMPTS}.
+   */
+  async function retryOrFail(
+    result: OutboxTickResult,
+    entry: EmailOutboxRecord,
+    message: string,
+  ): Promise<void> {
+    if (entry.attempts >= OUTBOX_MAX_ATTEMPTS) {
+      if (!(await store.emailOutbox.markFailed(entry, message))) {
+        lostClaim(result, entry, 'markFailed');
+        return;
+      }
+      result.failed += 1;
+      log(
+        { id: entry.id, attempts: entry.attempts, error: message },
+        'Outbox message failed permanently',
+      );
+      return;
+    }
+    const nextAt = new Date(now().getTime() + backoffDelayMs(entry.attempts, random));
+    if (!(await store.emailOutbox.reschedule(entry, nextAt.toISOString(), message))) {
+      lostClaim(result, entry, 'reschedule');
+      return;
+    }
+    result.rescheduled += 1;
+    log(
+      { id: entry.id, attempts: entry.attempts, next_attempt_at: nextAt.toISOString() },
+      'Outbox message delivery failed, retrying later',
+    );
   }
 
   /**

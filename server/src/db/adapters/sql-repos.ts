@@ -3290,6 +3290,8 @@ export function createSqlRepos(exec: SqlExecutor, inTransaction: SqlTransactionR
         // Lock the recipient before the outbox row, in address release's order.
         // A CAS below resolves competing claims; the account write fences inserts
         // and claims even when no matching outbox row existed at release's scan.
+        // It names the generation read here: a rival may have claimed the row and
+        // rescheduled it since, so `pending` alone would undo that backoff.
         const candidates = await queryAll(
           tx,
           `SELECT * FROM email_outbox
@@ -3309,7 +3311,8 @@ export function createSqlRepos(exec: SqlExecutor, inTransaction: SqlTransactionR
             tx,
             `UPDATE email_outbox SET status = ?, next_attempt_at = ?, attempts = attempts + 1,
              updated_at = ?, generation = ?, last_error = ?
-             WHERE id = ? AND status = 'pending'`,
+             WHERE id = ? AND generation = ? AND status = 'pending'
+               AND (next_attempt_at IS NULL OR next_attempt_at <= ?)`,
             [
               eligible ? 'sending' : 'failed',
               eligible ? entry.next_attempt_at : null,
@@ -3317,6 +3320,8 @@ export function createSqlRepos(exec: SqlExecutor, inTransaction: SqlTransactionR
               newId(),
               eligible ? entry.last_error : 'recipient-address-changed',
               entry.id,
+              entry.generation,
+              now,
             ],
           );
           if (!eligible || changed === 0) continue;

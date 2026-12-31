@@ -6426,6 +6426,7 @@ describe('mongodb standalone rule', () => {
     () => mongoTarget(standaloneUrl, true),
     false,
   );
+  runOutboxFencingContract('mongodb standalone', () => mongoTarget(standaloneUrl, true));
 
   it('refuses to start against a standalone deployment', async () => {
     const store = createStore(

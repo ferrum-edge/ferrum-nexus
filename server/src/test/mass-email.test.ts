@@ -5,16 +5,26 @@ import { after, before, describe, it } from 'node:test';
 import type { ApiErrorBody, MassEmailResponse } from '@ferrum-nexus/shared';
 
 import { DEFAULT_MAX_MASS_EMAIL_BYTES, DEFAULT_MAX_MASS_EMAILS_PER_DAY } from '../config/index.js';
+import { transactionContentionError } from '../db/adapters/transaction-retry.js';
 import { OUTBOX_PRIORITY, type NexusStore, type TransactionOptions } from '../db/store.js';
 import {
   RECIPIENT_NAME_FALLBACK,
   RECIPIENT_NAME_URL_PLACEHOLDER,
   neutralRecipientName,
 } from '../admin/mass-email-service.js';
-import { NexusError } from '../lib/errors.js';
 import { buildTestApp, type TestApp, type TestSession } from './helpers.js';
 
 const URL_SCHEME_SLASHES = /https?:[/\\]{2}/i;
+/** No failure may say this of a campaign: an earlier attempt or chunk may be queued. */
+const NOTHING_QUEUED = /nothing was|not applied|could not be queued/i;
+
+/** The part of a campaign failure's message that counts what this attempt queued. */
+function confirmedQueued(enqueued: number, recipients: number): RegExp {
+  return new RegExp(
+    `This attempt confirmed ${enqueued} newly queued messages for ${recipients} recipients; ` +
+      'others may already be queued\\. Retry it unchanged, as the same administrator, with the batch_id ',
+  );
+}
 
 function errorBody(body: string): ApiErrorBody['error'] {
   return (JSON.parse(body) as ApiErrorBody).error;
@@ -432,10 +442,7 @@ describe('a mass-email campaign that loses to contention', () => {
         idempotency_key: 'contended-campaign',
       };
       // What an adapter raises once contention outlives its retry budget.
-      const contention = new NexusError(
-        'CONFLICT',
-        'The database is too busy to complete that right now — please retry',
-      );
+      const contention = transactionContentionError('postgres', 5, new Error('40001'));
       const mocked = t.mock.method(harness.store, 'transaction', <T>(): Promise<T> =>
         Promise.reject(contention),
       );
@@ -449,8 +456,18 @@ describe('a mass-email campaign that loses to contention', () => {
       assert.equal(refused.statusCode, 409, refused.body);
       const failure = errorBody(refused.body);
       assert.equal(failure.code, 'CONFLICT', 'not rewritten as OUTBOX_FAILURE');
-      assert.equal(failure.message, contention.message, 'the adapter’s wording survives');
-      assert.deepEqual(failure.details, { batch_id: 'contended-campaign' });
+      assert.match(failure.message, confirmedQueued(0, 2));
+      assert.doesNotMatch(
+        failure.message,
+        NOTHING_QUEUED,
+        'the adapter speaks for one transaction',
+      );
+      assert.deepEqual(failure.details, {
+        reason: 'transaction_contention',
+        driver: 'postgres',
+        attempts: 5,
+        batch_id: 'contended-campaign',
+      });
       assert.equal((await harness.outbox()).length, outboxBefore, 'nothing was queued');
 
       // And the retry with that key goes through, which is the point of
@@ -1035,6 +1052,152 @@ describe('mass email chunked fan-out', () => {
       const outcome = (await harness.auditRows('admin.mass_email_complete'))[0];
       assert.equal(outcome?.details.chunks, fanOut.length);
       assert.equal(outcome?.details.enqueued, 5);
+    } finally {
+      await harness.close();
+    }
+  });
+
+  /** Five recipients, two per transaction, and a campaign that names no key of its own. */
+  async function partialCampaign() {
+    const harness = await buildTestApp({
+      deps: { startOutboxWorker: false, massEmailChunkRecipients: 2 },
+    });
+    const admin = await harness.registerUser({ email: 'partial-admin@example.test' });
+    for (const index of [1, 2, 3, 4]) {
+      await harness.registerUser({ email: `partial-client-${index}@example.test`, role: 'client' });
+    }
+    return {
+      harness,
+      send: (idempotency_key?: string) =>
+        harness.authed(admin, {
+          method: 'POST',
+          url: '/api/admin/mass-email',
+          payload: {
+            subject: 'Partial',
+            body_text: 'Five recipients, two per transaction',
+            audience: { scope: 'all' },
+            ...(idempotency_key === undefined ? {} : { idempotency_key }),
+          },
+        }),
+      queued: async (): Promise<string[]> =>
+        (await harness.outbox())
+          .filter((row) => row.idempotency_key?.startsWith('mass:'))
+          .map((row) => row.to_email),
+    };
+  }
+
+  /** The retry a failure's message asks for queues the rest, once each, for one charge. */
+  async function assertRetryCompletes(
+    { harness, send, queued }: Awaited<ReturnType<typeof partialCampaign>>,
+    batchId: string,
+    missing: number,
+  ): Promise<void> {
+    const retry = await send(batchId);
+    assert.equal(retry.statusCode, 200, retry.body);
+    assert.equal(retry.json<MassEmailResponse>().enqueued, missing);
+    const everyone = await queued();
+    assert.equal(everyone.length, 5);
+    assert.equal(new Set(everyone).size, 5);
+    assert.equal((await harness.auditRows('admin.mass_email')).length, 1);
+  }
+
+  it('says what each failed attempt queued, not what the campaign did', async (t) => {
+    const campaign = await partialCampaign();
+    const { harness, send, queued } = campaign;
+    try {
+      // The first chunk commits. The second loses to contention, now and again
+      // on the first retry, which therefore queues nothing new.
+      const { emailOutbox } = harness.store;
+      const enqueue = emailOutbox.enqueue.bind(emailOutbox);
+      const failures = [
+        transactionContentionError('postgres', 5, new Error('40001')),
+        transactionContentionError('mongodb', 5, new Error('unknown'), {
+          commitOutcome: 'unknown',
+        }),
+      ];
+      let batchId: string | undefined;
+      for (const [attempt, failure] of failures.entries()) {
+        let inserts = 0;
+        const mocked = t.mock.method(
+          emailOutbox,
+          'enqueue',
+          async (...args: Parameters<typeof enqueue>) => {
+            inserts += 1;
+            if (inserts > 2) throw failure;
+            return enqueue(...args);
+          },
+        );
+        const refused = await send(batchId);
+        mocked.mock.restore();
+
+        const enqueued = attempt === 0 ? 2 : 0;
+        assert.equal(refused.statusCode, 409, refused.body);
+        const { code, message, details } = errorBody(refused.body);
+        assert.equal(code, 'CONFLICT');
+        assert.match(message, confirmedQueued(enqueued, 5));
+        assert.doesNotMatch(message, NOTHING_QUEUED);
+        // The request named no key, so only the failure can say which to retry.
+        const { batch_id: named } = details as { batch_id: string };
+        assert.ok(named);
+        batchId ??= named;
+        assert.deepEqual(details, {
+          ...(failure.details as Record<string, unknown>),
+          batch_id: batchId,
+          enqueued,
+        });
+        assert.equal((await queued()).length, 2);
+      }
+      const outcomes = await harness.auditRows('admin.mass_email_complete');
+      assert.deepEqual(outcomes.map((row) => row.details.enqueued).sort(), [0, 2]);
+      assert.ok(outcomes.every((row) => row.details.failed === true));
+
+      assert.ok(batchId);
+      await assertRetryCompletes(campaign, batchId, 3);
+    } finally {
+      await harness.close();
+    }
+  });
+
+  it('does not deny a chunk whose commit was never acknowledged', async (t) => {
+    const campaign = await partialCampaign();
+    const { harness, send, queued } = campaign;
+    try {
+      // PostgreSQL and MySQL report a connection lost during COMMIT as an
+      // ordinary error, though the first chunk is durable.
+      const { emailOutbox } = harness.store;
+      const enqueue = emailOutbox.enqueue.bind(emailOutbox);
+      let inserted = false;
+      t.mock.method(emailOutbox, 'enqueue', async (...args: Parameters<typeof enqueue>) => {
+        inserted = true;
+        return enqueue(...args);
+      });
+      const transact = harness.store.transaction.bind(harness.store);
+      let depth = 0;
+      t.mock.method(
+        harness.store,
+        'transaction',
+        async <T>(...args: Parameters<typeof transact<T>>): Promise<T> => {
+          depth += 1;
+          const value = await transact(...args).finally(() => {
+            depth -= 1;
+          });
+          if (depth > 0 || !inserted) return value;
+          t.mock.restoreAll();
+          throw new Error('Connection terminated unexpectedly');
+        },
+      );
+
+      const refused = await send();
+      assert.equal(refused.statusCode, 500, refused.body);
+      const { code, message, details } = errorBody(refused.body);
+      assert.equal(code, 'OUTBOX_FAILURE');
+      assert.match(message, confirmedQueued(0, 5));
+      assert.doesNotMatch(message, NOTHING_QUEUED);
+      const { batch_id: batchId, ...counts } = details as { batch_id: string };
+      assert.deepEqual(counts, { recipients: 5, enqueued: 0 });
+      assert.equal((await queued()).length, 2, 'the unacknowledged chunk is queued');
+
+      await assertRetryCompletes(campaign, batchId, 3);
     } finally {
       await harness.close();
     }

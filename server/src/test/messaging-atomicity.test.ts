@@ -34,7 +34,7 @@ import type {
 import { faultInjectingStore, type FaultInjectingStore } from './fault-injection.js';
 import { buildTestApp, type TestApp, type TestSession } from './helpers.js';
 
-const THREE_OF_SEVEN = /3 of 7/;
+const THREE_OF_SEVEN = /confirmed 3 newly queued messages for 7 recipients/;
 
 function errorBody(body: string): ApiErrorBody['error'] {
   return (JSON.parse(body) as ApiErrorBody).error;

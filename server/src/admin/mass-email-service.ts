@@ -360,14 +360,52 @@ export function createMassEmailService(deps: MassEmailServiceDeps): MassEmailSer
   }
 
   /**
-   * Add the batch id — and what this attempt queued — to a `CONFLICT`, keeping
-   * its code and so its `409`: contention that outlived the pooled adapters'
-   * retry budget means "retry this campaign", not "this send is broken".
+   * What a campaign that could not be queued to the end answers: `409` for
+   * contention that outlived the adapters' retry budget ("retry this
+   * campaign", not "this send is broken"), `500` for anything else.
+   *
+   * The wording speaks only for this attempt. An earlier attempt may have
+   * queued copies, and a chunk whose commit was not acknowledged may be queued
+   * too, so neither the adapter's "Nothing was saved" nor a claim about the
+   * whole campaign would be true. The outbox key names the actor, the batch and
+   * the account, and a retry resolves the audience again, so the advice promises
+   * no more than that. `enqueued` is omitted before queueing starts.
    */
-  function conflictWithBatch(cause: NexusError, extra: Record<string, unknown>): NexusError {
+  function campaignFailure(
+    cause: unknown,
+    batch: string,
+    recipients: number,
+    enqueued?: number,
+  ): NexusError {
+    const message =
+      `The campaign may be incomplete. This attempt confirmed ${enqueued ?? 0} newly queued ` +
+      `messages for ${recipients} recipients; others may already be queued. Retry it unchanged, ` +
+      'as the same administrator, with the batch_id from the details as idempotency_key. ' +
+      'Accounts already queued are not queued again.';
+    if (isNexusError(cause) && cause.code === 'CONFLICT') {
+      return conflictWithBatch(
+        cause,
+        { batch_id: batch, ...(enqueued === undefined ? {} : { enqueued }) },
+        message,
+      );
+    }
+    return new NexusError(
+      'OUTBOX_FAILURE',
+      message,
+      { batch_id: batch, recipients, enqueued: enqueued ?? 0 },
+      { cause },
+    );
+  }
+
+  /** Add the batch id, and what this attempt queued, to a `CONFLICT`. */
+  function conflictWithBatch(
+    cause: NexusError,
+    extra: Record<string, unknown>,
+    message = cause.message,
+  ): NexusError {
     return new NexusError(
       cause.code,
-      cause.message,
+      message,
       {
         ...(typeof cause.details === 'object' && cause.details !== null ? cause.details : {}),
         ...extra,
@@ -576,21 +614,11 @@ export function createMassEmailService(deps: MassEmailServiceDeps): MassEmailSer
             );
           });
         } catch (cause) {
-          if (isNexusError(cause) && cause.code === 'QUOTA_EXCEEDED') throw cause;
-          if (isNexusError(cause) && cause.code === 'CONFLICT') {
-            throw conflictWithBatch(cause, { batch_id: batch });
+          // A refusal of this request, not a failure to queue it.
+          if (isNexusError(cause) && (cause.code === 'QUOTA_EXCEEDED' || carriesBatch(cause))) {
+            throw cause;
           }
-          // Nothing was queued and nothing was charged — but the admin still
-          // needs the batch id, because a *lost response* to a campaign that
-          // did go out is indistinguishable from this one at the browser, and
-          // reusing the key is what makes the retry safe in both cases.
-          throw new NexusError(
-            'OUTBOX_FAILURE',
-            'The campaign could not be queued; nothing was sent. Retry with the same ' +
-              'idempotency_key to avoid mailing anyone twice.',
-            { batch_id: batch, recipients: recipients.length, enqueued: 0 },
-            { cause },
-          );
+          throw campaignFailure(cause, batch, recipients.length);
         }
 
         let enqueued = 0;
@@ -684,24 +712,7 @@ export function createMassEmailService(deps: MassEmailServiceDeps): MassEmailSer
         if (failure === null) {
           return { enqueued, recipients: recipients.length, batch_id: batch };
         }
-        if (isNexusError(failure) && failure.code === 'CONFLICT') {
-          throw conflictWithBatch(failure, { batch_id: batch, enqueued });
-        }
-        let message =
-          'The campaign could not be queued; nothing was sent. Retry with the same ' +
-          'idempotency_key to avoid mailing anyone twice.';
-        if (enqueued > 0) {
-          message =
-            `The campaign was only partly queued (${enqueued} of ${recipients.length} ` +
-            'recipients). Retry with the same idempotency_key to queue the rest without ' +
-            'mailing anyone twice.';
-        }
-        throw new NexusError(
-          'OUTBOX_FAILURE',
-          message,
-          { batch_id: batch, recipients: recipients.length, enqueued },
-          { cause: failure },
-        );
+        throw campaignFailure(failure, batch, recipients.length, enqueued);
       }
 
       // The daily count reads the actor's own `admin.mass_email` rows and the

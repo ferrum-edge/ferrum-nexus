@@ -1837,7 +1837,7 @@ export async function ensureMongoSchema(
         state: 'in_progress',
       });
     },
-    applyMigration: async (migration: MongoMigration): Promise<void> => {
+    applyMigration: async (migration: MongoMigration): Promise<boolean> => {
       for (const index of migration.step.indexes) await createIndex(db, index);
       for (const change of migration.step.updates ?? []) {
         await db
@@ -1855,6 +1855,8 @@ export async function ensureMongoSchema(
       if (result.matchedCount !== 1) {
         throw new Error(`MongoDB migration ${migration.id} lost its in-progress ledger entry`);
       }
+      // Always applied here: this call moved the in-progress entry to applied.
+      return true;
     },
   };
   return ensureSchema(driver, MONGO_BASE_SCHEMA, migrations, { mode: options.mode ?? 'migrate' });
@@ -4250,8 +4252,16 @@ class MongoStore implements NexusStore {
           const eligible =
             !entry.recipient_user_id ||
             (await tx.users.lockEmailRecipient(entry.recipient_user_id, entry.to_email));
+          // A replica set's transaction conflicts with a rival's claim. On a
+          // standalone server only this filter does: the rival may have claimed
+          // the row and rescheduled it since it was read.
           const doc = await tx.col(COLLECTIONS.emailOutbox).findOneAndUpdate(
-            { _id: entry.id, status: 'pending' } as Filter<NexusDoc>,
+            {
+              _id: entry.id,
+              generation: candidate.generation ?? null,
+              status: 'pending',
+              $or: [{ next_attempt_at: null }, { next_attempt_at: { $lte: now } }],
+            } as Filter<NexusDoc>,
             [
               {
                 $set: {

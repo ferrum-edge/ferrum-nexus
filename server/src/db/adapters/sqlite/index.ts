@@ -951,10 +951,11 @@ export function createSqliteSchemaDriver(db: Database): SchemaDriver<SqlMigratio
       });
       return created;
     },
-    async applyMigration(migration: SqlMigration): Promise<void> {
+    async applyMigration(migration: SqlMigration): Promise<boolean> {
       // BEGIN IMMEDIATE takes the write lock first; the ledger is re-read under
       // it, so a second process on the same file (unsupported, but possible)
       // cannot apply the migration twice.
+      let ran = false;
       immediateSchemaTransaction(db, () => {
         const existing = queryAll(
           db,
@@ -967,7 +968,9 @@ export function createSqliteSchemaDriver(db: Database): SchemaDriver<SqlMigratio
           throw checksumMismatchError(entry, migration);
         }
         runMigration(db, migration);
+        ran = true;
       });
+      return ran;
     },
   };
 }

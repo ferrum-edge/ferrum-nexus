@@ -151,3 +151,81 @@ for (const dialect of ['pg', 'mysql'] as const) {
     });
   });
 }
+
+for (const dialect of ['pg', 'mysql'] as const) {
+  describe(`sql-repos emailOutbox.claimDue (${dialect})`, () => {
+    const NOW = '2026-01-01T00:00:00.000Z';
+    const LATER = '2026-01-01T00:01:00.000Z';
+
+    /** One due row, which `rival` may change between the claim's read and its write. */
+    function outboxTable(rival: (row: Row) => void): { exec: SqlExecutor; row: Row } {
+      const row: Row = {
+        id: 'mail-1',
+        to_email: 'someone@example.test',
+        subject: 'Due',
+        body_html: '',
+        body_text: '',
+        status: 'pending',
+        attempts: 1,
+        priority: 0,
+        next_attempt_at: NOW,
+        generation: 'read',
+      };
+      let read = false;
+      return {
+        row,
+        exec: {
+          dialect,
+          query: async (): Promise<Row[]> => {
+            const seen = { ...row };
+            if (!read) rival(row);
+            read = true;
+            return [seen];
+          },
+          // Applies the update only when every condition it states holds.
+          execute: async (sql, params = []): Promise<number> => {
+            assert.equal(sql.match(/\?/g)?.length, params.length);
+            const [set = '', where = ''] = sql.split(/\bWHERE\b/);
+            const bound = params.slice(set.match(/\?/g)?.length ?? 0);
+            const holds = where.split(/\bAND\b/).every((condition) => {
+              const text = condition.trim();
+              if (text === "status = 'pending'") return row.status === 'pending';
+              const value = bound.shift();
+              if (text === 'id = ?') return row.id === value;
+              if (text === 'generation = ?') return row.generation === value;
+              assert.equal(text, '(next_attempt_at IS NULL OR next_attempt_at <= ?)');
+              return row.next_attempt_at === null || String(row.next_attempt_at) <= String(value);
+            });
+            if (!holds) return 0;
+            row.status = params[0];
+            row.generation = params[3];
+            return 1;
+          },
+        },
+      };
+    }
+
+    it('claims a due row nobody has touched', async () => {
+      const { exec, row } = outboxTable(() => undefined);
+      const claimed = await createSqlRepos(exec, (fn) => fn(exec)).emailOutbox.claimDue(NOW, 1);
+      assert.deepEqual(
+        claimed.map((entry) => entry.id),
+        ['mail-1'],
+      );
+      assert.equal(row.status, 'sending');
+    });
+
+    for (const [change, rival] of [
+      // Claimed and rescheduled by another worker, and due again by now.
+      ['claimed and released', { generation: 'rival' }],
+      ['given a later retry', { next_attempt_at: LATER }],
+    ] as const) {
+      it(`leaves a row that was ${change} after it was read`, async () => {
+        const { exec, row } = outboxTable((current) => Object.assign(current, rival));
+        const repos = createSqlRepos(exec, (fn) => fn(exec));
+        assert.deepEqual(await repos.emailOutbox.claimDue(NOW, 1), []);
+        assert.equal(row.status, 'pending');
+      });
+    }
+  });
+}
