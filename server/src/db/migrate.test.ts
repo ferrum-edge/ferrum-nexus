@@ -1007,6 +1007,81 @@ describe('runner edge cases', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('applies a SQLite migration once when a second process gets there first', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'nexus-sqlite-peer-'));
+    const path = join(dir, 'nexus.sqlite');
+    const db = openSqliteDatabase(path);
+    const other = openSqliteDatabase(path);
+    try {
+      const driver = createSqliteSchemaDriver(db);
+      const peer = createSqliteSchemaDriver(other);
+      const schema = loadBaseSchema('sqlite');
+
+      const driverFresh = driver.createFresh;
+      const peerFresh = peer.createFresh;
+      assert.ok(driverFresh && peerFresh);
+
+      // Both processes read an empty ledger; the peer creates the schema first.
+      const late: SchemaDriver<SqlMigration> = {
+        ...driver,
+        createFresh: async (base, migrations) => {
+          assert.equal(await peerFresh(base, migrations), true);
+          return driverFresh(base, migrations);
+        },
+      };
+      assert.equal((await ensureSchema(late, schema, [WIDGETS])).created, false);
+      const recorded = [
+        { id: BASE_SCHEMA_ID, checksum: null },
+        { id: WIDGETS.id, checksum: WIDGETS.checksum },
+      ];
+      assert.deepEqual(ledger(db), recorded);
+
+      // Both see 017 pending; the peer applies it first. Running the ALTER
+      // again would fail on a duplicate column.
+      const behind: SchemaDriver<SqlMigration> = {
+        ...driver,
+        applyMigration: async (migration) => {
+          await peer.applyMigration(migration);
+          return driver.applyMigration(migration);
+        },
+      };
+      await ensureSchema(behind, schema, [WIDGETS, WIDGET_NAME]);
+      recorded.push({ id: WIDGET_NAME.id, checksum: WIDGET_NAME.checksum });
+      assert.deepEqual(ledger(db), recorded);
+
+      // A peer that ran different SQL under the next id is not the same
+      // migration: this process must not carry on as if its own had applied.
+      const mine = sqlMigration(
+        '018_gadgets',
+        '018_gadgets.sql',
+        'CREATE TABLE gadgets (id TEXT PRIMARY KEY);',
+      );
+      const theirs = sqlMigration(mine.id, mine.source, 'CREATE TABLE gizmos (id TEXT);');
+      const conflicting: SchemaDriver<SqlMigration> = {
+        ...driver,
+        applyMigration: async (migration) => {
+          await peer.applyMigration(theirs);
+          return driver.applyMigration(migration);
+        },
+      };
+      await assert.rejects(
+        ensureSchema(conflicting, schema, [WIDGETS, WIDGET_NAME, mine]),
+        (error: unknown) => isNexusError(error) && MISMATCH.test(error.message),
+      );
+      // The driver itself refuses, before the runner reads the ledger again.
+      await assert.rejects(
+        driver.applyMigration(mine),
+        (error: unknown) => isNexusError(error) && MISMATCH.test(error.message),
+      );
+      assert.equal(ledger(db).at(-1)?.checksum, theirs.checksum);
+      assert.equal(tables(db).includes('gadgets'), false);
+    } finally {
+      other.close();
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('transaction boundaries by dialect', () => {

@@ -27,6 +27,13 @@ notes remain at their respective git tags.
   the details as `idempotency_key`. The message used to say that nothing was saved or
   sent, even when part of the campaign was queued.
 
+### Security
+
+- `glob` moves to `15.0.20` (GHSA-hp5p-9wvv-f553, GHSA-c2rc-mfgr-7g6v, GHSA-ph72-6qx5-m2gq,
+  GHSA-w4g8-mp59-hhc3). Some `ignore` patterns could fail to exclude files. Nexus loads
+  the package through `@fastify/static` to list its own built files, with a fixed
+  pattern and a relative `ignore` that none of these affect.
+
 ## [1.6.0] - 2026-12-30
 
 **This release changes the Nexus database. The new server does not start on an

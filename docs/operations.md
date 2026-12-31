@@ -3210,9 +3210,11 @@ Retries back off `30 s × 2^attempts`, capped at one hour, plus up to 10% jitter
   `last_error` is the relay's message, or starts with `handoff-expired` when the
   last attempt spent its 60 seconds waiting on the database and never contacted
   the relay. Fix the cause, then re-drive. `last_error` describes only the last
-  attempt: if the logs show that an earlier one was `abandoned mid-flight` or a
-  worker crashed (`Released stale outbox claims`), that one may have delivered
-  the message. Check the relay's logs for it first.
+  attempt, so look for earlier ones in the logs. After
+  `Outbox message was delivered but its row could not be updated at all`, the message
+  was sent. An attempt that was `abandoned mid-flight`, or whose worker crashed
+  (`Released stale outbox claims`), may have delivered it: check the relay's logs
+  first.
 - **Outcome unknown:** `last_error` starts with `attempts-exhausted:`. The row was
   still queued after five attempts, so it is failed without another. Either the
   fifth never recorded an outcome (the worker crashed, or its status write
