@@ -157,6 +157,54 @@ describe('users and organizations', () => {
     assert.equal(errorCode(disable.body), 'LAST_SUPER_ADMIN');
   });
 
+  it('refuses a plain admin’s change decided before the account became an administrator', async () => {
+    // The role guard reads the account before the transaction that writes it.
+    // A super admin's promotion that commits in between makes the target an
+    // administrator, whom a plain admin may neither disable nor demote.
+    for (const [index, patch] of [{ status: 'disabled' }, { role: 'provider' }].entries()) {
+      const email = `promoted-meanwhile-${index}@example.test`;
+      const target = await harness.registerUser({ email });
+      const { users } = harness.store;
+      const findById = users.findById.bind(users);
+      users.findById = async (id) => {
+        const read = await findById(id);
+        if (id === target.user.id) {
+          users.findById = findById;
+          const promoted = await harness.authed(founder, {
+            method: 'PATCH',
+            url: `/api/users/${target.user.id}`,
+            payload: { role: 'admin' },
+          });
+          assert.equal(promoted.statusCode, 200, promoted.body);
+        }
+        return read;
+      };
+      try {
+        const refused = await harness.authed(admin, {
+          method: 'PATCH',
+          url: `/api/users/${target.user.id}`,
+          payload: patch,
+        });
+        assert.equal(refused.statusCode, 409, refused.body);
+        assert.equal(errorCode(refused.body), 'CONFLICT');
+      } finally {
+        users.findById = findById;
+      }
+
+      const row = await harness.store.users.findById(target.user.id);
+      assert.equal(row?.role, 'admin');
+      assert.equal(row?.status, 'active');
+      // Nothing of the refused change is left: no revocation owed to the
+      // gateway, and no audit row crediting the plain admin with it.
+      assert.equal(await harness.store.gatewayTeardownJobs.findByUser(target.user.id), null);
+      const byAdmin = (await harness.auditRows()).filter(
+        (entry) => entry.target_id === target.user.id && entry.actor_user_id === admin.user.id,
+      );
+      assert.deepEqual(byAdmin, []);
+      await harness.loginUser(email);
+    }
+  });
+
   it('terminates the sessions of an account it disables', async () => {
     const victim = await harness.registerUser({ email: 'victim@example.test' });
     const beforeDisable = await harness.authed(victim, { method: 'GET', url: '/api/users/me' });
