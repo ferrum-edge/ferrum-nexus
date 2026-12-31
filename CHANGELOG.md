@@ -7,6 +7,17 @@ notes remain at their respective git tags.
 
 ## [Unreleased]
 
+### Fixed
+
+- An email whose delivery attempt ran out of time before contacting the mail server
+  now follows the documented retry rules: it backs off, and is `failed` with
+  `last_error` `handoff-expired` after 5 attempts. It used to be retried at once and
+  without limit. See
+  [The email outbox](docs/operations.md#6-the-email-outbox).
+- A mass-email campaign interrupted by a busy database says how many recipients were
+  queued and to retry with the same `idempotency_key`. The `409 CONFLICT` message used
+  to say that nothing was saved, even when part of the campaign was queued.
+
 ## [1.6.0] - 2026-12-30
 
 **This release changes the Nexus database. The new server does not start on an

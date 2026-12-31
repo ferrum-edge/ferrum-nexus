@@ -3207,7 +3207,9 @@ Retries back off `30 s × 2^attempts`, capped at one hour, plus up to 10% jitter
 ### `failed` has several meanings — read `last_error`
 
 - **Not delivered:** attempts were exhausted or the relay refused permanently.
-  `last_error` is the relay's message.
+  `last_error` is the relay's message, or `handoff-expired` when the last
+  attempt spent its 60 seconds waiting on the database before it could contact
+  the relay. Nothing was sent, and re-driving is safe once the cause is fixed.
 - **Delivered but unacknowledged:** `last_error` starts with
   `delivered-unacknowledged:`. The message reached the relay in full, but Nexus
   could not record success (the status write failed, the connection dropped
@@ -3259,11 +3261,12 @@ source before reporting timeout; compilation or
 DNS finishing later cannot restart the cancelled operation. There is no live
 SMTP attempt hidden behind a `failed` row. Authorization refreshes the claim
 inside the recipient transaction, and a handoff that resumes after its absolute
-deadline opens no connection. The lifecycle lease is renewed only while this
-bounded delivery and its bookkeeping run. Address release waits for the sender's
-lease or returns `409 CONFLICT`; crashed claims still recover through the normal
-five-minute sweep. SMTP may have accepted an already-transmitted message before
-cancellation, so delivered-unacknowledged rows remain excluded from retries.
+deadline opens no connection: it counts as an undelivered attempt
+(`handoff-expired`), backs off like any other and is `failed` on the fifth. The
+lifecycle lease is renewed only while this bounded delivery and its bookkeeping
+run. Address release waits for the sender's lease or returns `409 CONFLICT`;
+crashed claims still recover through the normal five-minute sweep. SMTP may have
+accepted an already-transmitted message before cancellation, so delivered-unacknowledged rows remain excluded from retries.
 
 ### Two workers, one row
 
@@ -3288,7 +3291,8 @@ and no transaction approaches MongoDB's 16 MB cap.
   `mass:<actor_id>:<batch>:<user_id>`, so a retry after a lost response is a no-op. If the
   campaign row cannot be written, nothing is queued. If a chunk fails, it rolls
   back alone, the chunks before it stay queued, and the answer is
-  `500 OUTBOX_FAILURE` with `details: { batch_id, recipients, enqueued }`;
+  `500 OUTBOX_FAILURE` with `details: { batch_id, recipients, enqueued }`, or
+  `409 CONFLICT` when the database was too busy;
   retrying with that `batch_id` queues exactly the missing recipients and is
   not charged as a new campaign. Each attempt's result is an
   `admin.mass_email_complete` row (`enqueued`, `chunks`, `failed`).

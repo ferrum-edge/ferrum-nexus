@@ -1837,7 +1837,7 @@ export async function ensureMongoSchema(
         state: 'in_progress',
       });
     },
-    applyMigration: async (migration: MongoMigration): Promise<void> => {
+    applyMigration: async (migration: MongoMigration): Promise<boolean> => {
       for (const index of migration.step.indexes) await createIndex(db, index);
       for (const change of migration.step.updates ?? []) {
         await db
@@ -1855,6 +1855,8 @@ export async function ensureMongoSchema(
       if (result.matchedCount !== 1) {
         throw new Error(`MongoDB migration ${migration.id} lost its in-progress ledger entry`);
       }
+      // Always applied here: this call moved the in-progress entry to applied.
+      return true;
     },
   };
   return ensureSchema(driver, MONGO_BASE_SCHEMA, migrations, { mode: options.mode ?? 'migrate' });

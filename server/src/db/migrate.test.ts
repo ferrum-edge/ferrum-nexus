@@ -16,6 +16,7 @@ import { describe, it } from 'node:test';
 
 import { conflict, isNexusError } from '../lib/errors.js';
 import { mongoMigration, type MongoMigrationStep } from './adapters/mongodb/index.js';
+import { createPostgresSchemaDriver } from './adapters/postgres/index.js';
 import { createSqliteSchemaDriver, openSqliteDatabase } from './adapters/sqlite/index.js';
 import {
   ensureSchema,
@@ -476,6 +477,60 @@ describe('ensureSchema', () => {
       return true;
     });
   });
+
+  it('reports only the migrations it applied itself, not one a peer applied first', async () => {
+    const schema = loadBaseSchema('sqlite');
+
+    // SQLite and PostgreSQL lock each transaction, so a peer can apply a
+    // migration after this run found it pending.
+    const db = baselineDatabase();
+    try {
+      const sqlite = createSqliteSchemaDriver(db);
+      const raced = await ensureSchema(
+        {
+          ...sqlite,
+          applyMigration: async (migration) => {
+            if (migration.id === WIDGETS.id) {
+              assert.equal(await sqlite.applyMigration(migration), true, 'the peer applied it');
+            }
+            return sqlite.applyMigration(migration);
+          },
+        },
+        schema,
+        [WIDGETS, WIDGET_NAME],
+      );
+      assert.deepEqual(raced, { created: false, applied: [WIDGET_NAME.id] });
+    } finally {
+      db.close();
+    }
+
+    const statements: string[] = [];
+    const recorded: { checksum: string }[] = [{ checksum: WIDGETS.checksum }];
+    const client = {
+      async query(sql: string) {
+        statements.push(sql);
+        if (sql.includes('pg_try_advisory_xact_lock')) return { rows: [{ acquired: true }] };
+        return { rows: sql.startsWith('SELECT checksum') ? recorded : [] };
+      },
+    } as unknown as Parameters<typeof createPostgresSchemaDriver>[0];
+    const postgres = createPostgresSchemaDriver(client);
+    assert.equal(await postgres.applyMigration(WIDGETS), false);
+    assert.equal(statements.includes(WIDGETS.sql), false);
+    recorded.length = 0;
+    assert.equal(await postgres.applyMigration(WIDGETS), true);
+    assert.ok(statements.includes(WIDGETS.sql));
+
+    // MySQL and MongoDB hold one lock for the whole run: a peer can only
+    // finish before it is taken, and the ledger is read again under it.
+    const locked = nonTransactionalDriver();
+    locked.ledger.set(schema.id, { id: schema.id, checksum: null });
+    locked.beforeLock = () =>
+      locked.ledger.set(WIDGETS.id, { id: WIDGETS.id, checksum: WIDGETS.checksum });
+    assert.deepEqual(await ensureSchema(locked, schema, [WIDGETS, WIDGET_NAME]), {
+      created: false,
+      applied: [WIDGET_NAME.id],
+    });
+  });
 });
 
 describe('migration lists', () => {
@@ -579,7 +634,7 @@ function nonTransactionalDriver(): SchemaDriver<SqlMigration> & {
         inProgress: true,
       });
     },
-    async applyMigration(migration: SqlMigration): Promise<void> {
+    async applyMigration(migration: SqlMigration): Promise<boolean> {
       driver.ran.push(migration.id);
       if (driver.failNext) {
         driver.failNext = false;
@@ -589,6 +644,7 @@ function nonTransactionalDriver(): SchemaDriver<SqlMigration> & {
       assert.equal(entry?.inProgress, true, 'applied only after it was begun');
       ledger.set(migration.id, { id: migration.id, checksum: migration.checksum });
       driver.afterApply();
+      return true;
     },
   };
   return driver;

@@ -213,7 +213,8 @@ export function createPostgresSchemaDriver(client: PgClient): SchemaDriver<SqlMi
       });
       return created;
     },
-    async applyMigration(migration: SqlMigration): Promise<void> {
+    async applyMigration(migration: SqlMigration): Promise<boolean> {
+      let ran = false;
       await inSchemaTransaction(client, async () => {
         // Re-read under the lock: another migrator may have applied it since.
         const existing = await client.query(
@@ -227,7 +228,9 @@ export function createPostgresSchemaDriver(client: PgClient): SchemaDriver<SqlMi
           throw checksumMismatchError({ id: migration.id, checksum }, migration);
         }
         await runMigration(client, migration);
+        ran = true;
       });
+      return ran;
     },
   };
 }

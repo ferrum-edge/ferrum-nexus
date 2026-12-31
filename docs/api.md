@@ -1649,10 +1649,13 @@ if it cannot be written, nothing is queued. The rows are then queued in
 transactions of at most 200 recipients (fewer for large messages), so a
 campaign never holds the database for its whole audience. A failed chunk rolls
 back alone: the chunks before it stay queued and the failure reports how many
-rows this attempt queued. `batch_id` is returned on success **and** in the
-failure `details`; retry with it as `idempotency_key` and exactly the missing
-recipients are queued — nobody is mailed twice, and the retry is not charged as
-a new campaign. Each attempt's outcome is an `admin.mass_email_complete` row.
+rows this attempt queued. That holds for a `409 CONFLICT` too: its
+`details.reason` describes the failed chunk, not the campaign, and after
+`transaction_commit_unknown` that chunk may be queued beyond `enqueued`.
+`batch_id` is returned on success **and** in the failure `details`; retry with it
+as `idempotency_key` and exactly the missing recipients are queued — nobody is
+mailed twice, and the retry is not charged as a new campaign. Each attempt's
+outcome is an `admin.mass_email_complete` row.
 
 A key names one campaign. A retry must repeat the subject, both bodies and the
 audience selector exactly (the order of `roles` and `user_ids` does not

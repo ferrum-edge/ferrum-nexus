@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { after, before, beforeEach, describe, it } from 'node:test';
+import { after, before, beforeEach, describe, it, type TestContext } from 'node:test';
 
 import { OUTBOX_MAX_ATTEMPTS } from '@ferrum-nexus/shared';
 
@@ -11,7 +11,9 @@ import {
   createOutboxWorker,
   OUTBOX_BASE_BACKOFF_MS,
   OUTBOX_DELIVERED_UNACKNOWLEDGED,
+  OUTBOX_HANDOFF_EXPIRED,
   OUTBOX_MAX_BACKOFF_MS,
+  OUTBOX_SEND_BUDGET_MS,
 } from './outbox-worker.js';
 import { MailDeliveredUnacknowledgedError } from './service.js';
 
@@ -248,6 +250,84 @@ describe('outbox worker', () => {
     harness.mailbox.failure = null;
     const quiet = await harness.tick();
     assert.equal(quiet.claimed, 0, 'the row is out of the retry loop for good');
+  });
+
+  /** Make each of the next `stalls` authorizations take the whole send budget. */
+  function stallAuthorization(t: TestContext, stalls: number): void {
+    const { emailOutbox } = harness.store;
+    const beginDelivery = emailOutbox.beginDelivery.bind(emailOutbox);
+    t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+    t.mock.method(
+      emailOutbox,
+      'beginDelivery',
+      async (...args: Parameters<typeof beginDelivery>) => {
+        const begun = await beginDelivery(...args);
+        stalls -= 1;
+        if (stalls >= 0) t.mock.timers.tick(OUTBOX_SEND_BUDGET_MS);
+        return begun;
+      },
+    );
+  }
+
+  it('backs off a delivery whose authorization outlived the send budget', async (t) => {
+    const { entry } = await harness.services.email.enqueue({
+      to: 'stalled@example.test',
+      templateKey: 'mass',
+      vars: { subject: 'Stalled', body_html: '<p>x</p>', body_text: 'x' },
+      idempotencyKey: 'worker:stalled',
+    });
+
+    // The database stalls on the last statement before SMTP. The attempt's 60
+    // seconds are gone, so it must not contact the relay.
+    stallAuthorization(t, 1);
+    const result = await harness.tick();
+    assert.equal(result.claimed, 1, 'not claimed again before its backoff is due');
+    assert.equal(result.rescheduled, 1);
+    assert.deepEqual(harness.mailbox.sent, []);
+    const stored = await harness.store.emailOutbox.findById(entry.id);
+    assert.equal(stored?.status, 'pending');
+    assert.equal(stored?.attempts, 1);
+    assert.equal(stored?.last_error, OUTBOX_HANDOFF_EXPIRED);
+    const delay = Date.parse(stored?.next_attempt_at ?? '') - Date.now();
+    assert.ok(delay >= 60_000 && delay <= 66_000, `backed off ${delay} ms`);
+
+    // Once due, an attempt that is not stalled delivers it.
+    t.mock.timers.tick(delay);
+    const retried = await harness.tick();
+    assert.equal(retried.sent, 1);
+    assert.equal(harness.mailbox.sent.length, 1);
+  });
+
+  it('fails a message whose authorization outlived the send budget on every attempt', async (t) => {
+    const { entry } = await harness.services.email.enqueue({
+      to: 'always-stalled@example.test',
+      templateKey: 'mass',
+      vars: { subject: 'Always stalled', body_html: '<p>x</p>', body_text: 'x' },
+      idempotencyKey: 'worker:always-stalled',
+    });
+    stallAuthorization(t, OUTBOX_MAX_ATTEMPTS);
+
+    for (let attempt = 1; attempt < OUTBOX_MAX_ATTEMPTS; attempt += 1) {
+      const result = await harness.tick();
+      assert.equal(result.claimed, 1, `attempt ${attempt}`);
+      assert.equal(result.rescheduled, 1, `attempt ${attempt}`);
+      t.mock.timers.tick(OUTBOX_MAX_BACKOFF_MS * 2);
+    }
+    const last = await harness.tick();
+    assert.equal(last.claimed, 1);
+    assert.equal(last.failed, 1);
+    assert.equal(last.rescheduled, 0);
+
+    const stored = await harness.store.emailOutbox.findById(entry.id);
+    assert.equal(stored?.status, 'failed');
+    assert.equal(stored?.attempts, OUTBOX_MAX_ATTEMPTS);
+    assert.equal(stored?.last_error, OUTBOX_HANDOFF_EXPIRED);
+    assert.equal(stored?.next_attempt_at, null);
+
+    // Terminal: the stall is over, and still nothing claims or sends it.
+    t.mock.timers.tick(OUTBOX_MAX_BACKOFF_MS * 2);
+    assert.equal((await harness.tick()).claimed, 0);
+    assert.deepEqual(harness.mailbox.sent, []);
   });
 
   it('refuses to settle a claim another worker has taken over', async () => {

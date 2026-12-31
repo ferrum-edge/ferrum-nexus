@@ -363,16 +363,33 @@ export function createMassEmailService(deps: MassEmailServiceDeps): MassEmailSer
    * Add the batch id — and what this attempt queued — to a `CONFLICT`, keeping
    * its code and so its `409`: contention that outlived the pooled adapters'
    * retry budget means "retry this campaign", not "this send is broken".
+   *
+   * `message` replaces the adapter's wording where that would be wrong: it
+   * speaks for one transaction, and a fan-out has committed others.
    */
-  function conflictWithBatch(cause: NexusError, extra: Record<string, unknown>): NexusError {
+  function conflictWithBatch(
+    cause: NexusError,
+    extra: Record<string, unknown>,
+    message = cause.message,
+  ): NexusError {
     return new NexusError(
       cause.code,
-      cause.message,
+      message,
       {
         ...(typeof cause.details === 'object' && cause.details !== null ? cause.details : {}),
         ...extra,
       },
       { cause },
+    );
+  }
+
+  /** Whether `error` says a commit may or may not have applied (`transaction-retry.ts`). */
+  function commitOutcomeUnknown(error: NexusError): boolean {
+    const details = error.details;
+    return (
+      typeof details === 'object' &&
+      details !== null &&
+      (details as { reason?: unknown }).reason === 'transaction_commit_unknown'
     );
   }
 
@@ -684,9 +701,6 @@ export function createMassEmailService(deps: MassEmailServiceDeps): MassEmailSer
         if (failure === null) {
           return { enqueued, recipients: recipients.length, batch_id: batch };
         }
-        if (isNexusError(failure) && failure.code === 'CONFLICT') {
-          throw conflictWithBatch(failure, { batch_id: batch, enqueued });
-        }
         let message =
           'The campaign could not be queued; nothing was sent. Retry with the same ' +
           'idempotency_key to avoid mailing anyone twice.';
@@ -695,6 +709,15 @@ export function createMassEmailService(deps: MassEmailServiceDeps): MassEmailSer
             `The campaign was only partly queued (${enqueued} of ${recipients.length} ` +
             'recipients). Retry with the same idempotency_key to queue the rest without ' +
             'mailing anyone twice.';
+        }
+        if (isNexusError(failure) && failure.code === 'CONFLICT') {
+          if (commitOutcomeUnknown(failure)) {
+            message =
+              `At least ${enqueued} of ${recipients.length} recipients were queued; whether the ` +
+              'last batch was queued too is unknown. Retry with the same idempotency_key to ' +
+              'queue any that are missing without mailing anyone twice.';
+          }
+          throw conflictWithBatch(failure, { batch_id: batch, enqueued }, message);
         }
         throw new NexusError(
           'OUTBOX_FAILURE',

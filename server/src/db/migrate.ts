@@ -161,9 +161,11 @@ export interface SchemaDriver<M extends Migration = Migration> {
    * Execute one migration and record it applied, with its checksum and time —
    * atomically where the driver supports DDL transactions, otherwise by
    * marking its in-progress entry applied after the last change. Called only
-   * for ids the ledger lacks (or holds in progress), in order.
+   * for ids the ledger lacks (or holds in progress), in order. Resolves `true`
+   * when this call applied it, `false` when another migrator recorded it
+   * meanwhile (and nothing was done).
    */
-  applyMigration(migration: M): Promise<void>;
+  applyMigration(migration: M): Promise<boolean>;
 }
 
 /** What {@link ensureSchema} did. */
@@ -254,15 +256,16 @@ async function applySchema<M extends Migration>(
     );
   }
   for (const migration of pending) {
+    let ran: boolean;
     try {
       if (driver.beginMigration !== undefined && !resuming.has(migration.id)) {
         await driver.beginMigration(migration);
       }
-      await driver.applyMigration(migration);
+      ran = await driver.applyMigration(migration);
     } catch (error) {
       throw migrationFailure(migration, error);
     }
-    applied.push(migration.id);
+    if (ran) applied.push(migration.id);
   }
   // Another migrator may have written between this run's transactions (the
   // PostgreSQL lock is per transaction): succeed only if the whole ledger is

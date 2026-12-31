@@ -5,6 +5,7 @@ import { after, before, describe, it } from 'node:test';
 import type { ApiErrorBody, MassEmailResponse } from '@ferrum-nexus/shared';
 
 import { DEFAULT_MAX_MASS_EMAIL_BYTES, DEFAULT_MAX_MASS_EMAILS_PER_DAY } from '../config/index.js';
+import { transactionContentionError } from '../db/adapters/transaction-retry.js';
 import { OUTBOX_PRIORITY, type NexusStore, type TransactionOptions } from '../db/store.js';
 import {
   RECIPIENT_NAME_FALLBACK,
@@ -15,6 +16,10 @@ import { NexusError } from '../lib/errors.js';
 import { buildTestApp, type TestApp, type TestSession } from './helpers.js';
 
 const URL_SCHEME_SLASHES = /https?:[/\\]{2}/i;
+const PARTLY_QUEUED =
+  /only partly queued \(2 of 5 recipients\)\. Retry with the same idempotency_key/;
+const AT_LEAST_QUEUED = /^At least 2 of 5 recipients .* Retry with the same idempotency_key/;
+const NOTHING_SAVED = /nothing was saved/i;
 
 function errorBody(body: string): ApiErrorBody['error'] {
   return (JSON.parse(body) as ApiErrorBody).error;
@@ -1039,6 +1044,90 @@ describe('mass email chunked fan-out', () => {
       await harness.close();
     }
   });
+
+  for (const [commitOutcome, reason, message] of [
+    ['not_applied', 'transaction_contention', PARTLY_QUEUED],
+    ['unknown', 'transaction_commit_unknown', AT_LEAST_QUEUED],
+  ] as const) {
+    it(`says what was queued when a later chunk ends in ${reason}`, async (t) => {
+      const harness = await buildTestApp({
+        deps: { startOutboxWorker: false, massEmailChunkRecipients: 2 },
+      });
+      try {
+        const admin = await harness.registerUser({ email: 'partial-admin@example.test' });
+        for (const index of [1, 2, 3, 4]) {
+          await harness.registerUser({
+            email: `partial-client-${index}@example.test`,
+            role: 'client',
+          });
+        }
+        const queued = async (): Promise<string[]> =>
+          (await harness.outbox())
+            .filter((row) => row.idempotency_key?.startsWith('mass:'))
+            .map((row) => row.to_email);
+        const send = () =>
+          harness.authed(admin, {
+            method: 'POST',
+            url: '/api/admin/mass-email',
+            payload: {
+              subject: 'Partial',
+              body_text: 'Five recipients, two per transaction',
+              audience: { scope: 'all' },
+              idempotency_key: 'partial-five',
+            },
+          });
+
+        // The first chunk commits; the second fails as an adapter reports it.
+        const contention = transactionContentionError('postgres', 5, new Error('40001'), {
+          commitOutcome,
+        });
+        const { emailOutbox } = harness.store;
+        const enqueue = emailOutbox.enqueue.bind(emailOutbox);
+        let inserts = 0;
+        const mocked = t.mock.method(
+          emailOutbox,
+          'enqueue',
+          async (...args: Parameters<typeof enqueue>) => {
+            inserts += 1;
+            if (inserts > 2) throw contention;
+            return enqueue(...args);
+          },
+        );
+        const refused = await send();
+        mocked.mock.restore();
+
+        // Still a `CONFLICT`, which says "retry this campaign", but the adapter's
+        // message speaks for one transaction: two copies are already queued.
+        assert.equal(refused.statusCode, 409, refused.body);
+        const failure = errorBody(refused.body);
+        assert.equal(failure.code, 'CONFLICT');
+        assert.match(failure.message, message);
+        assert.doesNotMatch(failure.message, NOTHING_SAVED);
+        assert.deepEqual(failure.details, {
+          reason,
+          driver: 'postgres',
+          attempts: 5,
+          batch_id: 'partial-five',
+          enqueued: 2,
+        });
+        assert.equal((await queued()).length, 2);
+        const outcome = (await harness.auditRows('admin.mass_email_complete'))[0];
+        assert.equal(outcome?.details.failed, true);
+        assert.equal(outcome?.details.enqueued, 2);
+
+        // The retry queues only the rest: five people, one copy each, one charge.
+        const retry = await send();
+        assert.equal(retry.statusCode, 200, retry.body);
+        assert.equal(retry.json<MassEmailResponse>().enqueued, 3);
+        const everyone = await queued();
+        assert.equal(everyone.length, 5);
+        assert.equal(new Set(everyone).size, 5);
+        assert.equal((await harness.auditRows('admin.mass_email')).length, 1);
+      } finally {
+        await harness.close();
+      }
+    });
+  }
 });
 
 /**

@@ -497,7 +497,7 @@ async function beginMigration(
 async function applyMigration(
   connection: mysql.PoolConnection,
   migration: SqlMigration,
-): Promise<void> {
+): Promise<boolean> {
   // Validate the whole file before applying any of it.
   const steps = migrationSteps(migration);
   for (const step of steps) {
@@ -515,6 +515,8 @@ async function applyMigration(
   if (result.affectedRows !== 1) {
     throw new Error(`MySQL migration ${migration.id} lost its in-progress ledger entry`);
   }
+  // Always applied here: the advisory lock is held and the ledger was re-read under it.
+  return true;
 }
 
 /** Options for {@link ensureMysqlSchema}. */
