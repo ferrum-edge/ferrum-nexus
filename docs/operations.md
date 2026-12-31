@@ -3213,11 +3213,13 @@ Retries back off `30 s × 2^attempts`, capped at one hour, plus up to 10% jitter
   attempt: if the logs show that an earlier one was `abandoned mid-flight` or a
   worker crashed (`Released stale outbox claims`), that one may have delivered
   the message. Check the relay's logs for it first.
-- **Outcome unknown:** `last_error` starts with `attempts-exhausted:`. The fifth
-  attempt never recorded an outcome (the worker crashed, or its status write
-  failed), so the row is failed without a sixth. Any of the attempts may have
-  delivered the message: check the relay's logs or ask the recipient before
-  re-driving it.
+- **Outcome unknown:** `last_error` starts with `attempts-exhausted:`. The row was
+  still queued after five attempts, so it is failed without another. Either the
+  fifth never recorded an outcome (the worker crashed, or its status write
+  failed), or an earlier release, which did not limit `handoff-expired`, left it
+  queued. The `last_error` it had before follows, when there was one; it may
+  describe an attempt before the fifth. Any of the attempts may have delivered the
+  message: check the relay's logs or ask the recipient before re-driving it.
 - **Delivered but unacknowledged:** `last_error` starts with
   `delivered-unacknowledged:`. The message reached the relay in full, but Nexus
   could not record success (the status write failed, the connection dropped
@@ -3306,8 +3308,9 @@ and no transaction approaches MongoDB's 16 MB cap.
   `500 OUTBOX_FAILURE` with `details: { batch_id, recipients, enqueued }`, or
   `409 CONFLICT` when the database was too busy. `enqueued` counts only what this
   attempt is known to have queued: earlier attempts, and a chunk whose commit was
-  not acknowledged, may have queued more. Retrying with that `batch_id` as
-  `idempotency_key` queues exactly the missing recipients and is not charged as a
+  not acknowledged, may have queued more. The same administrator retrying the
+  unchanged request with that `batch_id` as `idempotency_key` queues the matching
+  accounts not queued yet (the audience is resolved again) and is not charged for a
   new campaign. Each attempt's result is an `admin.mass_email_complete` row
   (`enqueued`, `chunks`, `failed`).
 - **A key names one campaign.** The `admin.mass_email` row stores

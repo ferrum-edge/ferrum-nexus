@@ -22,7 +22,7 @@ const NOTHING_QUEUED = /nothing was|not applied|could not be queued/i;
 function confirmedQueued(enqueued: number, recipients: number): RegExp {
   return new RegExp(
     `This attempt confirmed ${enqueued} newly queued messages for ${recipients} recipients; ` +
-      'others may already be queued\\. Retry it unchanged with the batch_id',
+      'others may already be queued\\. Retry it unchanged, as the same administrator, with the batch_id ',
   );
 }
 

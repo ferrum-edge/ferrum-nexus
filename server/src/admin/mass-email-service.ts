@@ -367,7 +367,9 @@ export function createMassEmailService(deps: MassEmailServiceDeps): MassEmailSer
    * The wording speaks only for this attempt. An earlier attempt may have
    * queued copies, and a chunk whose commit was not acknowledged may be queued
    * too, so neither the adapter's "Nothing was saved" nor a claim about the
-   * whole campaign would be true. `enqueued` is omitted before queueing starts.
+   * whole campaign would be true. The outbox key names the actor, the batch and
+   * the account, and a retry resolves the audience again, so the advice promises
+   * no more than that. `enqueued` is omitted before queueing starts.
    */
   function campaignFailure(
     cause: unknown,
@@ -377,8 +379,9 @@ export function createMassEmailService(deps: MassEmailServiceDeps): MassEmailSer
   ): NexusError {
     const message =
       `The campaign may be incomplete. This attempt confirmed ${enqueued ?? 0} newly queued ` +
-      `messages for ${recipients} recipients; others may already be queued. Retry it unchanged ` +
-      'with the batch_id from the details as idempotency_key, so that nobody is mailed twice.';
+      `messages for ${recipients} recipients; others may already be queued. Retry it unchanged, ` +
+      'as the same administrator, with the batch_id from the details as idempotency_key. ' +
+      'Accounts already queued are not queued again.';
     if (isNexusError(cause) && cause.code === 'CONFLICT') {
       return conflictWithBatch(
         cause,

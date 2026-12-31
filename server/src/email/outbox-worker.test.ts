@@ -417,9 +417,44 @@ describe('outbox worker', () => {
     const stored = await harness.store.emailOutbox.findById(entry.id);
     assert.equal(stored?.status, 'failed');
     assert.equal(stored?.next_attempt_at, null);
-    assert.ok(stored?.last_error?.startsWith(`${OUTBOX_ATTEMPTS_EXHAUSTED}: `));
+    assert.equal(
+      stored?.last_error,
+      `${OUTBOX_ATTEMPTS_EXHAUSTED}: no delivery recorded after 5 attempts`,
+    );
     assert.deepEqual(harness.mailbox.sent, []);
   });
+
+  for (const [left, lastError, quoted] of [
+    // v1.6.0 rescheduled an expired handoff without looking at the limit.
+    ['v1.6.0 left queued', OUTBOX_HANDOFF_EXPIRED, OUTBOX_HANDOFF_EXPIRED],
+    ['had a very long error', 'x'.repeat(65_535), 'x'.repeat(1_000)],
+  ] as const) {
+    it(`keeps the last error of a message that ${left} after its last attempt`, async () => {
+      const { entry } = await harness.services.email.enqueue({
+        to: 'upgraded@example.test',
+        templateKey: 'mass',
+        vars: { subject: 'Upgraded', body_html: '<p>x</p>', body_text: 'x' },
+        idempotencyKey: `worker:upgraded:${left}`,
+      });
+      const { emailOutbox } = harness.store;
+      for (let attempt = 1; attempt <= OUTBOX_MAX_ATTEMPTS; attempt += 1) {
+        const [claim] = await emailOutbox.claimDue(new Date().toISOString(), 1);
+        assert.ok(claim);
+        assert.equal(await emailOutbox.reschedule(claim, isoInSeconds(-1), lastError), true);
+      }
+
+      const result = await harness.tick();
+      assert.equal(result.failed, 1);
+      const stored = await emailOutbox.findById(entry.id);
+      assert.equal(stored?.status, 'failed');
+      assert.equal(
+        stored?.last_error,
+        `${OUTBOX_ATTEMPTS_EXHAUSTED}: no delivery recorded after 5 attempts; ` +
+          `previous last_error: ${quoted}`,
+      );
+      assert.deepEqual(harness.mailbox.sent, []);
+    });
+  }
 
   it('refuses to settle a claim another worker has taken over', async () => {
     const { entry } = await harness.services.email.enqueue({

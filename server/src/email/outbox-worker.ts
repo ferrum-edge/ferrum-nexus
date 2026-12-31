@@ -155,12 +155,16 @@ export const OUTBOX_SEALED_UNREADABLE = 'sealed-unreadable';
 export const OUTBOX_HANDOFF_EXPIRED = 'handoff-expired';
 
 /**
- * Leads `last_error` when the row was claimed {@link OUTBOX_MAX_ATTEMPTS} times
- * and the last claim never recorded an outcome (a crash, or a failed write), so
- * the stale sweep re-queued it. It is failed without another attempt; whether
- * an earlier one reached the relay is unknown.
+ * Leads `last_error` when the row was still queued after
+ * {@link OUTBOX_MAX_ATTEMPTS} claims: the last one never recorded an outcome (a
+ * crash, or a failed write), or an earlier release, which did not limit
+ * {@link OUTBOX_HANDOFF_EXPIRED}, rescheduled it. It is failed without another
+ * attempt; whether an earlier one reached the relay is unknown.
  */
 export const OUTBOX_ATTEMPTS_EXHAUSTED = 'attempts-exhausted';
+
+/** Characters of the `last_error` quoted there: MySQL's `TEXT` holds 65,535 bytes. */
+const MAX_QUOTED_ERROR = 1_000;
 
 /** What one {@link OutboxWorker.tick} did. */
 export interface OutboxTickResult {
@@ -261,10 +265,13 @@ export function createOutboxWorker(deps: OutboxWorkerDeps): OutboxWorker {
     entry: EmailOutboxRecord,
   ): Promise<void> {
     if (entry.attempts > OUTBOX_MAX_ATTEMPTS) {
+      const previous = entry.last_error
+        ? `; previous last_error: ${entry.last_error.slice(0, MAX_QUOTED_ERROR)}`
+        : '';
       await retryOrFail(
         result,
         entry,
-        `${OUTBOX_ATTEMPTS_EXHAUSTED}: the last attempt did not record an outcome`,
+        `${OUTBOX_ATTEMPTS_EXHAUSTED}: no delivery recorded after ${entry.attempts - 1} attempts${previous}`,
       );
       return;
     }

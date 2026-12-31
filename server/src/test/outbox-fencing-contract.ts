@@ -20,6 +20,9 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
 import { OUTBOX_MAX_ATTEMPTS } from '@ferrum-nexus/shared';
+import { Collection } from 'mongodb';
+import mysql from 'mysql2/promise';
+import pg from 'pg';
 
 import type { NexusStore } from '../db/store.js';
 import {
@@ -38,6 +41,28 @@ function barrier(): { reached: Promise<void>; release: () => void } {
     release = resolve;
   });
   return { reached, release };
+}
+
+type DriverPrototype = Record<string, (this: unknown, ...args: unknown[]) => unknown>;
+
+/** The driver call that carries a claim's write, for each database that has rivals. */
+const CLAIM_WRITE = {
+  postgres: { prototype: pg.Client.prototype as unknown as DriverPrototype, method: 'query' },
+  mysql: {
+    prototype: (mysql as unknown as { PromiseConnection: { prototype: DriverPrototype } })
+      .PromiseConnection.prototype,
+    method: 'execute',
+  },
+  mongodb: {
+    prototype: Collection.prototype as unknown as DriverPrototype,
+    method: 'findOneAndUpdate',
+  },
+};
+
+function isClaimWrite(target: unknown, statement: unknown): boolean {
+  return target instanceof Collection
+    ? target.collectionName === 'email_outbox'
+    : typeof statement === 'string' && statement.startsWith('UPDATE email_outbox SET status = ');
 }
 
 /** Two real workers over one store, with a barrier where the race lives. */
@@ -128,7 +153,7 @@ export function runOutboxFencingContract(
           assert.equal(
             settled?.last_error,
             spent
-              ? `${OUTBOX_ATTEMPTS_EXHAUSTED}: the last attempt did not record an outcome`
+              ? `${OUTBOX_ATTEMPTS_EXHAUSTED}: no delivery recorded after 5 attempts; previous last_error: relay down`
               : null,
           );
 
@@ -158,8 +183,10 @@ export function runOutboxFencingContract(
       const { store } = target;
       const peer = await target.peer?.();
       try {
-        if (!peer) {
-          t.skip('needs a second instance over the same database');
+        if (!peer || store.driver === 'sqlite') {
+          // Not covered here: SQLite queues transactions on its one connection, so
+          // a rival's claim cannot start between this claim's read and its write.
+          t.skip('one connection: a rival’s claim waits for this one to finish');
           return;
         }
         const { entry } = await store.emailOutbox.enqueue({
@@ -168,24 +195,43 @@ export function runOutboxFencingContract(
           body_html: '<p>x</p>',
           body_text: 'x',
         });
-        const retryAt = isoInSeconds(3_600);
-        let rivals = 0;
-        // Where a transaction reads one snapshot (MySQL, MongoDB), this read
-        // makes the claim below select the row as it was before the rival's.
-        const claimed = await store.transaction(async (tx) => {
-          await tx.emailOutbox.findById(entry.id);
-          if (rivals === 0) {
-            rivals += 1;
-            const [rival] = await peer.emailOutbox.claimDue(nowIso(), 1);
-            assert.ok(rival);
-            assert.equal(
-              await peer.emailOutbox.reschedule(rival, retryAt, 'handoff-expired'),
-              true,
-            );
+
+        // Hold the claimant's own write to the row it has selected, at the driver.
+        // On a MongoDB replica set the write then conflicts with the rival's and
+        // the claim is run again, so there this passes without the claim's filter.
+        const selected = barrier();
+        const resume = barrier();
+        const { prototype, method } = CLAIM_WRITE[store.driver];
+        const write = prototype[method];
+        assert.ok(write);
+        let held = false;
+        t.mock.method(prototype, method, async function (this: unknown, ...args: unknown[]) {
+          if (!held && isClaimWrite(this, args[0])) {
+            held = true;
+            selected.release();
+            await resume.reached;
           }
-          return tx.emailOutbox.claimDue(nowIso(), 1);
+          return write.apply(this, args);
         });
-        assert.deepEqual(claimed, []);
+
+        const claiming = store.emailOutbox.claimDue(nowIso(), 1);
+        const retryAt = isoInSeconds(3_600);
+        try {
+          await Promise.race([
+            selected.reached,
+            claiming.then(() => {
+              throw new Error('the claim missed its barrier');
+            }),
+          ]);
+          const [rival] = await peer.emailOutbox.claimDue(nowIso(), 1);
+          assert.ok(rival);
+          assert.equal(await peer.emailOutbox.reschedule(rival, retryAt, 'handoff-expired'), true);
+        } finally {
+          resume.release();
+          await claiming.catch(() => undefined);
+        }
+
+        assert.deepEqual(await claiming, []);
         const row = await store.emailOutbox.findById(entry.id);
         assert.equal(row?.status, 'pending');
         assert.equal(row?.attempts, 1);
