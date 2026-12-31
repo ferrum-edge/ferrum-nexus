@@ -1,24 +1,25 @@
 # Ferrum Nexus — release notes
 
-`v1.6.0` is a minor release of Ferrum Nexus on the 1.x line. It pairs with Ferrum Edge `v1.6.0`
-(`contracts-edge-1.6.0`), recorded in
+`v1.7.0` is a minor release of Ferrum Nexus on the 1.x line. It pairs with Ferrum Edge `v1.7.0`
+(`contracts-edge-1.7.0`), recorded in
 [`release/compatibility.env`](../release/compatibility.env). The README quickstart,
 the Compose example, the getting-started walkthrough and the real-stack `acceptance`
 CI job all read that record, so every one of them runs the same gateway build.
 
-**This release changes the Nexus database.** The server does not start on an existing
-database until the `v1.6.0` migrate command has run. Back up Nexus and Edge together
-before you upgrade, because `v1.5.0` and earlier cannot open a migrated database: the
-backup is the only way back. [Schema and upgrades](#schema-and-upgrades) has the steps.
+**Before you upgrade:** an email is now `failed` when no outcome is recorded for the last
+of its five attempts, for example because the server crashed. It is not sent again until
+you re-queue it by hand. This includes emails that `v1.6.0` left queued after five
+attempts. `v1.6.0` retried them without limit, which could send them many times. See
+[The email outbox](operations.md#6-the-email-outbox).
 
 What is new:
 
-- The gateway repair checks every stored reference, not only the newest ones, and says so
-  when it cannot read the gateway. The checks read less from a database with many consumers.
-- The admin settings page shows when a gateway check did not cover every reference, and
-  offers super admins a full check and repair.
-- The CAPTCHA settings form asks for a secret key when the server needs one, and the Viewers
-  tab of a retired API says who can still read it.
+- The limit of five attempts covers every email, also one whose attempts ran out of time
+  while they waited for the database.
+- A mass email that fails part-way says how many messages this attempt queued, and how to
+  retry it without queueing anyone twice.
+- Edge `v1.7.0` reads more of AI requests and answers in its AI plugins, and fixes a
+  security problem in two of them that Nexus does not configure.
 
 Full change history is in [CHANGELOG.md](../CHANGELOG.md). Earlier pre-1.0 release
 notes remain at their respective git tags.
@@ -27,8 +28,8 @@ notes remain at their respective git tags.
 
 | Component      | Version                                | Pinned as                                                                                                         |
 | -------------- | -------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| Ferrum Nexus   | `v1.6.0`                               | Build `docker/Dockerfile` from the `v1.6.0` tag                                                                   |
-| Ferrum Edge    | `v1.6.0`                               | `ferrumedge/ferrum-edge:v1.6.0@sha256:ee8f41fba300e079d6955a0a88442904db18722513c74c68d3636b6e3099e076`           |
+| Ferrum Nexus   | `v1.7.0`                               | Build `docker/Dockerfile` from the `v1.7.0` tag                                                                   |
+| Ferrum Edge    | `v1.7.0`                               | `ferrumedge/ferrum-edge:v1.7.0@sha256:e64576587891c0a674c8c998f2ad932443ecb86c7e76eb40bafa4fdc15c2da69`           |
 | Node.js        | `^22.22.2 \|\| ^24.15.0 \|\| >=26.0.0` | Source installs; the image uses a digest-pinned Node 22 base                                                      |
 | Nexus database | PostgreSQL 17 (Compose sample)         | Also supported: SQLite, MySQL, MongoDB replica set — see [schema and upgrades](operations.md#schema-and-upgrades) |
 
@@ -63,26 +64,32 @@ API and an authenticated request through the gateway.
 
 ## Schema and upgrades
 
-- **From any earlier 1.x release: an in-place upgrade with a database migration.** Stop
-  Nexus, back up Nexus and Edge together, upgrade Edge (control plane, then every data
-  plane, in one window), run the `v1.6.0` migrate command, and start Nexus; see
-  [Upgrading to Edge v1.6.0](operations.md#upgrading-to-edge-v160). On the Compose stack,
+- **From any earlier 1.x release: an in-place upgrade.** Stop Nexus, back up Nexus and
+  Edge together, upgrade Edge (control plane, then every data plane, in one window), run
+  the `v1.7.0` migrate command, and start Nexus; see
+  [Upgrading to Edge v1.7.0](operations.md#upgrading-to-edge-v170). On the Compose stack,
   build the new Nexus image: `docker compose up -d` does not
   ([Upgrading the Compose stack](operations.md#upgrading-the-compose-stack)).
-- **One new schema migration.** `018_consumers_namespace_created` adds an index on every
-  backend and changes no row. From `v1.4.0` or earlier, the same command also applies the
-  two migrations of `v1.5.0`. The server refuses to start on an existing database until the
-  migrate command has applied them all.
-  [Migrations in v1.6.0](operations.md#migrations-in-v160) describes the time, locks and
-  disk space they need, and how to check that they were applied.
-- **Going back needs the backup.** `v1.5.0` and the earlier 1.x releases refuse the migrated
-  Nexus database. Restore the paired backup into the releases that wrote it
-  ([Rolling back from v1.6.0](operations.md#rolling-back-from-v160)).
-- **Edge refuses more than before.** Edge `v1.6.0` refuses some mesh, Istio and HTTPRoute
-  resources, plugin settings in FIPS mode, and AI and gRPC-Web requests that `v1.5.0`
-  accepted. Nexus configures none of these. Check what you added on the gateway yourself
-  before you upgrade.
-- **From `v1.4.0` or earlier, Edge migrates its database too.** The first Edge `v1.6.0`
+- **No new schema migration.** From `v1.6.0`, the migrate command changes nothing and Edge
+  uses its database as is.
+- **From `v1.5.0` or earlier, the migrate command has work to do.** It adds the index of
+  `v1.6.0`, and from `v1.4.0` or earlier also the two migrations of `v1.5.0`. The server
+  refuses to start on the database until then. The time, locks and disk space are described
+  for [v1.6.0](operations.md#migrations-in-v160) and
+  [v1.5.0](operations.md#migrations-in-v150).
+- **Going back.** `v1.6.0` of both products still opens the databases, so going back to it
+  works without a restore. Downgrades are still not supported: if it does not work as
+  before, restore the backup.
+  `v1.5.0` and the earlier 1.x releases refuse the Nexus database, so going back to them
+  needs the backup ([Rolling back from v1.7.0](operations.md#rolling-back-from-v170)).
+- **AI plugins that you added on the gateway.** Edge `v1.7.0` reads more of AI requests and
+  answers, so their rules can match more. Nexus configures nothing that this affects.
+  Check your own plugins before you upgrade.
+- **Check also when upgrading from `v1.5.0`.** Edge has refused some mesh, Istio and
+  HTTPRoute resources, plugin settings in FIPS mode, and AI and gRPC-Web requests since
+  `v1.6.0`. Nexus configures none of these.
+  [Upgrading to Edge v1.6.0](operations.md#upgrading-to-edge-v160) lists each check.
+- **From `v1.4.0` or earlier, Edge migrates its database too.** The first Edge `v1.7.0`
   gateway that starts on it adds the index of Edge `v1.5.0`, and Edge `v1.4.0` refuses the
   database after that. Back up Edge's database itself, not only its `GET /backup` export.
 - **Check also when upgrading from `v1.2.0`.** Edge has refused some malformed messages,
@@ -107,7 +114,7 @@ API and an authenticated request through the gateway.
   `v0.5.2` or earlier must move to `v0.6.0` on Edge `v0.9.20` first; `v0.6.0` SQL
   deployments back up Nexus and Edge together, start Nexus against a fresh, empty SQL
   database, and handle previous portal resources in the Edge namespace), then follow
-  [Upgrading to Edge v1.6.0](operations.md#upgrading-to-edge-v160). A `v0.6.0` MongoDB
+  [Upgrading to Edge v1.7.0](operations.md#upgrading-to-edge-v170). A `v0.6.0` MongoDB
   database remains readable.
 - **Migrate command vs. server startup.** Server startup creates the schema in an empty
   database, and refuses to start against an existing database while migrations are

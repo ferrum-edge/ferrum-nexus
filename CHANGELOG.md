@@ -7,6 +7,48 @@ notes remain at their respective git tags.
 
 ## [Unreleased]
 
+## [1.7.0] - 2026-12-31
+
+`v1.7.0` is a minor release of Ferrum Nexus on the 1.x line. It is paired
+with published Ferrum Edge `v1.7.0`
+([release](https://github.com/ferrum-edge/ferrum-edge/releases/tag/v1.7.0),
+source `4b510626b22ca87b3625f7d3db5a550a617899a8`, image
+`ferrumedge/ferrum-edge:v1.7.0@sha256:e64576587891c0a674c8c998f2ad932443ecb86c7e76eb40bafa4fdc15c2da69`)
+and signed contract release `contracts-edge-1.7.0`
+(`bdc4689f733ce70b4fcd4c60344712774216f67e`).
+
+**Before you upgrade:**
+
+- **Emails that run out of attempts.** When no outcome is recorded for the last of the
+  five attempts to send an email, for example because the server crashed, the email is
+  now `failed`. It is not sent again until you re-queue it by hand. The first start also
+  marks the emails that `v1.6.0` left queued after five attempts. `v1.6.0` retried them
+  without limit, which could send them many times. See
+  [The email outbox](docs/operations.md#6-the-email-outbox).
+- **AI plugins that you added on the gateway yourself.** Edge `v1.7.0` reads more of AI
+  requests and answers, so their rules can match more. Nexus configures nothing that this
+  affects.
+- **Database.** From `v1.6.0` there is no migration, in Nexus or in Edge: stop every Nexus
+  instance, back up Nexus and Edge together, upgrade Edge in place (control plane first,
+  then every data plane in the same window), and start the new Nexus. Going back to
+  `v1.6.0` of both products then works without a restore. **From `v1.5.0` or earlier, run
+  the migrate command before you start Nexus.** The backup is then the only way back.
+
+[Upgrading to Edge v1.7.0](docs/operations.md#upgrading-to-edge-v170) has each step, the
+way back, and what an upgrade from an older 1.x release needs.
+
+### Changed
+
+- **Requires Ferrum Edge `v1.7.0`.** `release/compatibility.env` pins it, and
+  `contracts/ferrum-contracts/` is vendored again from `contracts-edge-1.7.0`
+  (157 pinned files). Nine files changed, three schemas and six vocabularies, but only
+  in the Edge release they name and in notes: the shapes and values that Nexus reads and
+  the plugin configs it writes are unchanged. **Upgrade note:** Edge `v1.7.0` changes only
+  AI plugins, and fixes
+  [GHSA-7qw3-mh9h-85g8](https://github.com/ferrum-edge/ferrum-edge/security/advisories/GHSA-7qw3-mh9h-85g8)
+  in `ai_semantic_firewall` and `ai_semantic_cache`. Nexus configures neither of the two.
+  The tool policy and argument shield of agent APIs work as before.
+
 ### Fixed
 
 - An email whose delivery attempt ran out of time while the database was authorizing it
