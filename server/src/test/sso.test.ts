@@ -2043,6 +2043,63 @@ describe('single sign-on', () => {
     }
   });
 
+  it('refuses to move a provider to another client over a secret saved meanwhile', async () => {
+    const before = await readStoredSsoSettings(h.store);
+    const moving = {
+      id: 'moving',
+      display_name: 'Moving',
+      issuer: 'https://old.example.com',
+      client_id: 'nexus-moving',
+      scopes: ['openid', 'email'],
+      enabled: false,
+      jit_provisioning: true,
+      link_existing_accounts: false,
+      require_verified_email: true,
+      allowed_email_domains: [],
+      disable_local_password_for_linked: false,
+      sync_roles: false,
+      default_role: 'client',
+      role_mappings: [],
+      org_mappings: [],
+    };
+    const put = (providers: unknown[]) =>
+      h.authed(founder, { method: 'PUT', url: '/api/admin/sso', payload: { providers } });
+    const secretKey = ssoClientSecretKey('moving');
+    try {
+      const saved = await put([...before.providers, moving]);
+      assert.equal(saved.statusCode, 200, saved.body);
+      assert.equal(await h.store.settings.get(secretKey), null);
+
+      // The provider has no secret when this save checks, so moving its issuer
+      // asks for none. A secret for the old client then lands before the save
+      // holds its keys: moving anyway would send it to the new issuer.
+      const secret = h.app.nexus.crypto.encryptJson(secretKey, 'old-client-secret');
+      leases.next = {
+        key: ssoProviderLockKey('moving'),
+        run: async () => {
+          await h.store.settings.set(secretKey, secret, true);
+        },
+      };
+      const refused = await put([
+        ...before.providers,
+        { ...moving, issuer: 'https://new.example.com' },
+      ]);
+      assert.equal(leases.next, null, 'the secret landed while the save held its keys');
+      assert.equal(refused.statusCode, 400, refused.body);
+
+      const after = await readStoredSsoSettings(h.store);
+      assert.equal(
+        after.providers.find((provider) => provider.id === 'moving')?.issuer,
+        'https://old.example.com',
+      );
+      assert.equal((await h.store.settings.get(secretKey))?.value, secret);
+    } finally {
+      leases.next = null;
+      await h.store.settings.set(SSO_SETTINGS_KEY, before, false);
+      await h.store.settings.delete(secretKey);
+    }
+  });
+
   it('reports a stored provider that an environment provider shadows', async () => {
     const current = (await h.store.settings.get(SSO_SETTINGS_KEY))?.value ?? {};
     const shadow = {
@@ -2082,6 +2139,49 @@ describe('single sign-on', () => {
     assert.equal(saved.statusCode, 200, saved.body);
     assert.deepEqual(saved.json<SsoAdminSettingsResponse>().shadowed_provider_ids, []);
     assert.equal(await h.store.userIdentities.countByProvider('corp'), links);
+  });
+
+  it('unlinks an identity only through the account that holds it', async () => {
+    const admin = await h.registerUser({ email: 'unlink-idor-admin@corp.example.test' });
+    await h.store.users.update(admin.user.id, { role: 'admin' });
+    const client = await h.registerUser({ email: 'unlink-idor-client@corp.example.test' });
+    const root = await h.registerUser({ email: 'unlink-idor-root@corp.example.test' });
+    await h.store.users.update(root.user.id, { role: 'super_admin' });
+    const identity = await h.store.userIdentities.create({
+      user_id: root.user.id,
+      provider_id: 'corp',
+      issuer: corp.issuer,
+      subject: 'unlink-idor-subject',
+      email: root.user.email,
+      provisioned: false,
+    });
+    try {
+      // A plain admin may not unlink an administrator, and the role check looks
+      // at the account in the path. Naming the super admin's identity under a
+      // client's account must not get around it.
+      const direct = await h.authed(admin, {
+        method: 'DELETE',
+        url: `/api/users/${root.user.id}/identities/${identity.id}`,
+      });
+      assert.equal(direct.statusCode, 403, direct.body);
+      const crossed = await h.authed(admin, {
+        method: 'DELETE',
+        url: `/api/users/${client.user.id}/identities/${identity.id}`,
+      });
+      assert.equal(crossed.statusCode, 404, crossed.body);
+
+      assert.equal((await h.store.userIdentities.findById(identity.id))?.user_id, root.user.id);
+      for (const session of [client, root]) {
+        const me = await h.authed(session, { method: 'GET', url: '/api/auth/me' });
+        assert.equal(me.statusCode, 200, 'neither account was signed out');
+      }
+      const unlinks = (await h.auditRows(AuditAction.AUTH_SSO_UNLINK)).filter(
+        (row) => row.actor_user_id === admin.user.id,
+      );
+      assert.deepEqual(unlinks, []);
+    } finally {
+      await h.store.users.update(root.user.id, { role: 'client' });
+    }
   });
 
   it('lets an administrator list and remove an account’s links', async () => {
@@ -2296,6 +2396,73 @@ describe('single sign-on organization mapping and deprovisioning', () => {
     // And a later sign-in reports the account as disabled.
     const later = await signIn(h, partner, 'partner', claims);
     assert.equal(ssoError(later), 'account_disabled');
+  });
+});
+
+describe('single sign-on with sign-up and automatic linking turned off', () => {
+  let corp: MockOidcProvider;
+  let h: TestApp;
+
+  before(async () => {
+    corp = createMockOidcProvider({ clientId: 'nexus-corp', clientSecret: CORP_SECRET });
+    await corp.start();
+    h = await buildTestApp({
+      env: {
+        NEXUS_OIDC_ALLOW_HTTP_LOOPBACK: 'true',
+        NEXUS_OIDC_PROVIDERS: JSON.stringify([
+          {
+            id: 'corp',
+            display_name: 'Corporate SSO',
+            issuer: corp.issuer,
+            client_id: 'nexus-corp',
+            client_secret: CORP_SECRET,
+            jit_provisioning: false,
+            link_existing_accounts: false,
+            default_role: 'client',
+          },
+        ]),
+      },
+    });
+    await h.registerUser({ email: 'closed-founder@corp.example.test' });
+  });
+
+  after(async () => {
+    await h?.close();
+    await corp?.stop();
+  });
+
+  it('creates no account for an identity nobody linked', async () => {
+    const who = person('closed');
+    const refused = await signIn(h, corp, 'corp', { ...who, email_verified: true });
+    assert.equal(ssoError(refused), 'signup_disabled');
+    assert.equal(cookieValue(refused, SESSION_COOKIE), undefined);
+    assert.equal(await h.store.users.findByEmail(who.email), null);
+    assert.deepEqual(await h.auditRows(AuditAction.AUTH_SSO_PROVISION), []);
+  });
+
+  it('links an existing account only from its own session, then signs it in', async () => {
+    const who = person('closed-local');
+    const local = await h.registerUser({ email: who.email });
+    await h.store.emailProofs.upsert(
+      local.user.id,
+      who.email,
+      'password_reset',
+      new Date().toISOString(),
+    );
+    const claims = { ...who, email_verified: true };
+
+    // Both sides proved the address, which is all an automatic link needs, but
+    // this provider is not trusted to choose the account.
+    const refused = await signIn(h, corp, 'corp', claims);
+    assert.equal(ssoError(refused), 'account_exists');
+    assert.equal(cookieValue(refused, SESSION_COOKIE), undefined);
+    assert.deepEqual(await h.store.userIdentities.listByUser(local.user.id), []);
+
+    // The account's holder can still link it, and neither switch keeps an
+    // identity that is already linked from signing in.
+    assert.equal(ssoError(await link(h, corp, 'corp', local, claims)), null);
+    const session = await sessionOf(h, await signIn(h, corp, 'corp', claims));
+    assert.equal(session.user.id, local.user.id);
   });
 });
 

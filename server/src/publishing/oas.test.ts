@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
+import { Resolver } from 'node:dns/promises';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { describe, it } from 'node:test';
+import { describe, it, type TestContext } from 'node:test';
 
 import {
   MAX_OPENAPI_PARAMETER_IN_LENGTH,
@@ -23,6 +24,7 @@ import {
   assertRenderCost,
   assertUpstreamAllowed,
   createGatewayResolver,
+  createUpstreamResolver,
   formatUpstreamUrl,
   isPublicUpstreamHost,
   parseOpenApiSpec,
@@ -1752,6 +1754,72 @@ describe('upstream destination policy', () => {
       }),
     );
     assert.equal((error.details as { reason?: string }).reason, 'private_upstream');
+  });
+
+  /** Answer each address family's query as a nameserver would, without one. */
+  function answerDns(
+    t: TestContext,
+    answers: { v4: string[] | string; v6: string[] | string },
+  ): void {
+    // A string is the resolver code the query fails with.
+    const answer = async (records: string[] | string): Promise<string[]> => {
+      if (typeof records === 'string') {
+        throw Object.assign(new Error(`query ${records}`), { code: records });
+      }
+      return records;
+    };
+    t.mock.method(Resolver.prototype, 'resolve4', () => answer(answers.v4));
+    t.mock.method(Resolver.prototype, 'resolve6', () => answer(answers.v6));
+  }
+
+  it('shows the policy both address families of a published name', async (t) => {
+    const resolve = createUpstreamResolver();
+    const upstream = parseUpstreamUrl('https://api.example.com');
+    assert.ok(upstream);
+
+    // A public A record does not excuse a loopback AAAA record.
+    answerDns(t, { v4: ['93.184.216.34'], v6: ['::1'] });
+    assert.deepEqual(await resolve('api.example.com'), [
+      { address: '93.184.216.34', family: 4 },
+      { address: '::1', family: 6 },
+    ]);
+    const error = await expectSpecInvalidAsync(() =>
+      assertUpstreamAllowed(upstream, { allowPrivate: false, resolve }),
+    );
+    assert.equal((error.details as { reason?: string }).reason, 'private_upstream');
+  });
+
+  it('accepts a name with records in one address family only', async (t) => {
+    const resolve = createUpstreamResolver();
+    for (const empty of ['ENODATA', 'ENOTFOUND']) {
+      answerDns(t, { v4: ['93.184.216.34'], v6: empty });
+      assert.deepEqual(await resolve('v4.example.com'), [{ address: '93.184.216.34', family: 4 }]);
+      answerDns(t, { v4: empty, v6: ['2606:4700:4700::1111'] });
+      assert.deepEqual(await resolve('v6.example.com'), [
+        { address: '2606:4700:4700::1111', family: 6 },
+      ]);
+    }
+  });
+
+  it('refuses a name when either address family cannot be looked up', async (t) => {
+    // The family that failed may hold a private record, so the public answer
+    // from the other one does not show the destination to be public.
+    const resolve = createUpstreamResolver();
+    const upstream = parseUpstreamUrl('https://api.example.com');
+    assert.ok(upstream);
+    for (const code of ['ESERVFAIL', 'ETIMEOUT', 'EREFUSED']) {
+      for (const answers of [
+        { v4: ['93.184.216.34'], v6: code },
+        { v4: code, v6: ['2606:4700:4700::1111'] },
+      ]) {
+        answerDns(t, answers);
+        await assert.rejects(resolve('api.example.com'), { code });
+        const error = await expectSpecInvalidAsync(() =>
+          assertUpstreamAllowed(upstream, { allowPrivate: false, resolve }),
+        );
+        assert.equal((error.details as { reason?: string }).reason, 'unresolvable_upstream', code);
+      }
+    }
   });
 
   it('builds a gateway resolver that answers from the hosts file', async () => {

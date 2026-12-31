@@ -1,12 +1,16 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import type { PublishApiResponse, SpecEnforcementLevel } from '@ferrum-nexus/shared';
+import type { ApiErrorBody, PublishApiResponse, SpecEnforcementLevel } from '@ferrum-nexus/shared';
 
 import { proxyLockKey } from '../lib/keyed-serializer.js';
 import { readRecoveryJournal } from '../publishing/recovery-storage.js';
 import { createConversionRaceFixture } from './conversion-race-fixture.js';
 import { buildTestApp, specWithServer, type TestApp } from './helpers.js';
+
+function gatewayWrites(app: TestApp): number {
+  return app.edge.requests.filter((call) => call.method !== 'GET').length;
+}
 
 for (const initial of ['routes', 'docs_only'] as const) {
   for (const rival of ['spec', 'runtime'] as const) {
@@ -175,3 +179,60 @@ for (const initial of ['routes', 'docs_only'] as const) {
     }
   }
 }
+
+test('an update decided before a conversion does not convert the API back', async () => {
+  const harness = await buildTestApp();
+  try {
+    await harness.registerUser({ email: 'founder@example.test' });
+    const provider = await harness.registerUser({
+      email: 'provider@example.test',
+      role: 'provider',
+    });
+    const published = await harness.authed(provider, {
+      method: 'POST',
+      url: '/api/apis',
+      payload: {
+        name: 'Stale enforcement',
+        slug: 'stale-enforcement',
+        spec: specWithServer('https://v1.example.com:8443/v1'),
+        auth_plugin: 'key_auth',
+        requestable: true,
+        visibility: 'public',
+        spec_enforcement: 'routes',
+      },
+    });
+    assert.equal(published.statusCode, 201, published.body);
+    const api = published.json<PublishApiResponse>().api;
+    const proxyId = String(api.ferrum_proxy_id);
+    const patch = (payload: Record<string, unknown>) =>
+      harness.authed(provider, { method: 'PATCH', url: `/api/apis/${api.id}`, payload });
+
+    // A settings form resends the level it loaded, `routes`, which is no
+    // conversion, so this save does not take the API restore key. While it
+    // waits for the proxy, another save converts the API to `docs_only`.
+    // Carrying on would convert it back without that key.
+    const { edgeClient } = harness;
+    const serialize = edgeClient.serializePerKey;
+    const real = serialize.bind(edgeClient);
+    let writes = -1;
+    edgeClient.serializePerKey = async (key, fn) => {
+      if (key !== proxyLockKey(proxyId)) return real(key, fn);
+      edgeClient.serializePerKey = serialize;
+      const converted = await patch({ spec_enforcement: 'docs_only' });
+      assert.equal(converted.statusCode, 200, converted.body);
+      writes = gatewayWrites(harness);
+      return real(key, fn);
+    };
+    const stale = await patch({ spec_enforcement: 'routes', name: 'Renamed' });
+    assert.ok(writes > 0, 'the conversion ran while the first save waited');
+    assert.equal(stale.statusCode, 409, stale.body);
+    assert.equal(stale.json<ApiErrorBody>().error.code, 'CONFLICT');
+
+    const row = await harness.store.apis.findById(api.id);
+    assert.equal(row?.spec_enforcement, 'docs_only');
+    assert.equal(row?.name, 'Stale enforcement');
+    assert.equal(gatewayWrites(harness), writes, 'the refused save wrote nothing to the gateway');
+  } finally {
+    await harness.close();
+  }
+});
