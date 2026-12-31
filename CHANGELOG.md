@@ -52,9 +52,9 @@ way back, and what an upgrade from an older 1.x release needs.
 ### Fixed
 
 - An email whose delivery attempt ran out of time while the database was authorizing it
-  now follows the documented retry rules: it backs off, and is `failed` with
-  `last_error` `handoff-expired` after 5 attempts. It used to be retried at once and
-  without limit. See
+  now follows the documented retry rules: it backs off, and after 5 attempts it is
+  `failed` with a `last_error` that starts with `handoff-expired`. It used to be retried
+  at once and without limit. See
   [The email outbox](docs/operations.md#6-the-email-outbox).
 - An email whose attempts end without a recorded outcome, because the worker crashed
   or the database failed, is no longer retried without limit. After 5 attempts it is
