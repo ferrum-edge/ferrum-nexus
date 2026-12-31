@@ -3,9 +3,9 @@
 Nexus ships a read-only preview of Ferrum service manifests, the Nexus
 consumer portion of [Alloy #27](https://github.com/ferrum-edge/ferrum-alloy/issues/27),
 implemented in [#519](https://github.com/ferrum-edge/ferrum-nexus/pull/519). Its shared
-v1 contract is published in `contracts-edge-1.6.0`, commit
-`844e283df52724a5ca98255224d44b702e5bc9ac` in
-[ferrum-contracts](https://github.com/ferrum-edge/ferrum-contracts/tree/844e283df52724a5ca98255224d44b702e5bc9ac).
+v1 contract is published in `contracts-edge-1.7.0`, commit
+`bdc4689f733ce70b4fcd4c60344712774216f67e` in
+[ferrum-contracts](https://github.com/ferrum-edge/ferrum-contracts/tree/bdc4689f733ce70b4fcd4c60344712774216f67e).
 It keeps the shared v1 schema and fixtures tightened in `contracts-edge-0.9.21`
 (ferrum-contracts#74 and #82: Edge's field bounds, control-character and
 reserved path-character rules (`;`, `%`, `\`, `.` segments), loopback-only
@@ -34,8 +34,8 @@ No manifest, diagnostic report, trace or secret is stored.
 
 The preview also applies these producer and Ferrum Edge checks, aligned with
 released ferrum-alloy `v0.1.0` (`c949978d7e90be33bac6a16e23744bcdd4ee3924`,
-`ServiceManifest::validate`) and Ferrum Edge `v1.6.0`
-(`2c97e5870c91b6bef1e553496b6722a6fdb5f832`):
+`ServiceManifest::validate`) and Ferrum Edge `v1.7.0`
+(`4b510626b22ca87b3625f7d3db5a550a617899a8`):
 
 - **Cleartext telemetry.** `gateway.otel_endpoint` must use `https://`, or `http://` to a
   canonical loopback IP literal (`127.d.d.d` or `[::1]`, optionally with a numeric port).
