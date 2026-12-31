@@ -3207,9 +3207,17 @@ Retries back off `30 s × 2^attempts`, capped at one hour, plus up to 10% jitter
 ### `failed` has several meanings — read `last_error`
 
 - **Not delivered:** attempts were exhausted or the relay refused permanently.
-  `last_error` is the relay's message, or `handoff-expired` when the last
-  attempt spent its 60 seconds waiting on the database before it could contact
-  the relay. Nothing was sent, and re-driving is safe once the cause is fixed.
+  `last_error` is the relay's message, or starts with `handoff-expired` when the
+  last attempt spent its 60 seconds waiting on the database and never contacted
+  the relay. Fix the cause, then re-drive. `last_error` describes only the last
+  attempt: if the logs show that an earlier one was `abandoned mid-flight` or a
+  worker crashed (`Released stale outbox claims`), that one may have delivered
+  the message. Check the relay's logs for it first.
+- **Outcome unknown:** `last_error` starts with `attempts-exhausted:`. The fifth
+  attempt never recorded an outcome (the worker crashed, or its status write
+  failed), so the row is failed without a sixth. Any of the attempts may have
+  delivered the message: check the relay's logs or ask the recipient before
+  re-driving it.
 - **Delivered but unacknowledged:** `last_error` starts with
   `delivered-unacknowledged:`. The message reached the relay in full, but Nexus
   could not record success (the status write failed, the connection dropped
@@ -3248,6 +3256,8 @@ previous release ([upgrade failures and rollback](#upgrade-failures-and-rollback
 
 A `sending` row untouched for five minutes is assumed abandoned and returned to
 `pending`. This sweep runs at the start of every worker tick, on any instance.
+The abandoned attempt still counts: after the fifth, the next claim (`attempts`
+is then 6) marks the row `failed` as `attempts-exhausted:` and sends nothing.
 
 The five-minute threshold is safe because rows are claimed one at a time and
 each send has a hard 60-second deadline (`OUTBOX_SEND_BUDGET_MS`). Nodemailer's
@@ -3275,7 +3285,9 @@ while the first is still sending. Each claim carries an internal `generation`
 token, and the settling writes (`markSent`, `reschedule`, `markFailed`) require
 the claimed id, that token and `status = 'sending'`. A worker whose claim was
 taken over logs `Outbox claim was reclaimed by another worker; this attempt did
-not settle the row` and changes nothing.
+not settle the row` and changes nothing. A claim is checked the same way: it
+takes the row only if nobody claimed it since it was read and it is still due, so
+a slow claimant cannot cut short a backoff another worker has just set.
 
 ### A mass-email campaign is recorded, then queued in chunks
 
@@ -3292,10 +3304,12 @@ and no transaction approaches MongoDB's 16 MB cap.
   campaign row cannot be written, nothing is queued. If a chunk fails, it rolls
   back alone, the chunks before it stay queued, and the answer is
   `500 OUTBOX_FAILURE` with `details: { batch_id, recipients, enqueued }`, or
-  `409 CONFLICT` when the database was too busy;
-  retrying with that `batch_id` queues exactly the missing recipients and is
-  not charged as a new campaign. Each attempt's result is an
-  `admin.mass_email_complete` row (`enqueued`, `chunks`, `failed`).
+  `409 CONFLICT` when the database was too busy. `enqueued` counts only what this
+  attempt is known to have queued: earlier attempts, and a chunk whose commit was
+  not acknowledged, may have queued more. Retrying with that `batch_id` as
+  `idempotency_key` queues exactly the missing recipients and is not charged as a
+  new campaign. Each attempt's result is an `admin.mass_email_complete` row
+  (`enqueued`, `chunks`, `failed`).
 - **A key names one campaign.** The `admin.mass_email` row stores
   `content_sha256`, a digest of the subject, both bodies and the audience
   selector. The same key with a different subject, body or audience is
@@ -3381,8 +3395,9 @@ Also leave out `sealed-unreadable:`, `address-released` and
 `recipient-address-changed` rows; they cannot be delivered. Re-drive the others
 by setting `status = 'pending'`, `attempts = 0` and
 `next_attempt_at = NULL`. The row keeps its `idempotency_key`. Confirm a
-delivered-unacknowledged row with the recipient or relay logs before re-sending
-it.
+delivered-unacknowledged or `attempts-exhausted:` row with the recipient or relay
+logs before re-sending it. Reset `attempts`: a row re-driven with 5 or more fails
+again without being sent.
 
 ### Atomic admin settings saves
 

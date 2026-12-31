@@ -14,9 +14,17 @@ notes remain at their respective git tags.
   `last_error` `handoff-expired` after 5 attempts. It used to be retried at once and
   without limit. See
   [The email outbox](docs/operations.md#6-the-email-outbox).
-- A mass-email campaign interrupted by a busy database says how many recipients were
-  queued and to retry with the same `idempotency_key`. The `409 CONFLICT` message used
-  to say that nothing was saved, even when part of the campaign was queued.
+- An email whose attempts end without a recorded outcome, because the worker crashed
+  or the database failed, is no longer retried without limit. After 5 attempts it is
+  `failed` with a `last_error` that starts with `attempts-exhausted:`.
+- On PostgreSQL and MySQL, and on a standalone MongoDB, an instance that was slow to
+  claim an email can no longer send it before the retry delay another instance has
+  just set.
+- A mass-email campaign that fails part-way, with `409 CONFLICT` or
+  `500 OUTBOX_FAILURE`, says how many messages this attempt queued, that others may
+  already be queued, and to retry with the `batch_id` from the details as
+  `idempotency_key`. The message used to say that nothing was saved or sent, even
+  when part of the campaign was queued.
 
 ## [1.6.0] - 2026-12-30
 

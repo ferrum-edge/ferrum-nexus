@@ -147,11 +147,20 @@ export const OUTBOX_DELIVERED_UNACKNOWLEDGED = 'delivered-unacknowledged';
 export const OUTBOX_SEALED_UNREADABLE = 'sealed-unreadable';
 
 /**
- * Written to `last_error` when an attempt's authorization outlived
- * {@link OUTBOX_SEND_BUDGET_MS}, so SMTP was never contacted. It is an ordinary
- * undelivered attempt: retried with backoff, `failed` on the last one.
+ * Leads `last_error` when an attempt's authorization outlived
+ * {@link OUTBOX_SEND_BUDGET_MS}, whether it then succeeded or failed, so this
+ * attempt never contacted SMTP. It is an ordinary undelivered attempt: retried
+ * with backoff, `failed` on the last one.
  */
 export const OUTBOX_HANDOFF_EXPIRED = 'handoff-expired';
+
+/**
+ * Leads `last_error` when the row was claimed {@link OUTBOX_MAX_ATTEMPTS} times
+ * and the last claim never recorded an outcome (a crash, or a failed write), so
+ * the stale sweep re-queued it. It is failed without another attempt; whether
+ * an earlier one reached the relay is unknown.
+ */
+export const OUTBOX_ATTEMPTS_EXHAUSTED = 'attempts-exhausted';
 
 /** What one {@link OutboxWorker.tick} did. */
 export interface OutboxTickResult {
@@ -174,12 +183,6 @@ export interface OutboxTickResult {
 
 /** Whether a claimed row may be handed to SMTP; `lost` means the claim moved on. */
 type Authorization = 'allowed' | 'ineligible' | 'lost';
-
-/** An authorization, and when it was made: the start of the send budget. */
-interface Authorized {
-  at: string;
-  authorized: Authorization;
-}
 
 const EMPTY_TICK: Omit<OutboxTickResult, 'released'> = {
   claimed: 0,
@@ -257,6 +260,14 @@ export function createOutboxWorker(deps: OutboxWorkerDeps): OutboxWorker {
     result: OutboxTickResult,
     entry: EmailOutboxRecord,
   ): Promise<void> {
+    if (entry.attempts > OUTBOX_MAX_ATTEMPTS) {
+      await retryOrFail(
+        result,
+        entry,
+        `${OUTBOX_ATTEMPTS_EXHAUSTED}: the last attempt did not record an outcome`,
+      );
+      return;
+    }
     // This lookup selects the keys only. Eligibility is a persisted write
     // inside deliverClaimed, never this possibly stale snapshot.
     const recipient = entry.recipient_user_id
@@ -279,15 +290,26 @@ export function createOutboxWorker(deps: OutboxWorkerDeps): OutboxWorker {
     transport: MailTransport,
     result: OutboxTickResult,
     entry: EmailOutboxRecord,
-    underAccount: (run: () => Promise<Authorized>) => Promise<Authorized>,
+    underAccount: (run: () => Promise<Authorization>) => Promise<Authorization>,
   ): Promise<void> {
     // The send budget starts once the account's lifecycle key is held, so a
     // wait behind a disable or a sign-in never eats into the relay's time.
-    const { at, authorized } = await underAccount(async () => {
-      const started = new Date().toISOString();
-      return { at: started, authorized: await authorize(entry, started) };
-    });
-    const deadline = Date.parse(at) + OUTBOX_SEND_BUDGET_MS;
+    let deadline = Number.POSITIVE_INFINITY;
+    let authorized: Authorization;
+    try {
+      authorized = await underAccount(() => {
+        const started = Date.now();
+        deadline = started + OUTBOX_SEND_BUDGET_MS;
+        return authorize(entry, new Date(started).toISOString());
+      });
+    } catch (error) {
+      // A stall can end in an error (a statement timeout, say). Within the
+      // budget the claim is left to the stale sweep, as any failed write is.
+      if (Date.now() < deadline) throw error;
+      const message = error instanceof Error ? error.message : String(error);
+      await retryOrFail(result, entry, `${OUTBOX_HANDOFF_EXPIRED}: ${message}`);
+      return;
+    }
     if (authorized === 'lost') {
       lostClaim(result, entry, 'authorize');
       return;
