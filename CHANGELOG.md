@@ -21,10 +21,11 @@ and signed contract release `contracts-edge-1.7.0`
 
 - **Emails that run out of attempts.** When no outcome is recorded for the last of the
   five attempts to send an email, for example because the server crashed, the email is
-  now `failed`. It is not sent again until you re-queue it by hand. The first start also
-  marks the emails that `v1.6.0` left queued after five attempts. `v1.6.0` retried them
-  without limit, which could send them many times. See
-  [The email outbox](docs/operations.md#6-the-email-outbox).
+  now `failed`. It is not sent again until you re-queue it by hand. Emails that `v1.6.0`
+  left queued after five attempts are marked too, each when its next attempt is due and
+  SMTP is configured. `v1.6.0` retried them without limit, which could send them many
+  times. [Upgrading to Edge v1.7.0](docs/operations.md#upgrading-to-edge-v170) has a query
+  that finds them.
 - **AI plugins that you added on the gateway yourself.** Edge `v1.7.0` reads more of AI
   requests and answers, so their rules can match more. Nexus configures nothing that this
   affects.

@@ -837,14 +837,32 @@ to know before you upgrade. If the server crashes or the database fails during t
 of the five attempts to send an email, no outcome is recorded. Nexus now marks such an
 email `failed`, and does not send it again until you re-queue it by hand. `v1.6.0`
 retried it without limit, which could send it many times. Attempts that ran out of time
-while they waited for the database (`handoff-expired`) now have the same limit. The
-first start also marks the emails that `v1.6.0` left queued after five attempts. A few
-minutes after it, look for them:
+while they waited for the database (`handoff-expired`) now have the same limit.
+
+Emails that `v1.6.0` left queued after five attempts become `failed` too, but not all at
+the first start: each one is marked when its next attempt is due, which can take about
+an hour, and only while SMTP is configured. This query shows the marked ones and those
+still to come. Repeat it until none is `pending` or `sending`:
 
 ```sql
-SELECT id, to_email, last_error, updated_at
+SELECT id, to_email, status, attempts, last_error, updated_at
   FROM email_outbox
- WHERE status = 'failed' AND last_error LIKE 'attempts-exhausted:%';
+ WHERE (status = 'failed' AND last_error LIKE 'attempts-exhausted:%')
+    OR (status IN ('pending', 'sending') AND attempts >= 5);
+```
+
+On MongoDB, in `mongosh`:
+
+```js
+db.email_outbox.find(
+  {
+    $or: [
+      { status: 'failed', last_error: /^attempts-exhausted:/ },
+      { status: { $in: ['pending', 'sending'] }, attempts: { $gte: 5 } },
+    ],
+  },
+  { to_email: 1, status: 1, attempts: 1, last_error: 1, updated_at: 1 },
+);
 ```
 
 An attempt may have delivered the message, so check the relay's logs before you send
